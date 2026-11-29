@@ -12,7 +12,7 @@
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white" />
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" />
   <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
-  <a href="https://github.com/JustNightt/NotchPixel-New"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-NotchPixel--New-181717?logo=github&logoColor=white" /></a>
+  <a href="https://github.com/JustNightt/OpenPixel"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
 </p>
 
 <p align="center">
