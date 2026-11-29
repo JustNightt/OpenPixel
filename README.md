@@ -1,8 +1,35 @@
-# OpenPixel (`v0.5.137`) + OpenPixel Deck (`v0.5.137`)
+<p align="center">
+  <img src="Images/openpixel-logo.webp" alt="OpenPixel logo" width="180" />
+</p>
+
+<h1 align="center">OpenPixel</h1>
+
+<p align="center">
+  <strong>Dynamic Island & Liquid Glass widgets for Windows, with a wireless Android deck.</strong>
+</p>
+
+<p align="center">
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white" />
+  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" />
+  <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
+  <a href="https://github.com/JustNightt/NotchPixel-New"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-NotchPixel--New-181717?logo=github&logoColor=white" /></a>
+</p>
+
+<p align="center">
+  Windows app <code>v0.5.137</code> &nbsp;·&nbsp; Android deck <code>v0.5.137</code>
+</p>
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in C# / .NET 10, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
 
 > **Automatic Updates Built-In (`v0.5.137+`):** Both the Windows app and Android app (`main.apk`) automatically check GitHub Releases and update in-place—after installing this release, you will not need to manually download future updates.
+
+## Contents
+
+- [Showcase](#showcase)
+- [Highlights](#highlights)
+- [Windows Desktop Features](#windows-desktop-features)
+- [Android Companion App](#android-companion-app)
+- [Installation](#installation)
 
 ---
 
@@ -37,7 +64,7 @@
 
 ---
 
-## Windows Desktop Features (`OpenPixel.exe`)
+## Windows Desktop Features
 
 - **Liquid Glass & 11 Surface Themes**: `LiquidGlass`, `CandyGlass`, `Acrylic`, `Black`, `PureBlack`, `Graphite`, `PureWhite`, `Rose`, `Lavender`, `Peach`, and `Sakura`, with curved-bezel optical refraction and instant zero-cooldown rendering.
 - **Dynamic Notch & Media Controls**: Real Windows SMTC integration, blurred album-color resting wash, 6-strip distorted hover backdrop, high-contrast playback controls, Spotify/YouTube `↻ Loop`, smooth directional cover swoosh, and synced LRCLIB lyrics.
@@ -47,7 +74,9 @@
 
 ---
 
-## Android Companion App (`OpenPixel Deck` — `main.apk`)
+## Android Companion App
+
+**OpenPixel Deck** (`main.apk`) turns your Android phone into a wireless remote for your PC.
 
 - **Private Wi-Fi QR Pairing**: Scan the QR code shown in OpenPixel on the same Private Wi-Fi network with interactive PC approval, SHA-256 TLS certificate pinning, and Android KeyStore AES-GCM token storage.
 - **Frosted Deck UI**: Embedded Geist typography, song-color gradient backdrop, floating frosted bottom pill bar across **Now**, **Pad**, **Apps**, **Modes**, and **PC**.
@@ -59,9 +88,17 @@
 ## Installation
 
 ### Windows (`OpenPixel-v0.5.137-win-x64.zip`)
+
 1. Download **`OpenPixel-v0.5.137-win-x64.zip`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) and extract it.
 2. Run **`OpenPixel.exe`** (or **`Install-OpenPixel.bat`**) — OpenPixel automatically registers itself in your **Start Menu** and **Windows Installed Apps** so you can launch it anytime or remove it cleanly with the built-in **OpenPixel Uninstaller**.
 
 ### Android (`main.apk`)
+
 1. Download and install **`main.apk`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) (Android 9.0+ / API 28+).
 2. Open **PC Deck** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network.
+
+---
+
+<p align="center">
+  <sub>OpenPixel · native Windows + Android companion · built with C# / .NET 10</sub>
+</p>
