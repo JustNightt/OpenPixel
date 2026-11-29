@@ -1,8 +1,8 @@
-# OpenPixel (`v0.5.134`) + OpenPixel Deck (`v0.5.134`)
+# OpenPixel (`v0.5.135`) + OpenPixel Deck (`v0.5.135`)
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island and top-notch desktop overlay built in C# / .NET 10, paired with **OpenPixel Deck** (`main.apk`), a local-first Android companion app for wireless media control, trackpad/keyboard input, Stream Deck app launching, synced widgets, and PC power management over Private Wi-Fi.
 
-> **Automatic Updates Built-In (`v0.5.134+`):** Starting with `v0.5.134`, both the Windows app and Android app (`main.apk`) check GitHub Releases and update automatically—after installing this release, you will not need to manually download future updates.
+> **Automatic Updates Built-In (`v0.5.135+`):** Starting with `v0.5.135`, both the Windows app and Android app (`main.apk`) check GitHub Releases and update automatically—after installing this release, you will not need to manually download future updates.
 
 ---
 

@@ -21,8 +21,8 @@ namespace OpenPixel.Services
     public static class AutoUpdater
     {
         public const string RepoOwner = "JustNightt";
-        public const string RepoName = "NotchPixel-New";
-        public const string CurrentVersion = "0.5.134";
+        public const string RepoName = "OpenPixel";
+        public const string CurrentVersion = "0.5.135";
 
         private static readonly string LatestReleaseApi =
             $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";

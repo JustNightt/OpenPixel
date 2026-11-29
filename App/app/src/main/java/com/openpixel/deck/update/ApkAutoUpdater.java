@@ -35,7 +35,7 @@ public final class ApkAutoUpdater {
 
     public static final String ACTION_INSTALL_RESULT = "com.openpixel.deck.ACTION_INSTALL_UPDATE";
     private static final String LATEST_RELEASE_API =
-            "https://api.github.com/repos/JustNightt/NotchPixel-New/releases/latest";
+            "https://api.github.com/repos/JustNightt/OpenPixel/releases/latest";
 
     public interface Callback {
         void onDownloading(String versionTag, int percent);
