@@ -100,6 +100,9 @@ namespace OpenPixel
             _onboardingWindow = new OnboardingWindow(_state, onSettingsChanged);
             _settingsWindow = new SettingsWindow(_state, onSettingsChanged, OpenIslandNow, () => _onboardingWindow.ShowFromStart());
 
+            // Register OpenPixel in Windows Start Menu & Installed Apps on launch so user can open it anytime
+            WindowsAppInstaller.EnsureRegisteredAsWindowsApp();
+
             // Seamless GitHub Releases auto-updater: downloads & swaps OpenPixel.exe automatically
             AutoUpdater.StartBackgroundLoop(
                 _state,
@@ -1699,6 +1702,16 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                     File.WriteAllText(Path.Combine(outDir, "skia_glass_test.txt"),
                         $"ok0={ok0} v0={v0:F2} h0={h0}\nok14={ok14} v14={v14:F2} h14={h14}\nokCandy={okCandy} okSb={okSb} okSc={okSc}\neffectErr={SkiaLiquidGlass.LastEffectError}\nrenderErr={SkiaLiquidGlass.LastRenderError}\n");
                     return 0;
+                }
+                if (args[i] == "--uninstall")
+                {
+                    bool quiet = Array.Exists(args, a => a == "--quiet" || a == "/S");
+                    return WindowsAppInstaller.RunCustomUninstaller(quiet);
+                }
+                if (args[i] == "--install")
+                {
+                    bool quiet = Array.Exists(args, a => a == "--quiet" || a == "/S");
+                    return WindowsAppInstaller.RunInstallToPrograms(quiet);
                 }
                 if (args[i] == "--render-test")
                 {

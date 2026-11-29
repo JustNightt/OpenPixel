@@ -22,7 +22,7 @@ namespace OpenPixel.Services
     {
         public const string RepoOwner = "JustNightt";
         public const string RepoName = "OpenPixel";
-        public const string CurrentVersion = "0.5.136";
+        public const string CurrentVersion = "0.5.137";
 
         private static readonly string LatestReleaseApi =
             $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
