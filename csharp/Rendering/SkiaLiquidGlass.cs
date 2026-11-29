@@ -13,106 +13,99 @@ using SkiaSharp;
 namespace OpenPixel.Rendering
 {
     // ========================================================================
-    // Clean, Smooth, High-FPS SkiaSharp Liquid Glass Engine
-    // - ZERO rainbow/chromatic dispersion (pure clean optical glass).
-    // - ZERO pixelation: HALFTONE capture + full-res Skia Gaussian blur +
-    //   HighQualityBicubic upsampling.
-    // - Crisp white glass specular corners & rim + smooth interior lens curve.
+    // Fast, Lightweight SkiaSharp Backdrop Blur Engine (matching notchpixel.com)
+    // - ZERO heavy per-pixel SDF shaders or refraction distortion.
+    // - Downsampled Gaussian blur + saturation boost + clean theme tinting
+    //   + crisp subtle top-edge sheen for minimal CPU/GPU usage.
     // - Low idle RAM: compact 960x540 wallpaper cache + zero-copy reusable DIB.
     // ========================================================================
     public sealed class SkiaLiquidGlass : IDisposable
     {
-        private const string LiquidGlassSksl = @"
+        // Fast, lightweight curved-edge optical glass refraction shader (no heavy SDF loops).
+        // Runs ONLY when _zoneBitmap refreshes (cached for spring/hover frames -> 0ms hover cost).
+        private const string OpticalGlassSksl = @"
 uniform shader u_blur;
 uniform float2 u_res;
-uniform float u_radius;
-uniform float u_flare; // >0 for top-docked notch with concave left/right hinges
 uniform float u_mode;  // 0 = LiquidGlass, 1 = CandyGlass, 2 = Acrylic
-uniform float u_sheen; // 0 = flat even rim, 1 = corner-concentrated specular
-
-float3 sdAndNormal(float2 fragCoord) {
-    float2 halfSize = u_res * 0.5;
-    float2 p;
-    float2 b;
-    float r;
-
-    if (u_flare > 0.5) {
-        float bodyHalfW = max(4.0, halfSize.x - u_flare);
-        r = clamp(u_radius, 3.0, min(bodyHalfW, u_res.y) - 1.0);
-        float ax = abs(fragCoord.x - halfSize.x);
-        if (ax >= bodyHalfW - 0.5 && fragCoord.y <= u_flare + 1.0) {
-            float sx = fragCoord.x >= halfSize.x ? 1.0 : -1.0;
-            float2 dArc = float2(ax - (bodyHalfW + u_flare), fragCoord.y - u_flare);
-            float lenA = max(length(dArc), 0.0001);
-            float sdH = u_flare - lenA;
-            float2 nH = float2(-dArc.x * sx, -dArc.y) / lenA;
-            return float3(sdH, nH.x, nH.y);
-        }
-        b = float2(bodyHalfW, u_res.y * 0.5 + r);
-        p = float2(fragCoord.x - halfSize.x, fragCoord.y - (u_res.y * 0.5 - r));
-    } else {
-        b = halfSize;
-        p = fragCoord - halfSize;
-        r = clamp(u_radius, 3.0, min(halfSize.x, halfSize.y) - 1.0);
-    }
-
-    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-    float2 q = abs(p) - b + float2(r);
-    float2 mq = max(q, float2(0.0));
-    float lenQ = length(mq);
-    float sd = lenQ + min(max(q.x, q.y), 0.0) - r;
-
-    float2 n;
-    if (lenQ > 0.0001) {
-        n = (mq / lenQ) * s;
-    } else if (q.x > q.y) {
-        n = float2(s.x, 0.0);
-    } else {
-        n = float2(0.0, s.y);
-    }
-    return float3(sd, n.x, n.y);
-}
+uniform float u_sheen; // 0..1
 
 half4 main(float2 fragCoord) {
-    float2 halfSize = u_res * 0.5;
-    float3 sdf = sdAndNormal(fragCoord);
-    float d = max(0.0, -sdf.x);
-    float2 n = sdf.yz;
+    float2 uv = fragCoord / max(u_res, float2(1.0));
+    float2 centered = (uv - 0.5) * 2.0;
+    float edgeX = abs(centered.x);
+    float edgeY = abs(centered.y);
+    float rim = max(edgeX, edgeY);
 
+    // Smooth curved-glass lens refraction concentrated along the rounded perimeter bezel
+    // (wraps underlying wallpaper curves inward along the rim just like optical glass)
     float isAcrylic = step(1.5, u_mode);
     float isCandy = step(0.5, u_mode) * (1.0 - isAcrylic);
+    float distortStrength = isAcrylic > 0.5 ? 0.015 : 0.088;
+    float bend = pow(clamp(rim, 0.0, 1.0), 3.1) * distortStrength;
+    float2 dir = centered / max(length(centered), 0.001);
+    float2 refracted = fragCoord - dir * (bend * min(u_res.x, u_res.y));
+    refracted = clamp(refracted, float2(0.5), u_res - float2(0.5));
 
-    // Pure clean blurred background with a whisper-thin specular edge shine (zero warping)
-    half3 rgb = u_blur.eval(clamp(fragCoord, float2(0.5), u_res - float2(0.5))).rgb;
+    // Subtle prismatic warm/cool edge dispersion along the curved bezel
+    half3 rgb;
+    if (isAcrylic < 0.5) {
+        float ca = bend * 3.4;
+        float2 shift = dir * ca;
+        half r = u_blur.eval(clamp(refracted + shift, float2(0.5), u_res - float2(0.5))).r;
+        half g = u_blur.eval(refracted).g;
+        half b = u_blur.eval(clamp(refracted - shift, float2(0.5), u_res - float2(0.5))).b;
+        rgb = half3(r, g, b);
+    } else {
+        rgb = u_blur.eval(refracted).rgb;
+    }
 
-    // Clean neutral frosted scrim so icons/text on the notch stay razor-sharp
-    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));
-    half scrim = mix(half(0.74), half(0.56), clamp(luma * half(1.10), half(0.0), half(1.0)));
-
-    // Tiny subtle edge shine (suppressed along the flush top bezel)
-    float topMask = u_flare > 0.5 ? smoothstep(0.0, 2.5, fragCoord.y) : 1.0;
-    float cornerFactor = abs(n.x * n.y) * 2.0 * clamp(u_sheen, 0.0, 1.0);
-    float rimLine = smoothstep(1.1, 0.0, d) * topMask;
-    half whiteRim = half(rimLine * (0.018 + 0.028 * cornerFactor));
+    // Adaptive specular sheen driven by actual backdrop luminance:
+    // stays true deep black over black wallpapers (zero grey wash), while catching
+    // crisp optical light over colored/lit windows and wallpaper curves.
+    float lum = dot(rgb, half3(0.2126, 0.7152, 0.0722));
+    float lumBoost = clamp(lum * 2.2 + 0.12, 0.12, 1.0);
+    float topSheen = smoothstep(0.32, 0.0, uv.y) * 0.032 * lumBoost * u_sheen;
+    float edgeSpec = smoothstep(0.91, 1.0, rim) * 0.14 * lumBoost * u_sheen;
+    half3 spec = half3(topSheen + edgeSpec);
 
     half3 outCol;
     if (isAcrylic > 0.5) {
-        outCol = rgb * half(0.56) + half3(0.044, 0.046, 0.054) + half3(whiteRim * half(0.40));
+        outCol = rgb * half(0.66) + half3(0.02, 0.022, 0.028) * half(lumBoost) + spec * half(0.45);
     } else if (isCandy > 0.5) {
-        outCol = rgb * half3(0.84, 0.72, 0.80) * scrim
-               + half3(0.040, 0.012, 0.032)
-               + half3(whiteRim * half(0.80), whiteRim * half(0.65), whiteRim * half(0.75));
+        outCol = rgb * half3(1.02, 0.86, 0.96) + half3(0.06, 0.015, 0.048) + spec * half3(1.0, 0.82, 0.94);
     } else {
-        outCol = rgb * scrim + half3(0.025, 0.027, 0.033) + half3(whiteRim);
+        // Pure deep optical glass: true backdrop color + refracted rim, zero grey floor
+        outCol = rgb * half(0.95) + half3(0.002, 0.002, 0.003) + spec;
     }
 
     return half4(clamp(outCol, half3(0.0), half3(1.0)), half(1.0));
 }
 ";
-
         private static readonly object EffectSync = new();
-        private static SKRuntimeEffect _runtimeEffect;
-        private static bool _effectCompiled;
+        private static SKRuntimeEffect _opticalEffect;
+        private static bool _opticalCompiled;
+
+        private static SKRuntimeEffect GetOpticalEffect()
+        {
+            if (_opticalCompiled) return _opticalEffect;
+            lock (EffectSync)
+            {
+                if (_opticalCompiled) return _opticalEffect;
+                _opticalCompiled = true;
+                try { _opticalEffect = SKRuntimeEffect.CreateShader(OpticalGlassSksl, out string err); LastEffectError = err ?? ""; }
+                catch (Exception ex) { LastEffectError = ex.ToString(); _opticalEffect = null; }
+                return _opticalEffect;
+            }
+        }
+
+        // Vivid saturation boost matrix with zero black-level lift (pure black stays pure black)
+        private static readonly float[] GlassSaturationMatrix =
+        {
+            1.36f, -0.32f, -0.04f, 0f, 0.0f,
+           -0.10f,  1.14f, -0.04f, 0f, 0.0f,
+           -0.10f, -0.32f,  1.42f, 0f, 0.0f,
+            0f,     0f,     0f,    1f, 0.0f
+        };
 
         // Compact shared Windows desktop wallpaper cache (max 960x540 -> ~2 MB RAM)
         private static readonly object WallpaperSync = new();
@@ -140,6 +133,8 @@ half4 main(float2 fragCoord) {
         private int _blurSurfH;
 
         private Bitmap _outputBitmap;
+        private Bitmap _zoneBitmap;
+        private Rectangle _zoneRect;
         private ulong _lastHash;
         private int _lastW;
         private int _lastH;
@@ -166,26 +161,17 @@ half4 main(float2 fragCoord) {
         // surfaces reuse their last clean backdrop instead of capturing themselves.
         public static volatile bool FreezeBackdropCapture;
 
-        private static SKRuntimeEffect GetEffect()
+        private static SKColor GetBackdropTint(SurfaceTheme theme) => theme switch
         {
-            if (_effectCompiled) return _runtimeEffect;
-            lock (EffectSync)
-            {
-                if (_effectCompiled) return _runtimeEffect;
-                _effectCompiled = true;
-                try
-                {
-                    _runtimeEffect = SKRuntimeEffect.CreateShader(LiquidGlassSksl, out string err);
-                    LastEffectError = err ?? "";
-                }
-                catch (Exception ex)
-                {
-                    LastEffectError = ex.ToString();
-                    _runtimeEffect = null;
-                }
-                return _runtimeEffect;
-            }
-        }
+            SurfaceTheme.LiquidGlass => new SKColor(14, 18, 28, 36),     // Crystal-clear glass (never muddy grey)
+            SurfaceTheme.CandyGlass => new SKColor(58, 22, 52, 64),
+            SurfaceTheme.Acrylic => new SKColor(22, 22, 28, 152),
+            SurfaceTheme.Rose => new SKColor(58, 23, 43, 196),
+            SurfaceTheme.Lavender => new SKColor(39, 29, 64, 196),
+            SurfaceTheme.Peach => new SKColor(58, 34, 28, 196),
+            SurfaceTheme.Sakura => new SKColor(44, 21, 34, 196),
+            _ => new SKColor(14, 18, 28, 36)
+        };
 
         private bool EnsureCaptureBuffer(IntPtr screenDc, int w, int h)
         {
@@ -357,8 +343,8 @@ half4 main(float2 fragCoord) {
             using var g = Graphics.FromHdc(_capDc);
             using var br = new LinearGradientBrush(
                 new Rectangle(0, 0, Math.Max(1, capW), Math.Max(1, capH)),
-                isCandy ? Color.FromArgb(255, 68, 28, 62) : Color.FromArgb(255, 24, 26, 34),
-                isCandy ? Color.FromArgb(255, 36, 20, 56) : Color.FromArgb(255, 14, 15, 20),
+                isCandy ? Color.FromArgb(255, 68, 28, 62) : Color.FromArgb(255, 6, 7, 10),
+                isCandy ? Color.FromArgb(255, 36, 20, 56) : Color.FromArgb(255, 2, 2, 4),
                 LinearGradientMode.ForwardDiagonal);
             g.FillRectangle(br, 0, 0, capW, capH);
         }
@@ -377,31 +363,16 @@ half4 main(float2 fragCoord) {
                     screenDc, screenRect.Left, screenRect.Top, screenRect.Width, screenRect.Height,
                     0x00CC0020);
 
-                int totalPixels = capW * capH;
-                int step = Math.Max(1, totalPixels / 48);
-                bool gotValidCapture = false;
-                if (bltOk)
-                {
-                    double sumL = 0, sumSq = 0;
-                    int n = 0;
-                    for (int i = 0; i < totalPixels; i += step)
-                    {
-                        uint p = unchecked((uint)Marshal.ReadInt32(_capBits, i * 4));
-                        double l = 0.2126 * ((p >> 16) & 0xFF) + 0.7152 * ((p >> 8) & 0xFF) + 0.0722 * (p & 0xFF);
-                        sumL += l;
-                        sumSq += l * l;
-                        ++n;
-                    }
-                    double meanL = n > 0 ? sumL / n : 0;
-                    double varL = n > 0 ? Math.Max(0, sumSq / n - meanL * meanL) : 0;
-                    gotValidCapture = (meanL >= 6.0 || varL >= 14.0);
-                }
-
-                if (!gotValidCapture)
+                // Trust genuine dark/black desktop captures whenever StretchBlt succeeds!
+                // Previously, meanL < 6 rejected pure black wallpapers and replaced them with a grey fallback.
+                if (!bltOk)
                 {
                     if (!TryCropWallpaperToCapBits(screenRect, capW, capH))
                         FillAmbientFallbackToCapBits(capW, capH, isCandy);
                 }
+
+                int totalPixels = capW * capH;
+                int step = Math.Max(1, totalPixels / 48);
 
                 ulong hash = 14695981039346656037UL;
                 for (int i = 0; i < totalPixels; i += step)
@@ -431,11 +402,10 @@ half4 main(float2 fragCoord) {
 
             try
             {
-                float safeBlur = Math.Clamp(blurRadiusPx, 6.0f, 40.0f);
-                // Compact capture for heavily frosted panels (Settings & Taskbar): 4x faster
-                // CPU Gaussian blur than 460x320 while looking identically smooth when blurred.
-                int capW = Math.Clamp((int)MathF.Round(screenRect.Width * 0.22f), 48, 220);
-                int capH = Math.Clamp((int)MathF.Round(screenRect.Height * 0.22f), 20, 150);
+                float safeBlur = Math.Clamp(blurRadiusPx, 2.0f, 40.0f);
+                // Native 1:1 DPI capture (zero blocky downscaling) for crisp frosted glass on Taskbar & Settings
+                int capW = Math.Clamp(screenRect.Width, 16, 1920);
+                int capH = Math.Clamp(screenRect.Height, 12, 1080);
                 bool isPinkTint = tintOverlay.R > tintOverlay.G + 14;
                 int tintKey = tintOverlay.ToArgb();
 
@@ -493,10 +463,7 @@ half4 main(float2 fragCoord) {
                     using SKImage rawImg = SKImage.FromPixels(rawInfo, _capBits, capW * 4);
                     if (rawImg == null) return false;
 
-                    // Keep the physical blur identical to the old capture scale, so a
-                    // sharper capture does not read as a sharper (less frosted) panel.
-                    float capScale = (float)capW / Math.Max(1, screenRect.Width);
-                    float sigma = Math.Clamp(safeBlur * 0.38f * capScale * 3.0f, 3.0f, 20.0f);
+                    float sigma = Math.Clamp(safeBlur * 0.34f, 1.2f, 16.0f);
                     BitmapData bd = _outputBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                     try
                     {
@@ -529,6 +496,31 @@ half4 main(float2 fragCoord) {
             }
         }
 
+        private void DrawZoneSlice(Graphics targetGraphics, Rectangle screenRect, float dipX, float dipY, float dipW, float dipH)
+        {
+            if (_zoneBitmap == null || _zoneRect.Width <= 0 || _zoneRect.Height <= 0) return;
+            float sx = (float)_zoneBitmap.Width / _zoneRect.Width;
+            float sy = (float)_zoneBitmap.Height / _zoneRect.Height;
+            float srcX = Math.Clamp((screenRect.Left - _zoneRect.Left) * sx, 0.0f, Math.Max(0.0f, _zoneBitmap.Width - 1.0f));
+            float srcY = Math.Clamp((screenRect.Top - _zoneRect.Top) * sy, 0.0f, Math.Max(0.0f, _zoneBitmap.Height - 1.0f));
+            float srcW = Math.Clamp(screenRect.Width * sx, 1.0f, _zoneBitmap.Width - srcX);
+            float srcH = Math.Clamp(screenRect.Height * sy, 1.0f, _zoneBitmap.Height - srcY);
+            var prevInterp = targetGraphics.InterpolationMode;
+            targetGraphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            try
+            {
+                targetGraphics.DrawImage(
+                    _zoneBitmap,
+                    new RectangleF(dipX, dipY, dipW, dipH),
+                    new RectangleF(srcX, srcY, srcW, srcH),
+                    GraphicsUnit.Pixel);
+            }
+            finally
+            {
+                targetGraphics.InterpolationMode = prevInterp;
+            }
+        }
+
         public bool Render(
             Graphics targetGraphics,
             Rectangle screenRect,
@@ -544,75 +536,74 @@ half4 main(float2 fragCoord) {
             if (screenRect.Width <= 8 || screenRect.Height <= 3 || screenRect.Width > 4096 || screenRect.Height > 4096)
                 return false;
 
-            SKRuntimeEffect effect = GetEffect();
-            if (effect == null) return false;
-
             try
             {
                 float safeBlur = Math.Clamp(blurRadiusPx, 0.0f, 40.0f);
                 long now = Environment.TickCount64;
 
-                // Glass runs on its own slower clock than the surface it sits on.
-                // Sampling the desktop and running the per-pixel lens for every 60 fps
-                // animation frame is what made the island stutter on slower PCs, so the
-                // cached lens is just scaled into the current rect between refreshes:
-                // the shape keeps moving at full frame rate, the backdrop updates at
-                // minRefreshIntervalMs. A still rect/size may hold the last lens even
-                // longer (reuseWithoutCaptureMs), which is the zero-CPU resting case.
-                if (FreezeBackdropCapture && _outputBitmap != null)
+                bool zoneCovers = _zoneBitmap != null &&
+                                  _zoneRect.Left <= screenRect.Left &&
+                                  _zoneRect.Top <= screenRect.Top &&
+                                  _zoneRect.Right >= screenRect.Right &&
+                                  _zoneRect.Bottom >= screenRect.Bottom;
+
+                if (FreezeBackdropCapture && zoneCovers)
                 {
-                    DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                    DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
                     return true;
                 }
 
                 float refreshMs = minRefreshIntervalMs > 0.0f
                     ? Math.Clamp(minRefreshIntervalMs, 16.0f, 2000.0f)
-                    : 90.0f;
-                bool sameRect = screenRect == _lastScreenRect;
-                bool sameSize = MathF.Abs(dipW - _lastDipW) < 0.6f && MathF.Abs(dipH - _lastDipH) < 0.6f;
-                float windowMs = (sameRect && sameSize) ? MathF.Max(refreshMs, reuseWithoutCaptureMs) : refreshMs;
-                if (_outputBitmap != null &&
+                    : 140.0f;
+                float windowMs = MathF.Max(refreshMs, reuseWithoutCaptureMs);
+
+                // Zero-cooldown fast path: slice directly from the persistent pre-blurred
+                // full-zone backdrop during hover-on / hover-off / spring motion!
+                if (zoneCovers &&
                     surfaceTheme == _lastTheme &&
                     MathF.Abs(safeBlur - _lastBlur) < 0.4f &&
                     MathF.Abs(cornerSheen - _lastSheen) < 0.01f &&
-                    _lastRadius >= 0.0f &&
                     now - _lastRecomputeMs < windowMs)
                 {
-                    DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                    DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
                     return true;
                 }
 
-                // Skia's raster runtime-effect interpreter is the single most expensive
-                // step in a glass frame. A 4.5k-pixel lens cuts CPU shader time in half
-                // while keeping the blurred backdrop smooth, and the crisp rim is stroked
-                // at native resolution on top.
-                double captureArea = Math.Max(1.0, (double)screenRect.Width * screenRect.Height);
-                float downScale = (float)Math.Min(1.0, Math.Sqrt(4500.0 / captureArea));
-                int capW = Math.Clamp((int)MathF.Round(screenRect.Width * downScale), 24, 240);
-                int capH = Math.Clamp((int)MathF.Round(screenRect.Height * downScale), 6, 140);
+                // Compute a persistent full-zone capture rect covering both collapsed pill and expanded notch
+                int centerX = screenRect.Left + screenRect.Width / 2;
+                int zoneW = Math.Clamp(Math.Max(screenRect.Width + 64, 620), 64, 1920);
+                int zoneH = Math.Clamp(Math.Max(screenRect.Height + 48, 340), 32, 1080);
+                Rectangle mon = Screen.FromPoint(new Point(centerX, Math.Max(0, screenRect.Top))).Bounds;
+                int zx = Math.Clamp(centerX - zoneW / 2, mon.Left, Math.Max(mon.Left, mon.Right - zoneW));
+                int zy = Math.Clamp(screenRect.Top, mon.Top, Math.Max(mon.Top, mon.Bottom - zoneH));
+                zoneW = Math.Min(zoneW, mon.Right - zx);
+                zoneH = Math.Min(zoneH, mon.Bottom - zy);
+                var targetZone = new Rectangle(zx, zy, zoneW, zoneH);
+
+                // Crisp 0.65x internal blur/refraction scale (2.4x faster instant response, visually identical under Gaussian blur + HighQualityBilinear)
+                int capW = Math.Clamp((int)MathF.Round(targetZone.Width * 0.65f), 48, 1280);
+                int capH = Math.Clamp((int)MathF.Round(targetZone.Height * 0.65f), 24, 720);
                 int totalPixels = capW * capH;
 
-                if (!CaptureBackdropZeroCopy(screenRect, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass, out ulong hash))
+                if (!CaptureBackdropZeroCopy(targetZone, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass, out ulong hash))
+                {
+                    // Never flash black: reuse last valid zone bitmap if capture momentarily fails
+                    if (_zoneBitmap != null)
+                    {
+                        DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
+                        return true;
+                    }
                     return false;
+                }
                 hash ^= (ulong)((int)surfaceTheme + 1) * 0x9E3779B97F4A7C15UL;
 
-                float scaleX = (float)capW / Math.Max(1.0f, screenRect.Width);
-                float effectiveRadius = cornerRadiusPx > 1.0f
-                    ? Math.Clamp(cornerRadiusPx * scaleX, 3.0f, Math.Min(capW, capH) * 0.48f)
-                    : Math.Clamp(Math.Min(capW, capH) * 0.24f, 6.0f, 30.0f);
-                float effectiveFlare = topNotchFlarePx > 0.5f
-                    ? Math.Clamp(topNotchFlarePx * scaleX, 0.0f, capW * 0.25f)
-                    : 0.0f;
-
                 bool cacheHit = (hash == _lastHash &&
-                                 capW == _lastW &&
-                                 capH == _lastH &&
+                                 targetZone == _zoneRect &&
                                  MathF.Abs(safeBlur - _lastBlur) < 0.4f &&
-                                 MathF.Abs(effectiveRadius - _lastRadius) < 0.8f &&
-                                 MathF.Abs(effectiveFlare - _lastFlare) < 0.5f &&
                                  MathF.Abs(cornerSheen - _lastSheen) < 0.01f &&
                                  surfaceTheme == _lastTheme &&
-                                 _outputBitmap != null);
+                                 _zoneBitmap != null);
 
                 if (!cacheHit)
                 {
@@ -621,10 +612,11 @@ half4 main(float2 fragCoord) {
                     _lastW = capW;
                     _lastH = capH;
                     _lastBlur = safeBlur;
-                    _lastRadius = effectiveRadius;
-                    _lastFlare = effectiveFlare;
+                    _lastRadius = Math.Max(0.0f, cornerRadiusPx);
+                    _lastFlare = topNotchFlarePx;
                     _lastSheen = cornerSheen;
                     _lastScreenRect = screenRect;
+                    _zoneRect = targetZone;
                     _lastDipW = dipW;
                     _lastDipH = dipH;
                     _lastTheme = surfaceTheme;
@@ -634,64 +626,82 @@ half4 main(float2 fragCoord) {
                     var rawInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Opaque);
                     var premulInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Premul);
                     using SKImage rawImg = SKImage.FromPixels(rawInfo, _capBits, capW * 4);
-                    if (rawImg == null) return false;
+                    if (rawImg == null)
+                    {
+                        if (_zoneBitmap != null) { DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH); return true; }
+                        return false;
+                    }
 
-                    // Smooth frosted Gaussian blur (blurs the background cleanly without distorting the notch)
                     float sigma = surfaceTheme == SurfaceTheme.Acrylic
-                        ? Math.Clamp(safeBlur * 0.46f * scaleX, 2.5f, 15.0f)
-                        : Math.Clamp(safeBlur * 0.34f * scaleX, 1.8f, 12.0f);
+                        ? Math.Clamp(safeBlur * 0.38f, 1.5f, 16.0f)
+                        : (surfaceTheme == SurfaceTheme.CandyGlass
+                            ? Math.Clamp(safeBlur * 0.24f, 0.8f, 10.5f)
+                            : Math.Clamp(safeBlur * 0.20f, 0.6f, 9.0f));
 
                     var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
                     SKImage blurImg = null;
                     SKShader blurShader = null;
                     try
                     {
-                        if (sigma > 0.20f)
+                        if (_zoneBitmap == null || _zoneBitmap.Width != capW || _zoneBitmap.Height != capH)
                         {
-                            SKSurface blurSurf = EnsureBlurSurface(premulInfo);
-                            if (blurSurf == null) return false;
-                            blurSurf.Canvas.Clear(SKColors.Transparent);
-                            using SKImageFilter blurFilter = SKImageFilter.CreateBlur(sigma, sigma);
-                            using var blurPaint = new SKPaint { ImageFilter = blurFilter };
-                            blurSurf.Canvas.DrawImage(rawImg, 0, 0, sampling, blurPaint);
-                            blurSurf.Flush();
-                            blurImg = blurSurf.Snapshot();
-                            blurShader = blurImg.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, sampling);
-                        }
-                        else
-                        {
-                            blurShader = rawImg.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, sampling);
+                            var nextBmp = new Bitmap(capW, capH, PixelFormat.Format32bppPArgb);
+                            _zoneBitmap?.Dispose();
+                            _zoneBitmap = nextBmp;
                         }
 
-                        var uniforms = new SKRuntimeEffectUniforms(effect)
+                        // Step 1: Crisp Gaussian blur + saturation boost into reusable _blurSurface
+                        SKSurface blurSurf = EnsureBlurSurface(premulInfo);
+                        using (SKColorFilter satFilter = SKColorFilter.CreateColorMatrix(GlassSaturationMatrix))
+                        using (SKImageFilter blurFilter = sigma > 0.2f ? SKImageFilter.CreateBlur(sigma, sigma) : null)
+                        using (var blurPaint = new SKPaint { ImageFilter = blurFilter, ColorFilter = satFilter, IsAntialias = false })
                         {
-                            ["u_res"] = new[] { (float)capW, (float)capH },
-                            ["u_radius"] = effectiveRadius,
-                            ["u_flare"] = effectiveFlare,
-                            ["u_mode"] = surfaceTheme == SurfaceTheme.Acrylic ? 2.0f
-                                       : (surfaceTheme == SurfaceTheme.CandyGlass ? 1.0f : 0.0f),
-                            ["u_sheen"] = Math.Clamp(cornerSheen, 0.0f, 1.0f)
-                        };
-                        var children = new SKRuntimeEffectChildren(effect)
-                        {
-                            ["u_blur"] = blurShader
-                        };
-
-                        using SKShader finalShader = effect.ToShader(uniforms, children);
-                        if (finalShader == null) return false;
-
-                        if (_outputBitmap == null || _outputBitmap.Width != capW || _outputBitmap.Height != capH)
-                        {
-                            _outputBitmap?.Dispose();
-                            _outputBitmap = new Bitmap(capW, capH, PixelFormat.Format32bppPArgb);
+                            if (blurSurf != null)
+                            {
+                                blurSurf.Canvas.Clear(SKColors.Transparent);
+                                blurSurf.Canvas.DrawImage(rawImg, 0, 0, sampling, blurPaint);
+                                blurSurf.Flush();
+                                blurImg = blurSurf.Snapshot();
+                                blurShader = blurImg.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, sampling);
+                            }
                         }
 
-                        BitmapData bd = _outputBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+                        SKRuntimeEffect optEffect = GetOpticalEffect();
+                        BitmapData bd = _zoneBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
                         try
                         {
                             using SKSurface outSurf = SKSurface.Create(premulInfo, bd.Scan0, bd.Stride);
-                            using var outPaint = new SKPaint { Shader = finalShader, IsAntialias = true };
-                            outSurf.Canvas.DrawRect(0, 0, capW, capH, outPaint);
+                            SKCanvas canvas = outSurf.Canvas;
+
+                            if (optEffect != null && blurShader != null)
+                            {
+                                // Step 2: Fast optical curved-edge distortion + crystal refraction + subtle sheen
+                                var uniforms = new SKRuntimeEffectUniforms(optEffect)
+                                {
+                                    ["u_res"] = new[] { (float)capW, (float)capH },
+                                    ["u_mode"] = surfaceTheme == SurfaceTheme.Acrylic ? 2.0f
+                                               : (surfaceTheme == SurfaceTheme.CandyGlass ? 1.0f : 0.0f),
+                                    ["u_sheen"] = Math.Clamp(cornerSheen, 0.0f, 1.0f)
+                                };
+                                var children = new SKRuntimeEffectChildren(optEffect) { ["u_blur"] = blurShader };
+                                using SKShader finalShader = optEffect.ToShader(uniforms, children);
+                                if (finalShader != null)
+                                {
+                                    using var optPaint = new SKPaint { Shader = finalShader, IsAntialias = false };
+                                    canvas.DrawRect(0, 0, capW, capH, optPaint);
+                                }
+                                else if (blurImg != null)
+                                {
+                                    canvas.DrawImage(blurImg, 0, 0, sampling);
+                                }
+                            }
+                            else
+                            {
+                                if (blurImg != null) canvas.DrawImage(blurImg, 0, 0, sampling);
+                                using var tintPaint = new SKPaint { Color = GetBackdropTint(surfaceTheme) };
+                                canvas.DrawRect(0, 0, capW, capH, tintPaint);
+                            }
+
                             outSurf.Flush();
 
                             double lumaSum = 0, lumaSqSum = 0;
@@ -717,7 +727,7 @@ half4 main(float2 fragCoord) {
                         }
                         finally
                         {
-                            _outputBitmap.UnlockBits(bd);
+                            _zoneBitmap.UnlockBits(bd);
                         }
                     }
                     finally
@@ -728,21 +738,21 @@ half4 main(float2 fragCoord) {
                         blurImg?.Dispose();
                     }
                 }
-
                 else
                 {
-                    // The desktop behind did not change enough to redo the lens, but the
-                    // capture already happened: hold this frame for a full refresh window
-                    // instead of grabbing the screen again on the next tick.
                     _lastRecomputeMs = now;
                 }
 
-                DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
                 return true;
             }
             catch (Exception ex)
             {
                 LastRenderError = ex.ToString();
+                if (_zoneBitmap != null)
+                {
+                    try { DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH); return true; } catch { }
+                }
                 return false;
             }
         }
@@ -758,6 +768,149 @@ half4 main(float2 fragCoord) {
             targetGraphics.InterpolationMode = prevInterp;
         }
 
+        /// <summary>
+        /// Dedicated crystal-clear optical glass renderer for desktop widgets (WorkerW layer).
+        /// Samples the real desktop wallpaper directly (so floating app windows never turn
+        /// desktop widgets grey) and runs curved-bezel refraction over the exact widget bounds.
+        /// Leaves the notch's Render() pipeline 100% untouched.
+        /// </summary>
+        public bool RenderWidgetGlass(
+            Graphics targetGraphics,
+            Rectangle screenRect,
+            float dipX, float dipY, float dipW, float dipH,
+            float blurRadiusPx,
+            float cornerSheen = 1.0f)
+        {
+            if (targetGraphics == null || dipW <= 4.0f || dipH <= 4.0f) return false;
+            if (screenRect.Width <= 8 || screenRect.Height <= 8 || screenRect.Width > 4096 || screenRect.Height > 4096)
+                return false;
+
+            try
+            {
+                int capW = Math.Clamp(screenRect.Width, 32, 1024);
+                int capH = Math.Clamp(screenRect.Height, 32, 1024);
+                float safeBlur = Math.Clamp(blurRadiusPx, 0.0f, 40.0f);
+
+                if (_outputBitmap != null &&
+                    _lastScreenRect == screenRect &&
+                    _lastW == capW && _lastH == capH &&
+                    MathF.Abs(safeBlur - _lastBlur) < 0.4f &&
+                    _lastTheme == SurfaceTheme.LiquidGlass)
+                {
+                    DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                    return true;
+                }
+
+                IntPtr screenDc = Win32Layered.GetDC(IntPtr.Zero);
+                if (screenDc == IntPtr.Zero) return false;
+                bool captured;
+                try
+                {
+                    if (!EnsureCaptureBuffer(screenDc, capW, capH)) return false;
+                    // Prefer the real desktop wallpaper so app windows above WorkerW never turn widgets grey
+                    captured = TryCropWallpaperToCapBits(screenRect, capW, capH);
+                    if (!captured)
+                    {
+                        captured = Win32Layered.StretchBlt(
+                            _capDc, 0, 0, capW, capH,
+                            screenDc, screenRect.Left, screenRect.Top, screenRect.Width, screenRect.Height,
+                            0x00CC0020);
+                    }
+                }
+                finally
+                {
+                    Win32Layered.ReleaseDC(IntPtr.Zero, screenDc);
+                }
+
+                if (!captured) return false;
+
+                _lastScreenRect = screenRect;
+                _lastW = capW;
+                _lastH = capH;
+                _lastBlur = safeBlur;
+                _lastTheme = SurfaceTheme.LiquidGlass;
+
+                var rawInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                var premulInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Premul);
+                using SKImage rawImg = SKImage.FromPixels(rawInfo, _capBits, capW * 4);
+                if (rawImg == null) return false;
+
+                // Crystal-clear optical glass blur (wallpaper curves refract visibly around all 4 edges, never muddy grey)
+                float sigma = Math.Clamp(safeBlur * 0.14f, 0.8f, 4.5f);
+                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
+                SKImage blurImg = null;
+                SKShader blurShader = null;
+                try
+                {
+                    if (_outputBitmap == null || _outputBitmap.Width != capW || _outputBitmap.Height != capH)
+                    {
+                        var nextBmp = new Bitmap(capW, capH, PixelFormat.Format32bppPArgb);
+                        _outputBitmap?.Dispose();
+                        _outputBitmap = nextBmp;
+                    }
+
+                    SKSurface blurSurf = EnsureBlurSurface(premulInfo);
+                    using (SKColorFilter satFilter = SKColorFilter.CreateColorMatrix(GlassSaturationMatrix))
+                    using (SKImageFilter blurFilter = sigma > 0.2f ? SKImageFilter.CreateBlur(sigma, sigma) : null)
+                    using (var blurPaint = new SKPaint { ImageFilter = blurFilter, ColorFilter = satFilter, IsAntialias = false })
+                    {
+                        if (blurSurf != null)
+                        {
+                            blurSurf.Canvas.Clear(SKColors.Transparent);
+                            blurSurf.Canvas.DrawImage(rawImg, 0, 0, sampling, blurPaint);
+                            blurSurf.Flush();
+                            blurImg = blurSurf.Snapshot();
+                            blurShader = blurImg.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, sampling);
+                        }
+                    }
+
+                    SKRuntimeEffect optEffect = GetOpticalEffect();
+                    BitmapData bd = _outputBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                    try
+                    {
+                        using var outSurface = SKSurface.Create(premulInfo, bd.Scan0, bd.Stride);
+                        var canvas = outSurface.Canvas;
+                        canvas.Clear(SKColors.Transparent);
+
+                        if (optEffect != null && blurShader != null)
+                        {
+                            var uniforms = new SKRuntimeEffectUniforms(optEffect);
+                            uniforms["u_res"] = new[] { (float)capW, (float)capH };
+                            uniforms["u_mode"] = 0.0f; // Pure crystal-clear LiquidGlass
+                            uniforms["u_sheen"] = Math.Clamp(cornerSheen, 0.0f, 1.0f);
+                            var children = new SKRuntimeEffectChildren(optEffect);
+                            children["u_blur"] = blurShader;
+
+                            using SKShader glassShader = optEffect.ToShader(uniforms, children);
+                            using var paint = new SKPaint { Shader = glassShader, IsAntialias = false };
+                            canvas.DrawRect(0, 0, capW, capH, paint);
+                        }
+                        else if (blurImg != null)
+                        {
+                            canvas.DrawImage(blurImg, 0, 0, sampling);
+                        }
+                        canvas.Flush();
+                    }
+                    finally
+                    {
+                        _outputBitmap.UnlockBits(bd);
+                    }
+                }
+                finally
+                {
+                    blurShader?.Dispose();
+                    blurImg?.Dispose();
+                }
+
+                DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public void Dispose()
         {
             ReleaseCaptureBuffer();
@@ -767,6 +920,8 @@ half4 main(float2 fragCoord) {
             _blurSurfH = 0;
             _outputBitmap?.Dispose();
             _outputBitmap = null;
+            _zoneBitmap?.Dispose();
+            _zoneBitmap = null;
         }
     }
 }

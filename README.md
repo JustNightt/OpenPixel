@@ -1,6 +1,28 @@
-# OpenPixel (`v0.5.126`) + OpenPixel Deck (`v1.0.5`)
+# OpenPixel (`v0.5.134`) + OpenPixel Deck (`v0.5.134`)
 
-**OpenPixel** is a native Windows 10/11 Dynamic Island and top-notch desktop overlay built in C# / .NET 10, paired with **OpenPixel Deck** (`App/main.apk`), a local-first Android companion app for wireless media control, trackpad/keyboard input, Stream Deck app launching, synced widgets, and PC power management over Private Wi-Fi.
+**OpenPixel** is a native Windows 10/11 Dynamic Island and top-notch desktop overlay built in C# / .NET 10, paired with **OpenPixel Deck** (`main.apk`), a local-first Android companion app for wireless media control, trackpad/keyboard input, Stream Deck app launching, synced widgets, and PC power management over Private Wi-Fi.
+
+> **Automatic Updates Built-In (`v0.5.134+`):** Starting with `v0.5.134`, both the Windows app and Android app (`main.apk`) check GitHub Releases and update automatically—after installing this release, you will not need to manually download future updates.
+
+---
+
+## Showcase
+
+### Dynamic Notch & Live Album-Color Visualizer
+
+| Green Botanical Resting Notch | Album-Color Resting Notch |
+| :---: | :---: |
+| ![Green Resting Notch](Images/preview-notch-green.png) | ![Album Color Resting Notch](Images/preview-notch-music.png) |
+
+### Optical Liquid Glass Desktop Widgets & Custom Date
+
+<p align="center">
+  <img src="Images/preview-widgets-glass.jpg" alt="OpenPixel Liquid Glass Desktop Widgets" width="100%" />
+</p>
+
+<p align="center">
+  <img src="Images/preview-day-clock.png" alt="OpenPixel Custom Date & Now Playing Widget" width="85%" />
+</p>
 
 ---
 

@@ -99,7 +99,7 @@ public final class HoldPowerButton extends View {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         float dp = getResources().getDisplayMetrics().density;
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        setMeasuredDimension(w, Math.round(52 * dp));
+        setMeasuredDimension(w, Math.round(88 * dp));
     }
 
     @Override
@@ -135,42 +135,39 @@ public final class HoldPowerButton extends View {
         if (w <= 0 || h <= 0) return;
 
         rect.set(density, density, w - density, h - density);
-        float radius = 16f * density;
+        float radius = 18f * density;
 
-        bgPaint.setColor(lightSurface ? Color.argb(236, 255, 255, 255) : Color.argb(214, 26, 30, 38));
+        // Translucent frosted tile matching NotchPixel Deck's 2x2 Power grid
+        bgPaint.setColor(lightSurface ? Color.argb(220, 255, 255, 255) : Color.argb(38, 255, 255, 255));
         canvas.drawRoundRect(rect, radius, radius, bgPaint);
 
         rimPaint.setColor(holding
-                ? Motion.blend(fillColor, Color.TRANSPARENT, 0.4f)
-                : (lightSurface ? Color.argb(56, 18, 24, 32) : Color.argb(38, 255, 255, 255)));
+                ? Motion.blend(fillColor, Color.TRANSPARENT, 0.35f)
+                : (lightSurface ? Color.argb(46, 18, 24, 32) : Color.argb(46, 255, 255, 255)));
         canvas.drawRoundRect(rect, radius, radius, rimPaint);
 
-        float pad = 12f * density;
-        float iconPx = 17f * density;
-        int ink = lightSurface ? Color.rgb(18, 22, 28) : Color.rgb(246, 248, 251);
-        Icons.draw(canvas, icon, pad + iconPx * 0.5f, h * 0.5f, iconPx,
-                holding ? fillColor : (lightSurface ? Color.argb(210, 40, 48, 60) : Color.argb(210, 226, 232, 242)));
+        float cx = w * 0.5f;
+        float iconPx = 20f * density;
+        boolean tinted = fillColor != Color.WHITE && fillColor != Color.rgb(75, 140, 240);
+        int ink = tinted
+                ? fillColor
+                : (lightSurface ? Color.rgb(18, 22, 28) : Color.rgb(246, 248, 252));
+        Icons.draw(canvas, icon, cx, h * 0.38f, iconPx, holding ? fillColor : ink);
 
-        textPaint.setTextSize(12f * getResources().getDisplayMetrics().scaledDensity);
-        textPaint.setLetterSpacing(0.01f);
-        textPaint.setColor(ink);
-        float textX = pad + iconPx + 8f * density;
+        textPaint.setTypeface(Type.MEDIUM);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setLetterSpacing(0.005f);
+        textPaint.setColor(holding ? fillColor : ink);
         String text = holding ? holdLabel : label;
-        float maxW = Math.max(10f, w - textX - pad);
         float size = 12f * getResources().getDisplayMetrics().scaledDensity;
         textPaint.setTextSize(size);
-        while (size > 9f * getResources().getDisplayMetrics().scaledDensity
-                && textPaint.measureText(text) > maxW) {
-            size -= 0.4f * getResources().getDisplayMetrics().scaledDensity;
-            textPaint.setTextSize(size);
-        }
-        float baseline = h * 0.5f - (textPaint.ascent() + textPaint.descent()) * 0.5f;
-        canvas.drawText(text, textX, baseline, textPaint);
+        canvas.drawText(text, cx, h * 0.72f, textPaint);
 
         // Progress sits on the bottom edge so the label never moves while held.
+        float pad = 14f * density;
         float trackH = 2.5f * density;
         trackRect.set(pad, h - 7f * density, w - pad, h - 7f * density + trackH);
-        trackPaint.setColor(lightSurface ? Color.argb(22, 18, 24, 32) : Color.argb(22, 255, 255, 255));
+        trackPaint.setColor(lightSurface ? Color.argb(20, 18, 24, 32) : Color.argb(20, 255, 255, 255));
         canvas.drawRoundRect(trackRect, trackH * 0.5f, trackH * 0.5f, trackPaint);
 
         if (progress > 0.001f) {

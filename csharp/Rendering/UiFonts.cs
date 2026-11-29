@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using SkiaSharp;
 
 namespace OpenPixel.Rendering
 {
@@ -63,6 +65,10 @@ namespace OpenPixel.Rendering
         private static FontFamily _mono;
         private static FontFamily _anurati;
         private static FontFamily _quicksand;
+        private static SKTypeface _skAnurati;
+        private static SKTypeface _skQuicksand;
+        private static readonly Dictionary<string, Bitmap> _skTextCache = new();
+        private static readonly object SkTextLock = new();
 
         public const string FamilyName = "Geist";
 
@@ -113,7 +119,18 @@ namespace OpenPixel.Rendering
 
                         IntPtr memory = Marshal.AllocCoTaskMem(bytes.Length);
                         Marshal.Copy(bytes, 0, memory, bytes.Length);
-                        collection.AddMemoryFont(memory, bytes.Length);
+                        try { collection.AddMemoryFont(memory, bytes.Length); } catch { }
+
+                        // GDI+ PrivateFontCollection ignores OpenType CFF (.otf) fonts on Windows.
+                        // Load Anurati-Regular.otf and Quicksand-Bold.otf via SkiaSharp so they render natively!
+                        if (resource.EndsWith("Anurati-Regular.otf", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { _skAnurati ??= SKTypeface.FromStream(new MemoryStream(bytes, writable: false)); } catch { }
+                        }
+                        else if (resource.EndsWith("Quicksand-Bold.otf", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { _skQuicksand ??= SKTypeface.FromStream(new MemoryStream(bytes, writable: false)); } catch { }
+                        }
                     }
 
                     _collection = collection;
@@ -205,20 +222,107 @@ namespace OpenPixel.Rendering
             return Get(sizePoints * 0.75f, false, false);
         }
 
+        /// <summary>
+        /// Renders tracked text using the real embedded OpenType CFF fonts
+        /// (Anurati-Regular.otf or Quicksand-Bold.otf) via SkiaSharp with bitmap caching.
+        /// </summary>
+        public static void DrawSkiaTrackedText(
+            Graphics g, bool useAnurati, float sizePx, string text,
+            float centerX, float topY, float trackingPx, Color color)
+        {
+            if (g == null || string.IsNullOrEmpty(text)) return;
+            EnsureInitialized();
+            SKTypeface tf = useAnurati ? _skAnurati : _skQuicksand;
+            if (tf == null)
+            {
+                using var f = useAnurati ? GetAnurati(sizePx) : GetQuicksand(sizePx);
+                using var br = new SolidBrush(color);
+                using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap };
+                g.DrawString(text, f, br, centerX, topY, sf);
+                return;
+            }
+
+            float sz = Math.Max(8.0f, sizePx);
+            float tr = Math.Max(0.0f, trackingPx);
+            string key = $"{(useAnurati ? 'A' : 'Q')}|{(int)MathF.Round(sz * 2)}|{(int)MathF.Round(tr * 2)}|{color.ToArgb()}|{text}";
+
+            Bitmap bmp;
+            lock (SkTextLock)
+            {
+                if (!_skTextCache.TryGetValue(key, out bmp))
+                {
+                    if (_skTextCache.Count >= 64)
+                    {
+                        foreach (var old in _skTextCache.Values) old.Dispose();
+                        _skTextCache.Clear();
+                    }
+
+                    using var skFont = new SKFont(tf, sz)
+                    {
+                        Edging = SKFontEdging.Antialias,
+                        Subpixel = true
+                    };
+                    using var paint = new SKPaint
+                    {
+                        Color = new SKColor(color.R, color.G, color.B, color.A),
+                        IsAntialias = true
+                    };
+
+                    float[] widths = new float[text.Length];
+                    float totalW = 0.0f;
+                    for (int i = 0; i < text.Length; ++i)
+                    {
+                        widths[i] = skFont.MeasureText(text[i].ToString());
+                        totalW += widths[i];
+                        if (i + 1 < text.Length) totalW += tr;
+                    }
+
+                    var fm = skFont.Metrics;
+                    float pad = 4.0f;
+                    int bmpW = Math.Clamp((int)MathF.Ceiling(totalW + pad * 2.0f), 4, 2048);
+                    int bmpH = Math.Clamp((int)MathF.Ceiling((-fm.Ascent + fm.Descent) + pad * 2.0f), 4, 512);
+
+                    var info = new SKImageInfo(bmpW, bmpH, SKColorType.Bgra8888, SKAlphaType.Premul);
+                    bmp = new Bitmap(bmpW, bmpH, PixelFormat.Format32bppPArgb);
+                    BitmapData bd = bmp.LockBits(new Rectangle(0, 0, bmpW, bmpH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                    try
+                    {
+                        using var surface = SKSurface.Create(info, bd.Scan0, bd.Stride);
+                        var canvas = surface.Canvas;
+                        canvas.Clear(SKColors.Transparent);
+                        float x = pad;
+                        float baselineY = pad - fm.Ascent;
+                        for (int i = 0; i < text.Length; ++i)
+                        {
+                            canvas.DrawText(text[i].ToString(), x, baselineY, SKTextAlign.Left, skFont, paint);
+                            x += widths[i] + tr;
+                        }
+                        canvas.Flush();
+                    }
+                    finally
+                    {
+                        bmp.UnlockBits(bd);
+                    }
+                    _skTextCache[key] = bmp;
+                }
+            }
+
+            g.DrawImageUnscaled(bmp, (int)MathF.Round(centerX - bmp.Width * 0.5f), (int)MathF.Round(topY - 4.0f));
+        }
+
         public static Font Get(float sizePoints, bool bold, bool mono = false)
         {
             EnsureInitialized();
-            float userScale = 1.0f;
             int fontIndex = 0;
             try
             {
                 var s = OpenPixel.Core.GlobalAppState.Instance.Settings;
-                userScale = Math.Clamp(s.TextScale, 0.8f, 1.45f);
                 fontIndex = Math.Clamp(s.FontIndex, 0, FontNames.Length - 1);
             }
             catch { }
 
-            float size = Math.Max(4.0f, sizePoints * 0.94f * userScale);
+            // DrawTextStr already applies TextScale; avoid shrinking or double-scaling small text.
+            float size = Math.Max(7.0f, sizePoints);
             if (mono)
             {
                 if (_mono != null) return new Font(_mono, size, FontStyle.Regular);

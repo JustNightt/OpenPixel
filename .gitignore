@@ -49,3 +49,6 @@ hud_snapshots/
 *_preview.png
 video_test_frame.png
 Images/Screenshot*.png
+
+# Local-only HUD screenshot studio (personal use, never shipped to GitHub)
+website/

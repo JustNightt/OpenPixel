@@ -111,7 +111,7 @@ public final class LiquidBottomBarView extends View {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         float dp = getResources().getDisplayMetrics().density;
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        setMeasuredDimension(w, Math.round(68 * dp));
+        setMeasuredDimension(w, Math.round(62 * dp));
     }
 
     private float slotWidth() {
@@ -238,40 +238,40 @@ public final class LiquidBottomBarView extends View {
 
         dockPaint.setShader(new LinearGradient(0, top, 0, bottom,
                 new int[]{
-                        lightSurface ? Color.argb(238, 255, 255, 255) : Color.argb(196, 19, 22, 29),
-                        lightSurface ? Color.argb(224, 238, 242, 248) : Color.argb(224, 10, 12, 17)
+                        lightSurface ? Color.argb(232, 255, 255, 255) : Color.argb(148, 28, 32, 38),
+                        lightSurface ? Color.argb(214, 240, 243, 248) : Color.argb(176, 14, 17, 22)
                 },
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
 
         dockRimPaint.setStrokeWidth(1f * getResources().getDisplayMetrics().density);
         dockRimPaint.setShader(new LinearGradient(0, top, 0, bottom,
                 new int[]{
-                        lightSurface ? Color.argb(190, 255, 255, 255) : Color.argb(58, 255, 255, 255),
-                        Color.TRANSPARENT,
-                        Color.argb(lightSurface ? 40 : 34, r, g, b)
+                        lightSurface ? Color.argb(190, 255, 255, 255) : Color.argb(66, 255, 255, 255),
+                        Color.argb(lightSurface ? 20 : 18, 255, 255, 255),
+                        Color.argb(lightSurface ? 36 : 38, 255, 255, 255)
                 },
-                new float[]{0f, 0.62f, 1f}, Shader.TileMode.CLAMP));
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
 
-        specularPaint.setStrokeWidth(1.1f * getResources().getDisplayMetrics().density);
-        specularPaint.setShader(new LinearGradient(0, top, 0, top + Math.max(10f * getResources().getDisplayMetrics().density, h * 0.28f),
+        specularPaint.setStrokeWidth(1.0f * getResources().getDisplayMetrics().density);
+        specularPaint.setShader(new LinearGradient(0, top, 0, top + Math.max(8f * getResources().getDisplayMetrics().density, h * 0.26f),
                 new int[]{
-                        Color.argb(lightSurface ? 140 : 78, 255, 255, 255),
+                        Color.argb(lightSurface ? 130 : 62, 255, 255, 255),
                         Color.TRANSPARENT
                 },
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
 
-        // The capsule sits in a fixed vertical band, so its gradients never change per frame.
-        float pad = 6f * getResources().getDisplayMetrics().density;
+        // Signature NotchPixel Deck bright frosted active pill with subtle top sheen
+        float pad = 5f * getResources().getDisplayMetrics().density;
         pillPaint.setShader(new LinearGradient(0, pad, 0, h - pad,
                 new int[]{
-                        Color.argb(lightSurface ? 54 : 62, r, g, b),
-                        Color.argb(lightSurface ? 30 : 34, r, g, b)
+                        lightSurface ? Color.argb(38, 16, 20, 28) : Color.argb(66, 255, 255, 255),
+                        lightSurface ? Color.argb(22, 16, 20, 28) : Color.argb(38, 255, 255, 255)
                 },
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
         pillRimPaint.setShader(new LinearGradient(0, pad, 0, h - pad,
                 new int[]{
-                        Color.argb(lightSurface ? 170 : 120, 255, 255, 255),
-                        Color.argb(lightSurface ? 40 : 56, r, g, b)
+                        Color.argb(lightSurface ? 150 : 110, 255, 255, 255),
+                        Color.argb(lightSurface ? 30 : 28, 255, 255, 255)
                 },
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
     }

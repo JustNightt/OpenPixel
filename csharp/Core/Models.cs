@@ -7,24 +7,24 @@ namespace OpenPixel.Core
 {
     public static class DipMetrics
     {
-        public const float PillW = 232.0f;
+        public const float PillW = 248.0f;
         public const float PillH = 40.0f;
-        public const float RecPillW = 272.0f;
-        public const float CardW = 432.0f;
-        public const float FlareR = 11.0f;
+        public const float RecPillW = 292.0f;
+        public const float CardW = 456.0f;
+        public const float FlareR = 12.0f;
         public const float TopOffsetIsland = 6.0f;
         public const float TopOffsetNotch = 0.0f;
 
-        public const float HMusic = 162.0f;
-        public const float HChat = 162.0f;
-        public const float HShelf = 166.0f;
-        public const float HLauncher = 170.0f;
-        public const float HCalls = 186.0f;
-        public const float HWidgets = 206.0f;
-        public const float HClipboard = 206.0f;
-        public const float HControls = 216.0f;
-        public const float HNotifications = 244.0f;
-        public const float HWeb = 244.0f;
+        public const float HMusic = 178.0f;
+        public const float HChat = 172.0f;
+        public const float HShelf = 186.0f;
+        public const float HLauncher = 192.0f;
+        public const float HCalls = 204.0f;
+        public const float HWidgets = 228.0f;
+        public const float HClipboard = 228.0f;
+        public const float HControls = 238.0f;
+        public const float HNotifications = 262.0f;
+        public const float HWeb = 248.0f;
     }
 
     public enum IslandShape { Island = 0, Notch = 1 }
@@ -223,9 +223,9 @@ namespace OpenPixel.Core
                 Fill = Color.FromArgb(135, 18, 20, 30),
                 Edge = Color.FromArgb(68, 255, 255, 255),
                 Accent = Color.FromArgb(255, 255, 255, 255),
-                TextPrimary = Color.FromArgb(255, 239, 237, 232),
-                TextMuted = Color.FromArgb(255, 185, 182, 174),
-                TextFaint = Color.FromArgb(255, 135, 133, 128),
+                TextPrimary = Color.FromArgb(255, 244, 242, 238),
+                TextMuted = Color.FromArgb(255, 206, 203, 196),
+                TextFaint = Color.FromArgb(255, 162, 160, 154),
                 DefaultBar = ProgressBarStyle.Wave,
                 IsGlass = true,
                 IsLight = false
@@ -251,9 +251,9 @@ namespace OpenPixel.Core
                 Fill = Color.FromArgb(196, 22, 22, 26),
                 Edge = Color.FromArgb(38, 255, 255, 255),
                 Accent = Color.FromArgb(255, 255, 255, 255),
-                TextPrimary = Color.FromArgb(255, 239, 237, 232),
-                TextMuted = Color.FromArgb(255, 185, 182, 174),
-                TextFaint = Color.FromArgb(255, 125, 123, 118),
+                TextPrimary = Color.FromArgb(255, 244, 242, 238),
+                TextMuted = Color.FromArgb(255, 204, 201, 194),
+                TextFaint = Color.FromArgb(255, 156, 154, 148),
                 DefaultBar = ProgressBarStyle.Wave,
                 IsGlass = false,
                 IsLight = false
@@ -265,9 +265,9 @@ namespace OpenPixel.Core
                 Fill = Color.FromArgb(255, 11, 11, 12),
                 Edge = Color.FromArgb(22, 255, 255, 255),
                 Accent = Color.FromArgb(255, 255, 255, 255),
-                TextPrimary = Color.FromArgb(255, 239, 237, 232),
-                TextMuted = Color.FromArgb(255, 185, 182, 174),
-                TextFaint = Color.FromArgb(255, 125, 123, 118),
+                TextPrimary = Color.FromArgb(255, 244, 242, 238),
+                TextMuted = Color.FromArgb(255, 204, 201, 194),
+                TextFaint = Color.FromArgb(255, 156, 154, 148),
                 DefaultBar = ProgressBarStyle.Wave,
                 IsGlass = false,
                 IsLight = false
@@ -279,9 +279,9 @@ namespace OpenPixel.Core
                 Fill = Color.FromArgb(255, 0, 0, 0),
                 Edge = Color.FromArgb(14, 255, 255, 255),
                 Accent = Color.FromArgb(255, 255, 255, 255),
-                TextPrimary = Color.FromArgb(255, 239, 237, 232),
-                TextMuted = Color.FromArgb(255, 185, 182, 174),
-                TextFaint = Color.FromArgb(255, 125, 123, 118),
+                TextPrimary = Color.FromArgb(255, 244, 242, 238),
+                TextMuted = Color.FromArgb(255, 204, 201, 194),
+                TextFaint = Color.FromArgb(255, 156, 154, 148),
                 DefaultBar = ProgressBarStyle.Wave,
                 IsGlass = false,
                 IsLight = false
@@ -293,9 +293,9 @@ namespace OpenPixel.Core
                 Fill = Color.FromArgb(255, 28, 28, 30),
                 Edge = Color.FromArgb(22, 255, 255, 255),
                 Accent = Color.FromArgb(255, 255, 255, 255),
-                TextPrimary = Color.FromArgb(255, 239, 237, 232),
-                TextMuted = Color.FromArgb(255, 185, 182, 174),
-                TextFaint = Color.FromArgb(255, 125, 123, 118),
+                TextPrimary = Color.FromArgb(255, 244, 242, 238),
+                TextMuted = Color.FromArgb(255, 204, 201, 194),
+                TextFaint = Color.FromArgb(255, 156, 154, 148),
                 DefaultBar = ProgressBarStyle.Wave,
                 IsGlass = false,
                 IsLight = false
@@ -383,15 +383,15 @@ namespace OpenPixel.Core
         {
             PanelId.Music => DipMetrics.HMusic,
             PanelId.Web => DipMetrics.HWeb,
-            PanelId.Notifications => 228.0f,
+            PanelId.Notifications => DipMetrics.HNotifications,
             PanelId.Chat => DipMetrics.HChat,
             PanelId.Shelf => DipMetrics.HShelf,
             PanelId.Clipboard => DipMetrics.HClipboard,
             PanelId.Widgets => DipMetrics.HWidgets,
             PanelId.Controls => DipMetrics.HControls,
             PanelId.Launcher => DipMetrics.HLauncher,
-            PanelId.Calls => 172.0f,
-            PanelId.PhoneDeck => 160.0f,
+            PanelId.Calls => DipMetrics.HCalls,
+            PanelId.PhoneDeck => 218.0f,
             _ => DipMetrics.HMusic
         };
     }

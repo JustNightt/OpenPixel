@@ -20,6 +20,7 @@ $ClassesDir = Join-Path $BuildDir "classes"
 $DexDir = Join-Path $BuildDir "dex"
 $Manifest = Join-Path $AppRoot "app\src\main\AndroidManifest.xml"
 $ResDir = Join-Path $AppRoot "app\src\main\res"
+$AssetsDir = Join-Path $AppRoot "app\src\main\assets"
 $JavaRoot = Join-Path $AppRoot "app\src\main\java"
 
 New-Item -ItemType Directory -Force -Path $BuildDir, $CompiledRes, $GenSrc, $ClassesDir, $DexDir | Out-Null
@@ -36,13 +37,19 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 $ResApk = Join-Path $BuildDir "res-only.apk"
 if (Test-Path $ResApk) { Remove-Item $ResApk -Force }
 Write-Host "[2/6] Linking manifest and generating R.java..."
-& $Aapt2 link `
-    --manifest $Manifest `
-    -I $AndroidJar `
-    (Join-Path $CompiledRes "res.zip") `
-    --java $GenSrc `
-    -o $ResApk `
-    --auto-add-overlay
+$LinkArgs = @(
+    "link",
+    "--manifest", $Manifest,
+    "-I", $AndroidJar,
+    (Join-Path $CompiledRes "res.zip"),
+    "--java", $GenSrc,
+    "-o", $ResApk,
+    "--auto-add-overlay"
+)
+if (Test-Path $AssetsDir) {
+    $LinkArgs += @("-A", $AssetsDir)
+}
+& $Aapt2 @LinkArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "[3/6] Compiling Java 11 sources..."

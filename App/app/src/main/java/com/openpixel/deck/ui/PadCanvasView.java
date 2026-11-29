@@ -167,7 +167,7 @@ public final class PadCanvasView extends View {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         float dp = getResources().getDisplayMetrics().density;
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        setMeasuredDimension(w, Math.round(280 * dp));
+        setMeasuredDimension(w, Math.round(410 * dp));
     }
 
     @Override
@@ -289,35 +289,41 @@ public final class PadCanvasView extends View {
         float rad = 24 * dp;
         bounds.set(dp, dp, w - dp, h - dp);
 
-        surfacePaint.setColor(lightSurface ? Color.argb(210, 250, 252, 255) : Color.argb(34, 255, 255, 255));
+        surfacePaint.setColor(lightSurface ? Color.argb(210, 250, 252, 255) : Color.argb(32, 255, 255, 255));
         canvas.drawRoundRect(bounds, rad, rad, surfacePaint);
 
-        // Cached dot grid matrix (single native drawPoints call -> zero lag)
-        if (cachedGridPts == null || cachedGridW != w || cachedGridH != h) {
-            cachedGridW = w;
-            cachedGridH = h;
-            float spacing = 20 * dp;
-            int cols = Math.max(0, (int) ((w - spacing * 1.5f) / spacing));
-            int rows = Math.max(0, (int) ((h - spacing * 1.5f) / spacing));
-            cachedGridPts = new float[cols * rows * 2];
-            int idx = 0;
-            for (int r = 0; r < rows; r++) {
-                float gy = spacing + r * spacing;
-                for (int c = 0; c < cols; c++) {
-                    cachedGridPts[idx++] = spacing + c * spacing;
-                    cachedGridPts[idx++] = gy;
-                }
+        // Signature NotchPixel Deck radial cyan-white dot-matrix touch indicator
+        int ar = Color.red(accentColor), ag = Color.green(accentColor), ab = Color.blue(accentColor);
+        float clusterX = activeCursorX >= 0f ? activeCursorX : w * 0.62f;
+        float clusterY = activeCursorY >= 0f ? activeCursorY : h * 0.54f;
+        boolean touching = activeCursorX >= 0f && activeCursorY >= 0f;
+        float dotStep = 8.5f * dp;
+        float maxDist = dotStep * 3.1f;
+        int cr = draggingLock ? 255 : (touching ? ar : 77);
+        int cg = draggingLock ? 198 : (touching ? ag : 232);
+        int cb = draggingLock ? 60 : (touching ? ab : 244);
+        trailPaint.setStyle(Paint.Style.FILL);
+        for (int gy = -3; gy <= 3; gy++) {
+            for (int gx = -3; gx <= 3; gx++) {
+                float dx = gx * dotStep;
+                float dy = gy * dotStep;
+                float dist = (float) Math.hypot(dx, dy);
+                if (dist > maxDist) continue;
+                float falloff = Math.max(0f, 1f - dist / maxDist);
+                float alphaScale = touching ? 1.0f : 0.68f;
+                int a = Math.round(falloff * falloff * 235f * alphaScale);
+                if (a < 8) continue;
+                float dotR = (1.15f + 1.15f * falloff) * dp;
+                // Inner core dots glow cyan, outer halo fades to crisp frosted white
+                int dr = Math.round(255 + (cr - 255) * falloff);
+                int dg = Math.round(255 + (cg - 255) * falloff);
+                int db = Math.round(255 + (cb - 255) * falloff);
+                trailPaint.setColor(Color.argb(a, dr, dg, db));
+                canvas.drawCircle(clusterX + dx, clusterY + dy, dotR, trailPaint);
             }
         }
-        gridDotPaint.setColor(lightSurface ? Color.argb(48, 30, 45, 70) : Color.argb(52, 210, 225, 245));
-        gridDotPaint.setStrokeWidth(2f * dp);
-        gridDotPaint.setStrokeCap(Paint.Cap.ROUND);
-        if (cachedGridPts.length > 0) {
-            canvas.drawPoints(cachedGridPts, gridDotPaint);
-        }
 
-        // Smooth tapered glowing ribbon trail (no jagged squares)
-        int ar = Color.red(accentColor), ag = Color.green(accentColor), ab = Color.blue(accentColor);
+        // Smooth tapered glowing ribbon trail when enabled
         long now = System.currentTimeMillis();
         if (trailEnabled && trail.size() >= 2) {
             trailPaint.setStyle(Paint.Style.STROKE);
@@ -326,46 +332,21 @@ public final class PadCanvasView extends View {
             for (int i = 1; i < trail.size(); i++) {
                 TrailDot p0 = trail.get(i - 1);
                 TrailDot p1 = trail.get(i);
-                float age = (now - p1.birthMs) / 320f;
+                float age = (now - p1.birthMs) / 280f;
                 if (age >= 1f) continue;
                 float frac = (float) i / Math.max(1, trail.size() - 1);
                 float fade = (1f - age) * (0.25f + 0.75f * frac);
-                // Thin tapered ribbon: speed reads from the width, not from glow.
-                trailPaint.setStrokeWidth((1.6f + 3.4f * fade) * dp);
-                trailPaint.setColor(Color.argb((int) (fade * 205), ar, ag, ab));
+                trailPaint.setStrokeWidth((1.4f + 2.8f * fade) * dp);
+                trailPaint.setColor(Color.argb((int) (fade * 175), cr, cg, cb));
                 canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailPaint);
             }
             trailPaint.setStyle(Paint.Style.FILL);
         }
 
-        if (activeCursorX >= 0f && activeCursorY >= 0f) {
-            int cr = draggingLock ? 255 : ar;
-            int cg = draggingLock ? 198 : ag;
-            int cb = draggingLock ? 60 : ab;
-            float outerR = (draggingLock ? 13f : 10f) * dp;
-            float innerR = (draggingLock ? 4.6f : 3.4f) * dp;
-            trailPaint.setStyle(Paint.Style.FILL);
-            trailPaint.setColor(Color.argb(46, cr, cg, cb));
-            canvas.drawCircle(activeCursorX, activeCursorY, outerR, trailPaint);
-            trailPaint.setColor(Color.argb(240, cr, cg, cb));
-            canvas.drawCircle(activeCursorX, activeCursorY, innerR, trailPaint);
-            trailPaint.setColor(Color.argb(225, 255, 255, 255));
-            canvas.drawCircle(activeCursorX, activeCursorY, innerR * 0.42f, trailPaint);
-        }
-
         borderPaint.setColor(draggingLock
                 ? Color.rgb(255, 198, 60)
-                : (lightSurface ? Color.argb(75, 25, 35, 50) : Color.argb(75, 255, 255, 255)));
+                : (lightSurface ? Color.argb(65, 25, 35, 50) : Color.argb(48, 255, 255, 255)));
         canvas.drawRoundRect(bounds, rad, rad, borderPaint);
-
-        hintPaint.setTextSize(9.5f * getResources().getDisplayMetrics().scaledDensity);
-        hintPaint.setLetterSpacing(0.06f);
-        hintPaint.setTypeface(Type.MEDIUM);
-        hintPaint.setColor(lightSurface ? Color.argb(140, 55, 65, 80) : Color.argb(140, 190, 200, 214));
-        String hint = draggingLock
-                ? "Drag locked · release to drop"
-                : "Tap to click · Two fingers to scroll";
-        canvas.drawText(hint, w / 2f, h - 13 * dp, hintPaint);
     }
 
     @Override

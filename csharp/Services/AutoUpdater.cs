@@ -1,0 +1,283 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using OpenPixel.Core;
+
+namespace OpenPixel.Services
+{
+    /// <summary>
+    /// Zero-dependency GitHub Releases auto-updater for Windows (OpenPixel.exe).
+    /// Checks https://api.github.com/repos/JustNightt/NotchPixel-New/releases/latest
+    /// in the background, downloads the latest Windows .zip or .exe asset, and
+    /// atomically swaps + relaunches OpenPixel without the user ever downloading a new EXE.
+    /// </summary>
+    public static class AutoUpdater
+    {
+        public const string RepoOwner = "JustNightt";
+        public const string RepoName = "NotchPixel-New";
+        public const string CurrentVersion = "0.5.134";
+
+        private static readonly string LatestReleaseApi =
+            $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
+
+        private static readonly HttpClient Http = CreateHttpClient();
+        private static int _checkRunning = 0;
+        private static volatile string _stagedTag = "";
+        private static volatile string _stagedPath = "";
+        private static volatile bool _stagedIsZip = false;
+        private static volatile bool _applyScheduled = false;
+
+        public static string AvailableVersion => _stagedTag;
+        public static bool HasStagedUpdate => !string.IsNullOrEmpty(_stagedPath) && File.Exists(_stagedPath);
+
+        private static HttpClient CreateHttpClient()
+        {
+            var handler = new HttpClientHandler { AllowAutoRedirect = true };
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
+            try { client.DefaultRequestHeaders.UserAgent.ParseAdd($"OpenPixel/{CurrentVersion}"); } catch { }
+            try { client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json"); } catch { }
+            return client;
+        }
+
+        /// <summary>
+        /// Starts background auto-update checks (6s after startup, then every 6 hours).
+        /// </summary>
+        public static void StartBackgroundLoop(GlobalAppState state, Action notifyUiWake, Action requestGracefulExit)
+        {
+            Task.Run(async () =>
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(6)).ConfigureAwait(false); } catch { return; }
+                while (true)
+                {
+                    try
+                    {
+                        await CheckAndDownloadAsync(state, notifyUiWake, requestGracefulExit, autoApply: true)
+                            .ConfigureAwait(false);
+                    }
+                    catch { }
+
+                    try { await Task.Delay(TimeSpan.FromHours(6)).ConfigureAwait(false); } catch { break; }
+                }
+            });
+        }
+
+        public static async Task CheckAndDownloadAsync(
+            GlobalAppState state, Action notifyUiWake, Action requestGracefulExit, bool autoApply)
+        {
+            if (Interlocked.CompareExchange(ref _checkRunning, 1, 0) != 0) return;
+            try
+            {
+                using var resp = await Http.GetAsync(LatestReleaseApi).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) return;
+
+                string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+
+                string tag = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "").Trim() : "";
+                if (!IsNewerVersion(tag, CurrentVersion)) return;
+
+                // Pick the best Windows asset: prefer a .zip bundle (contains OpenPixel.exe + OpenPixel.dll),
+                // otherwise fall back to a standalone OpenPixel.exe asset.
+                string zipUrl = "", zipName = "";
+                string exeUrl = "", exeName = "";
+                if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assets.EnumerateArray())
+                    {
+                        string name = asset.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                        string url = asset.TryGetProperty("browser_download_url", out var uEl) ? (uEl.GetString() ?? "") : "";
+                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(url)) continue;
+
+                        string lower = name.ToLowerInvariant();
+                        if (lower.EndsWith(".zip") && !lower.Contains("android") && !lower.Contains("apk"))
+                        {
+                            if (string.IsNullOrEmpty(zipUrl) || lower.Contains("openpixel") || lower.Contains("notchpixel") || lower.Contains("win"))
+                            {
+                                zipUrl = url;
+                                zipName = name;
+                            }
+                        }
+                        else if (lower.EndsWith(".exe"))
+                        {
+                            if (string.IsNullOrEmpty(exeUrl) || lower.Contains("openpixel") || lower.Contains("notchpixel"))
+                            {
+                                exeUrl = url;
+                                exeName = name;
+                            }
+                        }
+                    }
+                }
+
+                bool isZip = !string.IsNullOrEmpty(zipUrl);
+                string downloadUrl = isZip ? zipUrl : exeUrl;
+                string fileName = isZip ? zipName : exeName;
+                if (string.IsNullOrEmpty(downloadUrl)) return;
+
+                string stageDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "OpenPixel", "updates", SanitizePathSegment(tag));
+                Directory.CreateDirectory(stageDir);
+
+                string targetPath = Path.Combine(stageDir, fileName);
+                string tempPath = targetPath + ".part";
+
+                if (!File.Exists(targetPath) || new FileInfo(targetPath).Length < 32 * 1024)
+                {
+                    using var dlResp = await Http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                    if (!dlResp.IsSuccessStatusCode) return;
+
+                    using (var netStream = await dlResp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    {
+                        await netStream.CopyToAsync(fs).ConfigureAwait(false);
+                    }
+
+                    // Basic sanity check: verify ZIP ("PK") or PE ("MZ") header before trusting the file
+                    byte[] magic = new byte[2];
+                    using (var checkFs = File.OpenRead(tempPath))
+                    {
+                        if (checkFs.Read(magic, 0, 2) < 2) { TryDelete(tempPath); return; }
+                    }
+                    bool validHeader = isZip
+                        ? (magic[0] == (byte)'P' && magic[1] == (byte)'K')
+                        : (magic[0] == (byte)'M' && magic[1] == (byte)'Z');
+                    if (!validHeader) { TryDelete(tempPath); return; }
+
+                    if (File.Exists(targetPath)) TryDelete(targetPath);
+                    File.Move(tempPath, targetPath);
+                }
+
+                _stagedTag = tag;
+                _stagedPath = targetPath;
+                _stagedIsZip = isZip;
+
+                // Show a clean toast in the notch announcing the automatic update
+                if (state != null)
+                {
+                    lock (state.SyncRoot)
+                    {
+                        state.ToastPopupType = TopPopupType.Notice;
+                        state.ToastTitle = $"Updating to {tag}";
+                        state.ToastSubtitle = "Restarting OpenPixel automatically...";
+                        state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
+                        state.ToastIsReminder = false;
+                        state.ToastActive = true;
+                        state.ToastExpireMs = Environment.TickCount64 + 4500;
+                    }
+                    notifyUiWake?.Invoke();
+                }
+
+                if (autoApply && !_applyScheduled)
+                {
+                    _applyScheduled = true;
+                    await Task.Delay(TimeSpan.FromSeconds(3.5)).ConfigureAwait(false);
+                    ApplyStagedUpdateAndRestart(requestGracefulExit);
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _checkRunning, 0);
+            }
+        }
+
+        public static void ApplyStagedUpdateAndRestart(Action requestGracefulExit)
+        {
+            if (!HasStagedUpdate) return;
+            try
+            {
+                string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
+                if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return;
+
+                string appDir = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory;
+                string stageDir = Path.GetDirectoryName(_stagedPath) ?? Path.GetTempPath();
+                string scriptPath = Path.Combine(stageDir, "apply_update.ps1");
+                int pid = Environment.ProcessId;
+
+                var sb = new StringBuilder();
+                sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+                sb.AppendLine($"$targetPid = {pid}");
+                sb.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
+                sb.AppendLine("  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
+                sb.AppendLine("  Start-Sleep -Milliseconds 250");
+                sb.AppendLine("}");
+                sb.AppendLine("Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine("Start-Sleep -Milliseconds 350");
+
+                string escStage = _stagedPath.Replace("'", "''");
+                string escAppDir = appDir.Replace("'", "''");
+                string escExe = exePath.Replace("'", "''");
+
+                if (_stagedIsZip)
+                {
+                    string extractDir = Path.Combine(stageDir, "extracted").Replace("'", "''");
+                    sb.AppendLine($"if (Test-Path '{extractDir}') {{ Remove-Item '{extractDir}' -Recurse -Force }}");
+                    sb.AppendLine($"Expand-Archive -Path '{escStage}' -DestinationPath '{extractDir}' -Force");
+                    // Handle ZIPs that either have files at root or inside one top-level folder
+                    sb.AppendLine($"$srcRoot = '{extractDir}'");
+                    sb.AppendLine("$entries = @(Get-ChildItem -Path $srcRoot)");
+                    sb.AppendLine("if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $srcRoot = $entries[0].FullName }");
+                    sb.AppendLine($"Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{escAppDir}' -Recurse -Force");
+                }
+                else
+                {
+                    sb.AppendLine($"Copy-Item -Path '{escStage}' -Destination '{escExe}' -Force");
+                }
+
+                sb.AppendLine($"Start-Process -FilePath '{escExe}' -WorkingDirectory '{escAppDir}'");
+                sb.AppendLine($"Remove-Item -Path '{stageDir.Replace("'", "''")}' -Recurse -Force");
+
+                File.WriteAllText(scriptPath, sb.ToString(), Encoding.UTF8);
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+
+                requestGracefulExit?.Invoke();
+            }
+            catch { }
+        }
+
+        public static bool IsNewerVersion(string remoteTag, string localVersion)
+        {
+            if (string.IsNullOrWhiteSpace(remoteTag)) return false;
+            string rClean = remoteTag.Trim().TrimStart('v', 'V');
+            string lClean = (localVersion ?? "0.0.0").Trim().TrimStart('v', 'V');
+            int dashR = rClean.IndexOf('-');
+            if (dashR > 0) rClean = rClean.Substring(0, dashR);
+            int dashL = lClean.IndexOf('-');
+            if (dashL > 0) lClean = lClean.Substring(0, dashL);
+
+            if (Version.TryParse(rClean, out var rv) && Version.TryParse(lClean, out var lv))
+            {
+                return rv > lv;
+            }
+            return !string.Equals(rClean, lClean, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string SanitizePathSegment(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "latest";
+            foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+            return s;
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+    }
+}

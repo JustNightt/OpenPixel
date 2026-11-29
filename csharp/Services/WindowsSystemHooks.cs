@@ -185,8 +185,21 @@ namespace OpenPixel.Services
         }
 
         private static readonly HashSet<IntPtr> _affinityApplied = new();
+        private static readonly HashSet<IntPtr> _registeredOwnedWindows = new();
 
-        // Every visible window the app owns (island, taskbar, start menu, settings)
+        public static void RegisterOwnedWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            lock (_registeredOwnedWindows) { _registeredOwnedWindows.Add(hwnd); }
+        }
+
+        public static void UnregisterOwnedWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            lock (_registeredOwnedWindows) { _registeredOwnedWindows.Remove(hwnd); }
+        }
+
+        // Every visible window the app owns (island, taskbar, WorkerW desktop widgets, settings)
         // must carry the same capture-exclusion affinity as the glass surface.
         private static bool? _lastExcludeDecision;
 
@@ -204,6 +217,7 @@ namespace OpenPixel.Services
                 _affinityApplied.Clear();
             }
 
+            // 1. Update all top-level windows owned by this process (notch, taskbar, settings)
             Win32Layered.EnumWindows((hwnd, _) =>
             {
                 Win32Layered.GetWindowThreadProcessId(hwnd, out uint pid);
@@ -213,11 +227,28 @@ namespace OpenPixel.Services
                 }
                 return true;
             }, IntPtr.Zero);
+
+            // 2. Also update WorkerW-parented child windows (DesktopWidgetForm), which EnumWindows skips!
+            IntPtr[] extra;
+            lock (_registeredOwnedWindows)
+            {
+                extra = new IntPtr[_registeredOwnedWindows.Count];
+                _registeredOwnedWindows.CopyTo(extra);
+            }
+            foreach (IntPtr hwnd in extra)
+            {
+                if (hwnd != IntPtr.Zero && Win32Layered.IsWindow(hwnd) && _affinityApplied.Add(hwnd))
+                {
+                    ApplyWindowCaptureAffinity(hwnd, state);
+                }
+            }
         }
 
         private static bool ShouldExcludeFromCapture(GlobalAppState state)
         {
-            bool captureToolActive = IsScreenCaptureToolActive(state);
+            bool bypass;
+            lock (state.SyncRoot) { bypass = state.Settings.ScreenshotModeBypass; }
+            bool captureToolActive = bypass || IsScreenCaptureToolActive(state);
             SkiaLiquidGlass.FreezeBackdropCapture = captureToolActive;
             if (captureToolActive) return false;
 
@@ -225,9 +256,9 @@ namespace OpenPixel.Services
             {
                 // Glass surfaces MUST exclude themselves from StretchBlt(GetDC(0)) screen
                 // capture so they never capture their own white rim / refraction in a
-                // recursive feedback loop. While a screen capture tool (Snipping Tool) is
-                // active above, we temporarily switch to WDA_NONE and freeze the cached
-                // glass backdrop so the island/settings can still be photographed cleanly.
+                // recursive feedback loop. While Screenshot Mode or a screen capture tool
+                // (Snipping Tool) is active above, we temporarily switch to WDA_NONE and
+                // freeze the cached glass backdrop so the notch & widgets can be captured cleanly.
                 bool isGlassTheme = !state.Settings.FallbackBlackOnGlassCrash &&
                                     (state.Settings.Theme == SurfaceTheme.LiquidGlass ||
                                      state.Settings.Theme == SurfaceTheme.CandyGlass ||
@@ -251,28 +282,71 @@ namespace OpenPixel.Services
             if (string.IsNullOrWhiteSpace(appName)) return false;
             string n = appName.ToLowerInvariant();
             return n.Contains("snipping") || n.Contains("screensketch") ||
-                   n.Contains("screenclippinghost") || n.Contains("snip & sketch");
+                   n.Contains("screenclippinghost") || n.Contains("snip & sketch") ||
+                   n.Contains("sharex") || n.Contains("greenshot") || n.Contains("lightshot");
         }
 
-        private static bool IsScreenCaptureToolActive(GlobalAppState state)
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        private static bool IsSnippingWindowTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return false;
+            string t = title.ToLowerInvariant();
+            return t.Contains("snipping tool") || t.Contains("snip & sketch") || t.Contains("screen snipping");
+        }
+
+        private static long _lastVisibleSnipCheckMs = 0;
+        private static bool _visibleSnipWindow = false;
+
+        public static bool IsScreenCaptureToolActive(GlobalAppState state)
         {
             lock (state.SyncRoot)
             {
+                if (state.Settings.ScreenshotModeBypass) return true;
                 if (IsScreenCaptureToolName(state.Sensors.ScreenAppName)) return true;
             }
 
             IntPtr fg = Win32Layered.GetForegroundWindow();
-            if (fg == IntPtr.Zero) return false;
-            Win32Layered.GetWindowThreadProcessId(fg, out uint pid);
-            try
+            if (fg != IntPtr.Zero)
             {
-                using var proc = Process.GetProcessById((int)pid);
-                return IsScreenCaptureToolName(proc.ProcessName);
+                Win32Layered.GetWindowThreadProcessId(fg, out uint pid);
+                try
+                {
+                    using var proc = Process.GetProcessById((int)pid);
+                    if (IsScreenCaptureToolName(proc.ProcessName)) return true;
+                }
+                catch { }
+                var titleSb = new StringBuilder(128);
+                if (GetWindowTextW(fg, titleSb, titleSb.Capacity) > 0 && IsSnippingWindowTitle(titleSb.ToString()))
+                    return true;
             }
-            catch
+
+            // Detect an actually VISIBLE, non-minimized Snipping Tool window (including Win11
+            // ApplicationFrameHost-hosted "Snipping Tool"), ignoring sleeping background processes.
+            long now = Environment.TickCount64;
+            if (now - _lastVisibleSnipCheckMs >= 350)
             {
-                return false;
+                _lastVisibleSnipCheckMs = now;
+                bool visible = false;
+                var titleSb = new StringBuilder(128);
+                Win32Layered.EnumWindows((hwnd, _) =>
+                {
+                    if (!Win32Layered.IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+                    const int DWMWA_CLOAKED = 14;
+                    if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                        return true;
+                    titleSb.Clear();
+                    if (GetWindowTextW(hwnd, titleSb, titleSb.Capacity) > 0 && IsSnippingWindowTitle(titleSb.ToString()))
+                    {
+                        visible = true;
+                        return false;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                _visibleSnipWindow = visible;
             }
+            return _visibleSnipWindow;
         }
 
         // ====================================================================
@@ -468,6 +542,9 @@ namespace OpenPixel.Services
         [DllImport("user32.dll")]
         private static extern bool IsZoomed(IntPtr hWnd);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
         public static void OpenNotificationTarget(NotificationItem n)
         {
             if (n == null) return;
@@ -490,6 +567,25 @@ namespace OpenPixel.Services
             if (hwnd == IntPtr.Zero && !string.IsNullOrWhiteSpace(n.AppName))
             {
                 string key = n.AppName.Trim().ToLowerInvariant();
+                string alias = key switch
+                {
+                    var k when k.Contains("chrome") => "chrome",
+                    var k when k.Contains("edge") => "msedge",
+                    var k when k.Contains("firefox") => "firefox",
+                    var k when k.Contains("brave") => "brave",
+                    var k when k.Contains("opera") => "opera",
+                    var k when k.Contains("visual studio code") || k == "vscode" => "code",
+                    var k when k.Contains("discord") => "discord",
+                    var k when k.Contains("spotify") => "spotify",
+                    var k when k.Contains("telegram") => "telegram",
+                    var k when k.Contains("whatsapp") => "whatsapp",
+                    var k when k.Contains("slack") => "slack",
+                    var k when k.Contains("teams") => "teams",
+                    var k when k.Contains("steam") => "steam",
+                    var k when k.Contains("outlook") => "olk",
+                    var k when k.Contains("settings") => "systemsettings",
+                    _ => key.Replace(" ", "")
+                };
                 try
                 {
                     foreach (var p in Process.GetProcesses())
@@ -499,7 +595,9 @@ namespace OpenPixel.Services
                             if (p.MainWindowHandle == IntPtr.Zero) continue;
                             string pname = (p.ProcessName ?? "").ToLowerInvariant();
                             string wtitle = (p.MainWindowTitle ?? "").ToLowerInvariant();
-                            if (pname.Contains(key) || key.Contains(pname) || (!string.IsNullOrEmpty(wtitle) && wtitle.Contains(key)))
+                            if (pname == alias || pname.Contains(alias) || alias.Contains(pname) ||
+                                pname.Contains(key) || key.Contains(pname) ||
+                                (!string.IsNullOrEmpty(wtitle) && (wtitle.Contains(key) || wtitle.Contains(alias))))
                             {
                                 hwnd = p.MainWindowHandle;
                                 break;
@@ -517,6 +615,7 @@ namespace OpenPixel.Services
                 try
                 {
                     if (IsIconic(hwnd)) ShowWindowAsync(hwnd, 9); // SW_RESTORE
+                    else ShowWindowAsync(hwnd, 5); // SW_SHOW
                     Win32Layered.SetForegroundWindow(hwnd);
                 }
                 catch { }
@@ -1161,6 +1260,12 @@ namespace OpenPixel.Services
                     }
                 }
 
+                if (state.Settings.DemoMusicMockup)
+                {
+                    ApplyDemoMusicMockup(state);
+                    return;
+                }
+
                 if (chosen == null)
                 {
                     SetIdleMediaState(state);
@@ -1308,8 +1413,91 @@ namespace OpenPixel.Services
             catch { }
         }
 
+        private static Bitmap CreateDemoBotanicalCover()
+        {
+            var bmp = new Bitmap(256, 256, PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var bg = new System.Drawing.Drawing2D.LinearGradientBrush(
+                new Rectangle(0, 0, 256, 256),
+                Color.FromArgb(255, 18, 56, 40),
+                Color.FromArgb(255, 10, 34, 24), 45.0f))
+            {
+                g.FillRectangle(bg, 0, 0, 256, 256);
+            }
+
+            void DrawFlower(float cx, float cy, float petalR, Color petalCol, Color centerCol)
+            {
+                using var pBr = new SolidBrush(petalCol);
+                for (int i = 0; i < 6; ++i)
+                {
+                    float ang = i * (MathF.PI / 3.0f);
+                    float px = cx + MathF.Cos(ang) * (petalR * 0.92f);
+                    float py = cy + MathF.Sin(ang) * (petalR * 0.92f);
+                    g.FillEllipse(pBr, px - petalR * 0.58f, py - petalR * 0.58f, petalR * 1.16f, petalR * 1.16f);
+                }
+                using var cBr = new SolidBrush(centerCol);
+                g.FillEllipse(cBr, cx - petalR * 0.42f, cy - petalR * 0.42f, petalR * 0.84f, petalR * 0.84f);
+            }
+
+            // Matches notchpixel.com's signature green botanical "Static Bloom" artwork
+            DrawFlower(86, 86, 26, Color.FromArgb(255, 174, 232, 136), Color.FromArgb(255, 16, 46, 34));
+            DrawFlower(176, 78, 25, Color.FromArgb(255, 250, 230, 118), Color.FromArgb(255, 16, 46, 34));
+            DrawFlower(68, 174, 24, Color.FromArgb(255, 116, 214, 152), Color.FromArgb(255, 16, 46, 34));
+            DrawFlower(132, 156, 27, Color.FromArgb(255, 92, 198, 146), Color.FromArgb(255, 16, 46, 34));
+            DrawFlower(194, 178, 25, Color.FromArgb(255, 220, 244, 152), Color.FromArgb(255, 16, 46, 34));
+            return bmp;
+        }
+
+        public static void ApplyDemoMusicMockup(GlobalAppState state)
+        {
+            if (state == null) return;
+            lock (state.SyncRoot)
+            {
+                if (!state.Settings.DemoMusicMockup)
+                {
+                    if (state.Media.Title == "Static Bloom" && state.Media.Artist == "Juno Vale")
+                    {
+                        state.Media.HasSession = false;
+                        state.Media.IsPlaying = false;
+                        state.Media.Title = "";
+                        state.Media.Artist = "";
+                        var old = state.Media.AlbumArt;
+                        state.Media.AlbumArt = null;
+                        old?.Dispose();
+                    }
+                    return;
+                }
+
+                bool needArt = state.Media.AlbumArt == null || state.Media.Title != "Static Bloom";
+                state.Media.HasSession = true;
+                state.Media.IsPlaying = true;
+                state.Media.Title = "Static Bloom";
+                state.Media.Artist = "Juno Vale";
+                state.Media.Album = "Static Bloom";
+                state.Media.SourceAppName = "Spotify";
+                state.Media.DurationSec = 231.0;
+                state.Media.PositionSec = 122.0;
+                state.Media.DominantColor = Color.FromArgb(255, 58, 186, 128);
+                state.Media.SecondaryColor = Color.FromArgb(255, 18, 62, 46);
+                state.PlaySpring.SetTarget(100.0f, state.Settings.ReduceMotion);
+                if (needArt)
+                {
+                    var old = state.Media.AlbumArt;
+                    state.Media.AlbumArt = CreateDemoBotanicalCover();
+                    old?.Dispose();
+                }
+            }
+            NotifyUiWake();
+        }
+
         private static void SetIdleMediaState(GlobalAppState state)
         {
+            if (state.Settings.DemoMusicMockup)
+            {
+                ApplyDemoMusicMockup(state);
+                return;
+            }
             _cachedMediaArtKey = "";
             bool wasActive;
             lock (state.SyncRoot)
@@ -2302,12 +2490,28 @@ namespace OpenPixel.Services
             }
 
             bool isFullscreen = false;
+            bool isForegroundMaximized = false;
             string fgExe = "";
             IntPtr fgWnd = Win32Layered.GetForegroundWindow();
-            if (fgWnd != IntPtr.Zero && Win32Layered.GetWindowRect(fgWnd, out var wrc))
+
+            Screen[] allScreens = Screen.AllScreens;
+            int monIdx = state.Settings.MonitorIndex;
+            Screen notchScreen = (allScreens != null && allScreens.Length > 0)
+                ? allScreens[Math.Clamp(monIdx, 0, allScreens.Length - 1)]
+                : Screen.PrimaryScreen;
+            Rectangle notchBounds = notchScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+
+            if (fgWnd != IntPtr.Zero &&
+                Win32Layered.IsWindowVisible(fgWnd) &&
+                !IsIconic(fgWnd) &&
+                Win32Layered.GetWindowRect(fgWnd, out var wrc))
             {
-                Rectangle scr = Screen.FromHandle(fgWnd)?.Bounds ?? Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                // Ignore DWM-cloaked (invisible Win11/UWP background) windows
+                const int DWMWA_CLOAKED = 14;
+                bool isCloaked = DwmGetWindowAttribute(fgWnd, DWMWA_CLOAKED, out int cloakedVal, sizeof(int)) == 0 && cloakedVal != 0;
+
                 Win32Layered.GetWindowThreadProcessId(fgWnd, out uint pid);
+                bool isOwnProcess = pid == (uint)Environment.ProcessId;
                 try
                 {
                     using var proc = Process.GetProcessById((int)pid);
@@ -2315,40 +2519,88 @@ namespace OpenPixel.Services
                 }
                 catch { }
 
+                var clsSb = new StringBuilder(64);
+                Win32Layered.GetClassNameW(fgWnd, clsSb, clsSb.Capacity);
+                string fgClass = clsSb.ToString();
+
+                bool isDesktopOrShellClass =
+                    fgClass == "Progman" ||
+                    fgClass == "WorkerW" ||
+                    fgClass == "Shell_TrayWnd" ||
+                    fgClass == "Shell_SecondaryTrayWnd" ||
+                    fgClass == "NotifyIconOverflowWindow" ||
+                    fgClass == "Windows.UI.Core.CoreWindow" ||
+                    fgClass == "ForegroundStaging" ||
+                    fgClass == "Shell_InputSwitchTopLevelWindow" ||
+                    fgClass == "TaskListThumbnailWnd" ||
+                    fgClass == "MultitaskingViewFrame" ||
+                    fgClass == "tooltips_class32" ||
+                    fgClass == "Xaml_WindowedPopupClass" ||
+                    fgClass == "ApplicationManager_DesktopShellWindow";
+
+                // For explorer.exe, only real File Explorer windows (CabinetWClass / ExploreWClass) count as open apps
+                bool isExplorerDesktop =
+                    fgExe.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
+                    fgClass != "CabinetWClass" &&
+                    fgClass != "ExploreWClass";
+
                 bool isExcludedShell =
-                    fgExe.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ||
+                    isCloaked ||
+                    isOwnProcess ||
+                    isDesktopOrShellClass ||
+                    isExplorerDesktop ||
                     fgExe.Equals("OpenPixel.exe", StringComparison.OrdinalIgnoreCase) ||
                     fgExe.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase) ||
                     fgExe.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                    fgExe.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                    fgExe.Equals("LockApp.exe", StringComparison.OrdinalIgnoreCase) ||
+                    fgExe.Equals("TextInputHost.exe", StringComparison.OrdinalIgnoreCase) ||
                     IsScreenCaptureToolName(fgExe);
 
                 if (!isExcludedShell)
                 {
-                    bool coversFullMonitor =
-                        wrc.left <= scr.Left + 2 && wrc.top <= scr.Top + 2 &&
-                        wrc.right >= scr.Right - 2 && wrc.bottom >= scr.Bottom - 2;
+                    Screen fgScreen = Screen.FromHandle(fgWnd);
+                    bool sameMonitor = fgScreen == null || notchScreen == null ||
+                                       string.Equals(fgScreen.DeviceName, notchScreen.DeviceName, StringComparison.OrdinalIgnoreCase);
 
-                    // Check Windows shell notification state (catches D3D fullscreen games,
-                    // F11 browser videos, and borderless fullscreen apps reliably).
-                    bool qunsFullscreen = false;
-                    try
+                    int winW = wrc.right - wrc.left;
+                    int winH = wrc.bottom - wrc.top;
+                    var winRect = new Rectangle(wrc.left, wrc.top, Math.Max(0, winW), Math.Max(0, winH));
+                    Rectangle overlap = Rectangle.Intersect(winRect, notchBounds);
+                    long notchArea = Math.Max(1L, (long)notchBounds.Width * notchBounds.Height);
+                    long overlapArea = (long)overlap.Width * overlap.Height;
+                    bool onNotchMonitor = sameMonitor || overlapArea >= (long)(notchArea * 0.25);
+
+                    if (onNotchMonitor)
                     {
-                        if (SHQueryUserNotificationState(out int qState) == 0 && (qState == 2 || qState == 3))
-                            qunsFullscreen = true;
-                    }
-                    catch { }
+                        Rectangle scr = fgScreen?.Bounds ?? notchBounds;
+                        bool coversFullMonitor =
+                            wrc.left <= scr.Left + 4 && wrc.top <= scr.Top + 4 &&
+                            wrc.right >= scr.Right - 4 && wrc.bottom >= scr.Bottom - 4;
 
-                    // Also treat a full-monitor window as fullscreen if it is NOT zoomed,
-                    // OR if it is a borderless/F11 fullscreen window (no WS_CAPTION titlebar).
-                    const int GWL_STYLE = -16;
-                    const long WS_CAPTION = 0x00C00000L;
-                    long style = Win32Layered.GetWindowLongPtr(fgWnd, GWL_STYLE).ToInt64();
-                    bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
-                    bool zoomed = IsZoomed(fgWnd);
+                        // Check Windows shell notification state (catches D3D fullscreen games,
+                        // F11 browser videos, and borderless fullscreen apps reliably).
+                        bool qunsFullscreen = false;
+                        try
+                        {
+                            if (SHQueryUserNotificationState(out int qState) == 0 && (qState == 2 || qState == 3))
+                                qunsFullscreen = true;
+                        }
+                        catch { }
 
-                    if (qunsFullscreen || (coversFullMonitor && (!zoomed || !hasCaption)))
-                    {
-                        isFullscreen = true;
+                        const int GWL_STYLE = -16;
+                        const long WS_CAPTION = 0x00C00000L;
+                        long style = Win32Layered.GetWindowLongPtr(fgWnd, GWL_STYLE).ToInt64();
+                        bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+                        bool zoomed = IsZoomed(fgWnd);
+
+                        if (qunsFullscreen || (coversFullMonitor && (!zoomed || !hasCaption)))
+                        {
+                            isFullscreen = true;
+                        }
+
+                        bool touchesNotchTop = wrc.top <= scr.Top + 48 && winW >= (int)(scr.Width * 0.70f);
+                        isForegroundMaximized = zoomed && touchesNotchTop;
                     }
                 }
             }
@@ -2386,7 +2638,7 @@ namespace OpenPixel.Services
                 state.MicPeakLevel = micPeak;
 
                 state.IsFullscreenGameActive = isFullscreen;
-                state.IsForegroundMaximized = fgWnd != IntPtr.Zero && IsZoomed(fgWnd);
+                state.IsForegroundMaximized = isForegroundMaximized;
                 state.IsGameCursorShowing = cursorShowing;
                 state.ActiveFullscreenApp = fgExe;
 
@@ -3098,23 +3350,41 @@ namespace OpenPixel.Services
         {
             try
             {
-                Screen scr = GetTargetScreen(state);
-                Rectangle bounds = scr?.Bounds ?? Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-                using var overlay = new RegionSnipOverlayForm(bounds);
-                if (overlay.ShowDialog() == DialogResult.OK && overlay.SelectedScreenRect.Width >= 4 && overlay.SelectedScreenRect.Height >= 4)
-                {
-                    SaveRegionScreenshot(state, overlay.SelectedScreenRect, "Snip");
-                }
+                // Freeze glass and switch all OpenPixel windows to WDA_NONE BEFORE launching
+                // the real Windows Snipping Tool (ms-screenclip:) so the notch & widgets stay visible!
+                lock (state.SyncRoot) { state.Settings.ScreenshotModeBypass = true; }
+                ApplyCaptureAffinityToOwnedWindows(state);
+                Thread.Sleep(65);
+                Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true });
             }
             catch { }
         }
 
         private static void SaveRegionScreenshot(GlobalAppState state, Rectangle bounds, string prefix)
         {
-            using var bmp = new Bitmap(bounds.Width, bounds.Height);
-            using (var g = Graphics.FromImage(bmp))
+            // Temporarily freeze glass and clear WDA_EXCLUDEFROMCAPTURE for 1 DWM frame so
+            // Ctrl+Alt+S and Region Snip capture the notch, taskbar, and all widgets cleanly!
+            bool prevBypass;
+            lock (state.SyncRoot)
             {
-                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+                prevBypass = state.Settings.ScreenshotModeBypass;
+                state.Settings.ScreenshotModeBypass = true;
+            }
+            ApplyCaptureAffinityToOwnedWindows(state);
+            Thread.Sleep(45);
+
+            using var bmp = new Bitmap(bounds.Width, bounds.Height);
+            try
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+                }
+            }
+            finally
+            {
+                lock (state.SyncRoot) { state.Settings.ScreenshotModeBypass = prevBypass; }
+                ApplyCaptureAffinityToOwnedWindows(state);
             }
             try
             {

@@ -31,6 +31,10 @@ namespace OpenPixel.UI
         public int ScalePercent { get; private set; } = 100;
 
         private bool _isDragging;
+        private bool _isResizing;
+        private bool _pointerInside;
+        private Point _resizeStartCursor;
+        private int _resizeStartScale;
         private float _hoverX = -9999.0f;
         private float _hoverY = -9999.0f;
         private int _dragOffsetX;
@@ -131,15 +135,33 @@ namespace OpenPixel.UI
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            WindowsSystemHooks.RegisterOwnedWindow(Handle);
             TryAttachToDesktopLayer();
         }
 
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            WindowsSystemHooks.UnregisterOwnedWindow(Handle);
+            base.OnHandleDestroyed(e);
+        }
+
         // WinForms re-applies its own window style after OnHandleCreated, which
-        // resets the child parenting. Re-attach once the form is fully shown.
+        // resets the child parenting. Re-attach once the form is fully shown and
+        // schedule an automatic glass settle repaint so blur/glass loads immediately
+        // without requiring the user to hover over the widget.
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
             AttachAndRender();
+            var settle = new System.Windows.Forms.Timer { Interval = 95 };
+            int passes = 0;
+            settle.Tick += (_, _) =>
+            {
+                if (IsDisposed || !IsHandleCreated) { settle.Stop(); settle.Dispose(); return; }
+                RenderNow();
+                if (++passes >= 2) { settle.Stop(); settle.Dispose(); }
+            };
+            settle.Start();
         }
 
         private string _lastRefreshKey = "";
@@ -150,11 +172,12 @@ namespace OpenPixel.UI
         public void RefreshIfStale()
         {
             string minute = DateTime.Now.ToString("yyyyMMddHHmm");
+            string look = $"{(int)_state.Settings.Theme}:{(int)_state.Settings.GlassBlurRadius}:{_state.Settings.FontIndex}:{_state.Settings.DayClockAccentColorArgb}";
             string key = WidgetType switch
             {
                 WidgetType.FocusTimer or WidgetType.PcStats or WidgetType.Batteries
-                    => minute + ":" + DateTime.Now.Second,
-                _ => minute
+                    => minute + ":" + DateTime.Now.Second + ":" + look,
+                _ => minute + ":" + look
             };
             if (key == _lastRefreshKey) return;
             _lastRefreshKey = key;
@@ -261,7 +284,11 @@ namespace OpenPixel.UI
         public void RenderNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
+            // Desktop widgets sample the wallpaper directly via RenderWidgetGlass, so they never need
+            // WDA_EXCLUDEFROMCAPTURE and stay visible in Snipping Tool (unless HideFromScreenshots is on).
+            Win32Layered.SetWindowDisplayAffinity(
+                Handle,
+                _state.Settings.HideFromScreenshots ? Win32Layered.WDA_EXCLUDEFROMCAPTURE : Win32Layered.WDA_NONE);
             PositionWindow();
 
             try
@@ -273,34 +300,35 @@ namespace OpenPixel.UI
                 var box = new RectangleF(2, 2, Width - 4, Height - 4);
                 bool noBackground = StyleMode == 3;
                 bool isLightSurface = StyleMode == 2 || (StyleMode == 0 && globalTheme.IsLight);
-                bool useGlass = StyleMode == 0 && (globalTheme.IsGlass || _state.Settings.Theme == SurfaceTheme.Acrylic);
+                bool useGlass = StyleMode == 0 && !isLightSurface;
                 bool drewGlass = false;
                 if (!noBackground)
                 {
-                    using GraphicsPath clipPath = RoundedPath(box, 18.0f);
+                    float cardR = 22.0f;
+                    using GraphicsPath clipPath = RoundedPath(box, cardR);
                     Region prevClip = _renderer.G.Clip;
                     _renderer.G.SetClip(clipPath, CombineMode.Replace);
                     if (useGlass)
                     {
-                        drewGlass = _renderer.RenderLiquidGlassBackdrop(
+                        drewGlass = _renderer.RenderWidgetGlassBackdrop(
                             new Rectangle(_screenX, _screenY, Width, Height),
                             2, 2, Width - 4, Height - 4, _state.Settings.GlassBlurRadius,
-                            _state.Settings.Theme, 18.0f * _renderer.DpiScale,
-                            reuseWithoutCaptureMs: 750.0f,
-                            minRefreshIntervalMs: 250.0f);
+                            cornerSheen: 0.85f);
                     }
                     if (!drewGlass)
                     {
                         Color bg = StyleMode == 2 ? Color.FromArgb(245, 247, 247, 245)
                                  : StyleMode == 1 ? Color.FromArgb(242, 11, 11, 12)
                                  : globalTheme.Fill;
-                        _renderer.FillRoundedRect(box, 18, bg);
+                        _renderer.FillRoundedRect(box, cardR, bg);
                     }
                     _renderer.G.Clip = prevClip;
-                    Color rimCol = isLightSurface
-                        ? Color.FromArgb(46, 12, 12, 14)
-                        : (useGlass ? Color.FromArgb(48, globalTheme.Edge.R, globalTheme.Edge.G, globalTheme.Edge.B) : globalTheme.Edge);
-                    _renderer.DrawRoundedRect(box, 18, rimCol, 1.0f);
+                    // Crisp diagonal glass rim shine matching NotchPixel widgets
+                    Color rimTop = isLightSurface ? Color.FromArgb(56, 12, 12, 14) : Color.FromArgb(useGlass ? 92 : 64, 255, 255, 255);
+                    Color rimBot = isLightSurface ? Color.FromArgb(20, 12, 12, 14) : Color.FromArgb(useGlass ? 32 : 20, 255, 255, 255);
+                    using var rimGrad = new LinearGradientBrush(box, rimTop, rimBot, 45.0f);
+                    using var rimPen = new Pen(rimGrad, 1.15f);
+                    _renderer.G.DrawPath(rimPen, clipPath);
                 }
 
                 Color pickerCol = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
@@ -333,6 +361,43 @@ namespace OpenPixel.UI
                     case WidgetType.StockPrices: DrawStocks(ink, muted, faint, accent); break;
                     case WidgetType.CustomTile: DrawCustomTile(ink, muted, faint, accent); break;
                     default: DrawPcStats(ink, muted, faint); break;
+                }
+
+                // Subtle interactive resize & drag affordances when hovered (unlocked widgets only)
+                if (_pointerInside && !_state.Settings.LockDesktopWidgets)
+                {
+                    // Top center grab pill
+                    var grabPill = new RectangleF((Width - 36.0f) * 0.5f, 5.0f, 36.0f, 3.5f);
+                    _renderer.FillRoundedRect(grabPill, 2.0f, Color.FromArgb(135, ink.R, ink.G, ink.B));
+
+                    // Top-right quick resize (-) / (+) pills
+                    var minusR = new RectangleF(Width - 52.0f, 6.0f, 20.0f, 20.0f);
+                    var plusR = new RectangleF(Width - 28.0f, 6.0f, 20.0f, 20.0f);
+                    _renderer.FillRoundedRect(minusR, 10.0f, Color.FromArgb(150, 18, 18, 22));
+                    _renderer.FillRoundedRect(plusR, 10.0f, Color.FromArgb(150, 18, 18, 22));
+                    _renderer.DrawTextStr("\u2212", minusR, 11.0f, true, Color.White, hAlign: StringAlignment.Center);
+                    _renderer.DrawTextStr("+", plusR, 11.0f, true, Color.White, hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion("dw-sz-minus", minusR, () =>
+                    {
+                        ApplyScale(Math.Clamp(ScalePercent - 15, 60, 200));
+                        if (WidgetType == WidgetType.DayClock) _state.Settings.DayClockScalePercent = ScalePercent;
+                        AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, this);
+                        ConfigManager.SaveAtomic(_state);
+                    });
+                    _renderer.AddHitRegion("dw-sz-plus", plusR, () =>
+                    {
+                        ApplyScale(Math.Clamp(ScalePercent + 15, 60, 200));
+                        if (WidgetType == WidgetType.DayClock) _state.Settings.DayClockScalePercent = ScalePercent;
+                        AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, this);
+                        ConfigManager.SaveAtomic(_state);
+                    });
+
+                    // Bottom-right corner resize grip (32x32 drag hit area)
+                    float rx = Width - 20.0f;
+                    float ry = Height - 20.0f;
+                    Color gripCol = _isResizing ? accent : Color.FromArgb(190, ink.R, ink.G, ink.B);
+                    _renderer.DrawLine(rx + 4, ry + 14, rx + 14, ry + 4, gripCol, 1.8f);
+                    _renderer.DrawLine(rx + 9, ry + 14, rx + 14, ry + 9, gripCol, 1.8f);
                 }
 
                 _renderer.EndLayeredFrame(Handle, PresentPoint(), noBackground ? (byte)255 : (byte)246);
@@ -376,9 +441,9 @@ namespace OpenPixel.UI
                     ? innerW
                     : (innerW - (weekday.Length - 1) * tracking) / Math.Max(0.01f, StencilFont.WidthOf(weekday, 1.0f, 0.0f));
                 float cap = Math.Clamp(byWidth, 26.0f * k, 58.0f * k);
-                // Render weekday in the real uploaded Anurati font with wide letter spacing
-                DrawTrackedFontLine(_renderer.G, UiFonts.GetAnurati(cap), weekday, Width * 0.5f + shadowOff, y + shadowOff, tracking, shadowCol);
-                DrawTrackedFontLine(_renderer.G, UiFonts.GetAnurati(cap), weekday, Width * 0.5f, y, tracking, ink);
+                // Render weekday in the real uploaded Anurati-Regular.otf font via SkiaSharp
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: true, cap, weekday, Width * 0.5f + shadowOff, y + shadowOff, tracking, shadowCol);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: true, cap, weekday, Width * 0.5f, y, tracking, ink);
                 y += cap + 14.0f * k;
             }
 
@@ -387,8 +452,8 @@ namespace OpenPixel.UI
             {
                 string dateStr = now.ToString("dd MMMM, yyyy.", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
                 float datePx = 19.0f * k;
-                DrawTrackedFontLine(_renderer.G, UiFonts.GetQuicksand(datePx), dateStr, Width * 0.5f + smallShadow, y + smallShadow, 2.2f * k, shadowCol);
-                DrawTrackedFontLine(_renderer.G, UiFonts.GetQuicksand(datePx), dateStr, Width * 0.5f, y, 2.2f * k, ink);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, datePx, dateStr, Width * 0.5f + smallShadow, y + smallShadow, 2.2f * k, shadowCol);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, datePx, dateStr, Width * 0.5f, y, 2.2f * k, ink);
                 y += 28.0f * k;
             }
 
@@ -399,8 +464,8 @@ namespace OpenPixel.UI
                     : now.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
                 string dashTime = s.DayClockShowDashes ? $"- {timeText} -" : timeText;
                 float timePx = 18.0f * k;
-                DrawTrackedFontLine(_renderer.G, UiFonts.GetQuicksand(timePx), dashTime, Width * 0.5f + smallShadow, y + smallShadow, 1.8f * k, shadowCol);
-                DrawTrackedFontLine(_renderer.G, UiFonts.GetQuicksand(timePx), dashTime, Width * 0.5f, y, 1.8f * k, ink);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, timePx, dashTime, Width * 0.5f + smallShadow, y + smallShadow, 1.8f * k, shadowCol);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, timePx, dashTime, Width * 0.5f, y, 1.8f * k, ink);
                 y += 26.0f * k;
             }
 
@@ -431,12 +496,25 @@ namespace OpenPixel.UI
                     _renderer.FillCircle(knobX, barY, 2.8f * k, ink);
                     y += 22.0f * k;
 
-                    string artistLine = (m.Artist ?? "").ToUpperInvariant();
-                    string titleLine = (m.Title ?? "").ToUpperInvariant();
-                    _renderer.DrawTrackedText(artistLine, new RectangleF(pad, y, innerW, 15.0f * k), 8.5f * k, false, muted, 1.0f * k);
-                    y += 14.0f * k;
-                    _renderer.DrawTrackedText(titleLine, new RectangleF(pad, y, innerW, 16.0f * k), 9.0f * k, true, ink, 0.9f * k);
-                    y += 22.0f * k;
+                    // Crisp, high-legibility song title & artist with subtle dark drop-shadow over any wallpaper
+                    string titleLine = string.IsNullOrWhiteSpace(m.Title) ? "Now Playing" : m.Title;
+                    string artistLine = m.Artist ?? "";
+                    Color songShadowCol = Color.FromArgb(165, 0, 0, 0);
+                    var titleBox = new RectangleF(pad, y, innerW, 20.0f * k);
+                    _renderer.DrawTextStr(titleLine, new RectangleF(titleBox.X + 1, titleBox.Y + 1, titleBox.Width, titleBox.Height), 13.5f * k, true, songShadowCol, hAlign: StringAlignment.Center);
+                    _renderer.DrawTextStr(titleLine, titleBox, 13.5f * k, true, ink, hAlign: StringAlignment.Center);
+                    y += 19.0f * k;
+                    if (!string.IsNullOrWhiteSpace(artistLine))
+                    {
+                        var artistBox = new RectangleF(pad, y, innerW, 18.0f * k);
+                        _renderer.DrawTextStr(artistLine, new RectangleF(artistBox.X + 1, artistBox.Y + 1, artistBox.Width, artistBox.Height), 11.5f * k, false, songShadowCol, hAlign: StringAlignment.Center);
+                        _renderer.DrawTextStr(artistLine, artistBox, 11.5f * k, false, Color.FromArgb(230, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+                        y += 19.0f * k;
+                    }
+                    else
+                    {
+                        y += 10.0f * k;
+                    }
 
                     // Outlined Mond-style transport controls in customizable DayClock accent color
                     float midX = Width * 0.5f;
@@ -576,63 +654,53 @@ namespace OpenPixel.UI
 
         private void DrawWorldClock(DateTime now, Color ink, Color muted)
         {
+            // Exact match to NotchPixel glass Clock widget: "2:54 PM | SAT" over "🌐 London   10:54 PM +8h"
             float k = ScalePercent / 100.0f;
-            string local = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm tt");
+            float pad = 18.0f * k;
+            Color roseAccent = Color.FromArgb(255, 232, 120, 152);
+            string localTime = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
+            _renderer.DrawTextStr(localTime, new RectangleF(pad, 14.0f * k, 118.0f * k, 40.0f * k), 28.0f * k, true, ink);
+            if (!_state.Settings.Use24HourClock)
+                _renderer.DrawTextStr(now.ToString("tt").ToUpperInvariant(), new RectangleF(pad + 96.0f * k, 26.0f * k, 36.0f * k, 20.0f * k), 11.5f * k, false, muted);
+            _renderer.DrawTextStr(now.ToString("ddd").ToUpperInvariant(), new RectangleF(Width - pad - 56.0f * k, 16.0f * k, 56.0f * k, 20.0f * k), 12.0f * k, true, roseAccent, hAlign: StringAlignment.Far);
+
+            float botY = Height - 34.0f * k;
+            _renderer.DrawLucideIcon("globe", pad + 8.0f * k, botY + 9.0f * k, 13.5f * k, muted, 1.5f);
+            string city = string.IsNullOrWhiteSpace(_state.Settings.WorldClockCity) ? "London" : _state.Settings.WorldClockCity;
             DateTime world = DateTime.UtcNow.AddHours(_state.Settings.WorldClockOffsetHours);
             string remote = _state.Settings.Use24HourClock ? world.ToString("HH:mm") : world.ToString("h:mm tt");
-
-            _renderer.DrawTextStr("LOCAL", new RectangleF(18, 12, Width - 36, 16), 8.5f * k, true, muted, mono: true);
-            _renderer.DrawTextStr(local, new RectangleF(18, 26, Width - 36, 34), 22.0f * k, true, ink, mono: true);
-            _renderer.DrawLine(18, Height * 0.55f, Width - 18, Height * 0.55f, Color.FromArgb(40, ink.R, ink.G, ink.B), 1.0f);
-            _renderer.DrawTextStr(_state.Settings.WorldClockCity.ToUpperInvariant(), new RectangleF(18, Height * 0.56f, Width - 36, 16), 8.5f * k, true, muted, mono: true);
-            _renderer.DrawTextStr(remote, new RectangleF(18, Height * 0.56f + 16, Width - 36, 30), 19.0f * k, true, ink, mono: true);
+            int diffH = (int)Math.Round((world - now).TotalHours);
+            string offsetStr = diffH >= 0 ? $"+{diffH}h" : $"{diffH}h";
+            _renderer.DrawTextStr(city, new RectangleF(pad + 22.0f * k, botY, 96.0f * k, 20.0f * k), 12.0f * k, false, ink);
+            _renderer.DrawTextStr(remote, new RectangleF(Width - pad - 108.0f * k, botY, 72.0f * k, 20.0f * k), 11.8f * k, true, ink, hAlign: StringAlignment.Far);
+            _renderer.DrawTextStr(offsetStr, new RectangleF(Width - pad - 34.0f * k, botY, 34.0f * k, 20.0f * k), 11.2f * k, false, muted, hAlign: StringAlignment.Far);
         }
 
         private void DrawWeather(DateTime now, Color ink, Color muted)
         {
+            // Exact match to NotchPixel glass Weather widget: huge "23°" + crisp outline icon | hairline | "Cloudy" + "H 23° L 13°"
             float k = ScalePercent / 100.0f;
-            bool night = now.Hour < 6 || now.Hour >= 19;
-            float iconCx = 34.0f;
-            float iconCy = 40.0f;
-            if (night)
-            {
-                // Draw crescent moon cleanly without leaving an opaque black circle on transparent background
-                using var moonPath = new GraphicsPath();
-                float r = 11.5f * k;
-                moonPath.AddArc(iconCx - r, iconCy - r, r * 2.0f, r * 2.0f, 40, 260);
-                moonPath.AddArc(iconCx - r * 0.35f, iconCy - r * 1.15f, r * 1.7f, r * 1.7f, 270, -170);
-                moonPath.CloseFigure();
-                using var moonBrush = new SolidBrush(ink);
-                _renderer.G.FillPath(moonBrush, moonPath);
-            }
-            else
-            {
-                _renderer.FillCircle(iconCx, iconCy, 9.0f * k, ink);
-                for (int i = 0; i < 8; ++i)
-                {
-                    double a = i * Math.PI / 4.0;
-                    _renderer.DrawLine(
-                        iconCx + (float)Math.Cos(a) * 13.0f * k, iconCy + (float)Math.Sin(a) * 13.0f * k,
-                        iconCx + (float)Math.Cos(a) * 18.0f * k, iconCy + (float)Math.Sin(a) * 18.0f * k, ink, 1.6f * k);
-                }
-            }
-
-            _renderer.DrawTextStr($"{_state.Settings.WeatherTempC}\u00B0", new RectangleF(62, 12, Width - 80, 48), 30.0f * k, true, ink);
-            _renderer.DrawTextStr(_state.Settings.WeatherCity, new RectangleF(64, 58, Width - 82, 20), 10.5f * k, false, muted);
-            _renderer.DrawTextStr($"H {_state.Settings.WeatherHighC}\u00B0   L {_state.Settings.WeatherLowC}\u00B0", new RectangleF(18, Height - 30, Width - 36, 20), 9.5f * k, false, muted, mono: true);
+            float pad = 18.0f * k;
+            _renderer.DrawTextStr($"{_state.Settings.WeatherTempC}\u00B0", new RectangleF(pad, 10.0f * k, 120.0f * k, 46.0f * k), 30.0f * k, true, ink);
+            _renderer.DrawLucideIcon("cloud", Width - pad - 20.0f * k, 32.0f * k, 24.0f * k, ink, 1.7f);
+            float divY = Height - 40.0f * k;
+            _renderer.DrawLine(pad, divY, Width - pad, divY, Color.FromArgb(36, 255, 255, 255), 1.0f);
+            _renderer.DrawTextStr("Cloudy", new RectangleF(pad, divY + 8.0f * k, 110.0f * k, 20.0f * k), 12.0f * k, false, muted);
+            _renderer.DrawTextStr($"H {_state.Settings.WeatherHighC}\u00B0  L {_state.Settings.WeatherLowC}\u00B0", new RectangleF(Width - pad - 110.0f * k, divY + 8.0f * k, 110.0f * k, 20.0f * k), 11.8f * k, false, muted, hAlign: StringAlignment.Far);
         }
 
         private void DrawCalendar(DateTime now, Color ink, Color muted, Color faint, Color accent)
         {
-            // Exact match to live OpenPixel Today widget (282x113):
-            // Large day number + stacked FRI/NOV + Week N + 7-day strip with two-tone today pill.
+            // Exact match to NotchPixel glass Today widget: "28 SAT/NOV" + "Week 48" + 7-day strip with vertical rose today pill
             float k = ScalePercent / 100.0f;
             float padX = 16.0f * k;
             float innerW = Width - padX * 2.0f;
             int week = System.Globalization.ISOWeek.GetWeekOfYear(now);
+            Color roseAccent = Color.FromArgb(255, 232, 120, 152);
+            Color rosePill = Color.FromArgb(165, 162, 74, 102);
 
             _renderer.DrawTextStr(now.Day.ToString(), new RectangleF(padX, 8.0f * k, 58.0f * k, 40.0f * k), 28.0f * k, true, ink);
-            _renderer.DrawTextStr(now.ToString("ddd").ToUpperInvariant(), new RectangleF(padX + 54.0f * k, 12.0f * k, 56.0f * k, 18.0f * k), 11.5f * k, true, ink);
+            _renderer.DrawTextStr(now.ToString("ddd").ToUpperInvariant(), new RectangleF(padX + 54.0f * k, 12.0f * k, 56.0f * k, 18.0f * k), 11.5f * k, true, roseAccent);
             _renderer.DrawTextStr(now.ToString("MMM").ToUpperInvariant(), new RectangleF(padX + 54.0f * k, 28.0f * k, 56.0f * k, 18.0f * k), 11.5f * k, false, muted);
             _renderer.DrawTextStr($"Week {week}", new RectangleF(padX + innerW - 88.0f * k, 14.0f * k, 88.0f * k, 20.0f * k), 11.5f * k, false, muted, hAlign: StringAlignment.Far);
 
@@ -650,12 +718,10 @@ namespace OpenPixel.UI
                 if (isToday)
                 {
                     var capRect = new RectangleF(x + 2.0f * k, stripTop, cellW - 4.0f * k, pillH);
-                    _renderer.FillRoundedRect(capRect, 12.0f * k, Color.FromArgb(46, 255, 255, 255));
-                    var botHalf = new RectangleF(capRect.X, capRect.Y + pillH * 0.46f, capRect.Width, pillH * 0.54f);
-                    _renderer.FillRoundedRect(botHalf, 11.0f * k, Color.FromArgb(94, 255, 255, 255));
+                    _renderer.FillRoundedRect(capRect, 12.0f * k, rosePill);
                 }
-                _renderer.DrawTextStr(headers[i], new RectangleF(x, stripTop + 3.0f * k, cellW, 18.0f * k), 11.0f * k, isToday, isToday ? ink : muted, hAlign: StringAlignment.Center);
-                _renderer.DrawTextStr(sunday.AddDays(i).Day.ToString(), new RectangleF(x, stripTop + 23.0f * k, cellW, 20.0f * k), 12.0f * k, isToday, isToday ? ink : muted, mono: true, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr(headers[i], new RectangleF(x, stripTop + 3.0f * k, cellW, 18.0f * k), 11.0f * k, isToday, isToday ? Color.White : muted, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr(sunday.AddDays(i).Day.ToString(), new RectangleF(x, stripTop + 23.0f * k, cellW, 20.0f * k), 12.0f * k, isToday, isToday ? Color.White : muted, mono: true, hAlign: StringAlignment.Center);
             }
         }
 
@@ -1026,45 +1092,34 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawPcStats(Color ink, Color muted, Color faint)
         {
+            // Exact match to NotchPixel glass Stats widget: Rose CPU, Purple GPU, Orange RAM sparklines + temps + network
             float k = ScalePercent / 100.0f;
             TelemetryHistory.Copy("cpu", _sparkCpu);
             TelemetryHistory.Copy("gpu", _sparkGpu);
             TelemetryHistory.Copy("ram", _sparkRam);
-            TelemetryHistory.Copy("down", _sparkDown);
-            TelemetryHistory.Copy("up", _sparkUp);
 
             HardwareTelemetry t = _state.Telemetry;
-            float y = 12.0f * k;
-            SparkRow("CPU", t.CpuPercent, _sparkCpu, Color.FromArgb(255, 120, 190, 255), ink, muted, y, 100.0f); y += 32.0f * k;
-            if (t.GpuPercentAvailable)
-            {
-                SparkRow("GPU", t.GpuPercent, _sparkGpu, Color.FromArgb(255, 150, 230, 170), ink, muted, y, 100.0f);
-            }
-            else
-            {
-                _renderer.DrawTextStr("GPU", new RectangleF(16, y, 34, 16), 8.5f * k, true, muted, mono: true);
-                _renderer.DrawTextStr("\u2014", new RectangleF(54, y, Width - 110, 16), 8.5f * k, false, faint, mono: true, hAlign: StringAlignment.Far);
-            }
-            y += 32.0f * k;
-            SparkRow("RAM", t.RamPercent, _sparkRam, Color.FromArgb(255, 220, 180, 255), ink, muted, y, 100.0f);
+            float y = 14.0f * k;
+            SparkRow("CPU", t.CpuPercent, t.CpuTempAvailable ? $"{t.CpuTempC:0}\u00B0" : "", _sparkCpu, Color.FromArgb(255, 232, 122, 154), ink, muted, y, 100.0f); y += 26.0f * k;
+            SparkRow("GPU", t.GpuPercentAvailable ? t.GpuPercent : 0.0f, t.GpuTempAvailable ? $"{t.GpuTempC:0}\u00B0" : "", _sparkGpu, Color.FromArgb(255, 184, 92, 255), ink, muted, y, 100.0f); y += 26.0f * k;
+            SparkRow("RAM", t.RamPercent, "", _sparkRam, Color.FromArgb(255, 245, 158, 11), ink, muted, y, 100.0f);
 
             float netY = Height - 26.0f * k;
-            _renderer.DrawLine(16, netY - 8.0f * k, Width - 16, netY - 8.0f * k, Color.FromArgb(32, ink.R, ink.G, ink.B), 1.0f);
-            _renderer.DrawTextStr($"\u2193 {FormatRate(t.NetDownKbps)}", new RectangleF(16, netY, Width * 0.5f - 20, 16), 8.5f * k, false, muted, mono: true);
-            _renderer.DrawTextStr($"\u2191 {FormatRate(t.NetUpKbps)}", new RectangleF(Width * 0.5f, netY, Width * 0.5f - 16, 16), 8.5f * k, false, muted, mono: true, hAlign: StringAlignment.Far);
-
-            if (t.CpuTempAvailable)
-            {
-                _renderer.DrawTextStr($"{t.CpuTempC:0}\u00B0C", new RectangleF(Width - 70, 12, 54, 16), 8.0f * k, false, faint, mono: true, hAlign: StringAlignment.Far);
-            }
+            _renderer.DrawTextStr($"\u2193 {FormatRate(t.NetDownKbps)}", new RectangleF(16.0f * k, netY, Width * 0.5f - 20.0f * k, 18.0f * k), 10.2f * k, false, muted, mono: true);
+            _renderer.DrawTextStr($"\u2191 {FormatRate(t.NetUpKbps)}", new RectangleF(Width * 0.5f, netY, Width * 0.5f - 16.0f * k, 18.0f * k), 10.2f * k, false, muted, mono: true, hAlign: StringAlignment.Far);
         }
 
-        private void SparkRow(string label, float value, float[] data, Color line, Color ink, Color muted, float y, float max)
+        private void SparkRow(string label, float value, string tempStr, float[] data, Color line, Color ink, Color muted, float y, float max)
         {
             float k = ScalePercent / 100.0f;
-            _renderer.DrawTextStr(label, new RectangleF(16, y, 34, 16), 8.5f * k, true, muted, mono: true);
-            _renderer.DrawTextStr($"{(int)Math.Round(value)}%", new RectangleF(52, y, 40, 16), 8.5f * k, true, ink, mono: true);
-            DrawSparkline(new RectangleF(96, y - 3.0f * k, Width - 112.0f, 20.0f * k), data, line, max);
+            float pad = 16.0f * k;
+            _renderer.DrawTextStr(label, new RectangleF(pad, y, 36.0f * k, 18.0f * k), 10.2f * k, false, muted, mono: true);
+            float sparkX = pad + 40.0f * k;
+            float sparkW = Math.Max(32.0f * k, Width - pad * 2.0f - 122.0f * k);
+            DrawSparkline(new RectangleF(sparkX, y - 1.0f * k, sparkW, 17.0f * k), data, line, max);
+            _renderer.DrawTextStr($"{(int)Math.Round(value)}%", new RectangleF(Width - pad - 74.0f * k, y, 40.0f * k, 18.0f * k), 10.5f * k, true, ink, mono: true, hAlign: StringAlignment.Far);
+            if (!string.IsNullOrEmpty(tempStr))
+                _renderer.DrawTextStr(tempStr, new RectangleF(Width - pad - 34.0f * k, y, 34.0f * k, 18.0f * k), 10.2f * k, false, muted, mono: true, hAlign: StringAlignment.Far);
         }
 
         private void DrawSparkline(RectangleF r, float[] data, Color color, float max)
@@ -1233,6 +1288,16 @@ namespace OpenPixel.UI
 
             if (e.Button == MouseButtons.Left)
             {
+                if (!_state.Settings.LockDesktopWidgets && e.X >= Width - 32 && e.Y >= Height - 32)
+                {
+                    _isResizing = true;
+                    _resizeStartCursor = Cursor.Position;
+                    _resizeStartScale = ScalePercent;
+                    Capture = true;
+                    RenderNow();
+                    return;
+                }
+
                 try
                 {
                     if (_renderer.DispatchClick(e.X, e.Y)) return;
@@ -1254,6 +1319,38 @@ namespace OpenPixel.UI
             base.OnMouseMove(e);
             _hoverX = e.X;
             _hoverY = e.Y;
+            if (!_pointerInside)
+            {
+                _pointerInside = true;
+                RenderNow();
+            }
+
+            if (!_state.Settings.LockDesktopWidgets)
+            {
+                Cursor = (e.X >= Width - 32 && e.Y >= Height - 32) ? Cursors.SizeNWSE : Cursors.SizeAll;
+            }
+            else
+            {
+                Cursor = Cursors.Default;
+            }
+
+            if (_isResizing && !_state.Settings.LockDesktopWidgets)
+            {
+                if ((Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _isResizing = false;
+                    Capture = false;
+                    return;
+                }
+                Point cur = Cursor.Position;
+                int delta = ((cur.X - _resizeStartCursor.X) + (cur.Y - _resizeStartCursor.Y)) / 4;
+                int targetScale = Math.Clamp(_resizeStartScale + delta, 60, 200);
+                if (targetScale != ScalePercent)
+                {
+                    ApplyScale(targetScale);
+                }
+                return;
+            }
 
             if (_isDragging && !_state.Settings.LockDesktopWidgets)
             {
@@ -1291,6 +1388,17 @@ namespace OpenPixel.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && _isResizing)
+            {
+                _isResizing = false;
+                Capture = false;
+                if (WidgetType == WidgetType.DayClock)
+                    _state.Settings.DayClockScalePercent = ScalePercent;
+                AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, this);
+                ConfigManager.SaveAtomic(_state);
+                RenderNow();
+                return;
+            }
             if (e.Button == MouseButtons.Left && _isDragging)
             {
                 _isDragging = false;
@@ -1300,6 +1408,18 @@ namespace OpenPixel.UI
                 RenderNow();
                 AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, this);
                 ConfigManager.SaveAtomic(_state);
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_pointerInside && !_isDragging && !_isResizing)
+            {
+                _pointerInside = false;
+                _hoverX = -9999.0f;
+                _hoverY = -9999.0f;
+                RenderNow();
             }
         }
 

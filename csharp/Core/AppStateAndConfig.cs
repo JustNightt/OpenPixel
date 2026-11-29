@@ -66,6 +66,8 @@ namespace OpenPixel.Core
         public RestingInfoMode RestingMode { get; set; } = RestingInfoMode.MediaOnly;
         public bool ShowSongTitleInClosedPill { get; set; } = false;
         public bool HideFromScreenshots { get; set; } = false;
+        public bool ScreenshotModeBypass { get; set; } = false;
+        public bool DemoMusicMockup { get; set; } = false;
         public SurfaceTheme Theme { get; set; } = SurfaceTheme.LiquidGlass; // Default out of the box!
         public float GlassBlurRadius { get; set; } = 20.0f; // Clamped [0..40]
         public ProgressBarStyle ProgressBar { get; set; } = ProgressBarStyle.Wave;
@@ -281,6 +283,15 @@ namespace OpenPixel.Core
         }
 
         // Atomic Pending Render Parameters (prevents mid-frame slider crashes!)
+        public int DraggingWidgetSlot = -1;
+        public int HoverDropWidgetSlot = -1;
+        public float MicPeakLevel01 = 0.0f;
+        public float MicSmoothedLevel01 = 0.0f;
+        public bool MediaLoopEnabled = false;
+        public bool ReminderComposerOpen = false;
+        public string ReminderDraftTitle = "";
+        public int ReminderDraftMinutes = 30;
+
         private bool _hasPendingRenderParams = false;
         private float _pendingBlurRadius = 20.0f;
         private SurfaceTheme _pendingTheme = SurfaceTheme.LiquidGlass;

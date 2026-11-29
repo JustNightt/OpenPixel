@@ -106,6 +106,87 @@ namespace OpenPixel.UI
             return ForShortcut(shortcutPath);
         }
 
+        private static readonly Dictionary<string, Bitmap> AppNameCache = new(StringComparer.OrdinalIgnoreCase);
+
+        public static Bitmap ForAppName(string appName, int processId = 0)
+        {
+            if (processId > 0)
+            {
+                Bitmap byPid = ForProcessId((uint)processId);
+                if (byPid != null) return byPid;
+            }
+            if (string.IsNullOrWhiteSpace(appName)) return null;
+
+            string key = appName.Trim();
+            lock (Sync)
+            {
+                if (AppNameCache.TryGetValue(key, out Bitmap cached)) return cached;
+            }
+
+            Bitmap found = null;
+            string norm = key.Replace(" ", "").ToLowerInvariant();
+
+            // 1. Check running processes matching the sender app name
+            try
+            {
+                foreach (Process p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        string pn = (p.ProcessName ?? "").Replace(" ", "").ToLowerInvariant();
+                        string wt = (p.MainWindowTitle ?? "").Replace(" ", "").ToLowerInvariant();
+                        if (pn == norm || pn.Contains(norm) || norm.Contains(pn) && pn.Length >= 4 ||
+                            (!string.IsNullOrEmpty(wt) && wt.Contains(norm) && norm.Length >= 4))
+                        {
+                            string exe = p.MainModule?.FileName;
+                            if (!string.IsNullOrEmpty(exe))
+                            {
+                                found = ForShortcut(exe);
+                                if (found != null) break;
+                            }
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+
+            // 2. Fallback: search Start Menu shortcuts for the app name
+            if (found == null && norm.Length >= 3)
+            {
+                string[] roots =
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms)
+                };
+                foreach (string root in roots)
+                {
+                    if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+                    try
+                    {
+                        foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+                        {
+                            string fname = Path.GetFileNameWithoutExtension(lnk).Replace(" ", "").ToLowerInvariant();
+                            if (fname.Contains(norm) || (norm.Contains(fname) && fname.Length >= 4))
+                            {
+                                found = ForShortcut(lnk);
+                                if (found != null) break;
+                            }
+                        }
+                    }
+                    catch { }
+                    if (found != null) break;
+                }
+            }
+
+            lock (Sync)
+            {
+                AppNameCache[key] = found;
+            }
+            return found;
+        }
+
         public static Bitmap ForProcessId(uint pid)
         {
             if (pid == 0) return null;

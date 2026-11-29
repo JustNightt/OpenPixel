@@ -214,11 +214,11 @@ public final class LiquidGlassHelper {
                     0, top, 0, bottom,
                     new int[]{
                             lightSurface
-                                    ? Color.argb(244, 255, 255, 255)
-                                    : Color.argb(168, 26 + r / 14, 29 + g / 14, 36 + b / 14),
+                                    ? Color.argb(232, 255, 255, 255)
+                                    : Color.argb(44, 255, 255, 255),
                             lightSurface
-                                    ? Color.argb(232, 240, 244, 250)
-                                    : Color.argb(196, 13, 15, 21)
+                                    ? Color.argb(216, 240, 244, 250)
+                                    : Color.argb(28, 255, 255, 255)
                     },
                     new float[]{0f, 1f},
                     Shader.TileMode.CLAMP));

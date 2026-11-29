@@ -9,11 +9,8 @@ import android.os.SystemClock;
 import android.view.View;
 
 /**
- * Telemetry card: a large tabular value, its label, an optional temperature and
- * a thin accent meter along the bottom edge.
- *
- * <p>The reading eases to its new value over a few frames and then stops drawing
- * entirely, so an idle deck costs no frames.</p>
+ * Frosted telemetry stat card matching NotchPixel Deck's PC tab:
+ * centered bold percentage (e.g. "45%") above compact label ("CPU" / "GPU · 61°C" / "RAM").
  */
 public final class LiquidStatCardView extends View {
 
@@ -22,14 +19,9 @@ public final class LiquidStatCardView extends View {
 
     private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint meterTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint meterFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint valuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint unitPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint captionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF cardRect = new RectF();
-    private final RectF meterRect = new RectF();
 
     private int targetPercent = 0;
     private float displayPercent = 0f;
@@ -44,13 +36,12 @@ public final class LiquidStatCardView extends View {
         this.accentColor = accentColor;
         rimPaint.setStyle(Paint.Style.STROKE);
         rimPaint.setStrokeWidth(ctx.getResources().getDisplayMetrics().density);
-        titlePaint.setTypeface(Type.MEDIUM);
-        titlePaint.setLetterSpacing(0.09f);
-        valuePaint.setTypeface(Type.MEDIUM);
-        valuePaint.setLetterSpacing(-0.03f);
+        valuePaint.setTypeface(Type.SEMIBOLD);
+        valuePaint.setTextAlign(Paint.Align.CENTER);
+        valuePaint.setLetterSpacing(-0.025f);
         valuePaint.setFontFeatureSettings("'tnum'");
-        unitPaint.setTypeface(Type.MEDIUM);
         captionPaint.setTypeface(Type.REGULAR);
+        captionPaint.setTextAlign(Paint.Align.CENTER);
     }
 
     public void updateMetric(int pct, boolean hasTemp, int tC) {
@@ -82,7 +73,7 @@ public final class LiquidStatCardView extends View {
         int hMode = MeasureSpec.getMode(heightMeasureSpec);
         int h = (hMode == MeasureSpec.EXACTLY)
                 ? MeasureSpec.getSize(heightMeasureSpec)
-                : Math.round(96 * dp);
+                : Math.round(78 * dp);
         setMeasuredDimension(w, h);
     }
 
@@ -109,53 +100,29 @@ public final class LiquidStatCardView extends View {
         float radius = 18f * density;
         cardRect.set(inset, inset, w - inset, h - inset);
 
+        // Translucent frosted glass surface so blurred album art shines through
         cardPaint.setColor(lightSurface
-                ? Color.argb(238, 255, 255, 255)
-                : Color.argb(206, 24, 27, 34));
+                ? Color.argb(215, 255, 255, 255)
+                : Color.argb(38, 255, 255, 255));
         canvas.drawRoundRect(cardRect, radius, radius, cardPaint);
 
-        rimPaint.setColor(lightSurface ? Color.argb(52, 18, 24, 32) : Color.argb(34, 255, 255, 255));
+        rimPaint.setColor(lightSurface ? Color.argb(42, 18, 24, 32) : Color.argb(46, 255, 255, 255));
         canvas.drawRoundRect(cardRect, radius, radius, rimPaint);
 
-        float pad = 13f * density;
-
-        titlePaint.setTextSize(9.5f * getResources().getDisplayMetrics().scaledDensity);
-        titlePaint.setColor(lightSurface ? Color.argb(190, 48, 56, 68) : Color.argb(168, 205, 214, 228));
-        canvas.drawText(metricTitle, pad, 22f * density, titlePaint);
-
+        float cx = w * 0.5f;
         int rounded = Math.round(displayPercent);
-        valuePaint.setTextSize(25f * getResources().getDisplayMetrics().scaledDensity);
-        valuePaint.setColor(lightSurface ? Color.rgb(14, 17, 22) : Color.rgb(247, 249, 252));
-        String valueText = String.valueOf(rounded);
-        float valueBaseline = 54f * density;
-        canvas.drawText(valueText, pad, valueBaseline, valuePaint);
+        valuePaint.setTypeface(Type.SEMIBOLD);
+        valuePaint.setTextSize(21f * getResources().getDisplayMetrics().scaledDensity);
+        valuePaint.setColor(lightSurface ? Color.rgb(16, 18, 24) : Color.rgb(246, 248, 252));
+        canvas.drawText(rounded + "%", cx, h * 0.48f, valuePaint);
 
-        unitPaint.setTextSize(11f * getResources().getDisplayMetrics().scaledDensity);
-        unitPaint.setColor(lightSurface ? Color.argb(150, 48, 56, 68) : Color.argb(150, 200, 210, 224));
-        canvas.drawText("%", pad + valuePaint.measureText(valueText) + 2f * density,
-                valueBaseline - 1f * density, unitPaint);
-
-        captionPaint.setTextSize(10f * getResources().getDisplayMetrics().scaledDensity);
-        captionPaint.setColor(tempAvailable
-                ? accentColor
-                : (lightSurface ? Color.argb(120, 70, 78, 90) : Color.argb(120, 172, 182, 196)));
-        String caption = tempAvailable ? (tempC + "\u00B0C") : "No sensor";
-        canvas.drawText(caption, pad, h - 20f * density, captionPaint);
-
-        float meterH = 3f * density;
-        float meterLeft = pad;
-        float meterRight = w - pad;
-        float meterTop = h - 12f * density;
-        meterRect.set(meterLeft, meterTop, meterRight, meterTop + meterH);
-        meterTrackPaint.setColor(lightSurface ? Color.argb(26, 18, 24, 32) : Color.argb(28, 255, 255, 255));
-        canvas.drawRoundRect(meterRect, meterH * 0.5f, meterH * 0.5f, meterTrackPaint);
-
-        float level = Math.max(0f, Math.min(1f, displayPercent / 100f));
-        if (level > 0.01f) {
-            meterRect.right = meterLeft + (meterRight - meterLeft) * level;
-            meterFillPaint.setColor(accentColor);
-            canvas.drawRoundRect(meterRect, meterH * 0.5f, meterH * 0.5f, meterFillPaint);
-        }
+        captionPaint.setTypeface(Type.REGULAR);
+        captionPaint.setTextSize(10.5f * getResources().getDisplayMetrics().scaledDensity);
+        captionPaint.setColor(lightSurface ? Color.argb(168, 48, 56, 68) : Color.argb(175, 224, 232, 242));
+        String sub = (tempAvailable && tempC > 0)
+                ? (metricTitle + " \u00B7 " + tempC + "\u00B0C")
+                : metricTitle;
+        canvas.drawText(sub, cx, h * 0.74f, captionPaint);
 
         if (easing) postInvalidateOnAnimation();
     }

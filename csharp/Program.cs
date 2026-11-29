@@ -58,6 +58,7 @@ namespace OpenPixel
         private const int HK_HIDE_ISLAND  = 1004; // Ctrl+Alt+H
         private const int HK_SCREENSHOT   = 1005; // Ctrl+Alt+S (/support Section 9)
         private const int HK_COLOR_PICKER = 1006; // Ctrl+Alt+C (/support Section 9)
+        private const int HK_PHOTO_MODE   = 1007; // Ctrl+Alt+P (Screenshot Mode bypass for Snipping Tool)
         private const int HK_SLOT_BASE    = 1011; // Ctrl+Alt+1..6
 
         public IslandMainForm(bool forceOnboarding = false)
@@ -99,6 +100,41 @@ namespace OpenPixel
             _onboardingWindow = new OnboardingWindow(_state, onSettingsChanged);
             _settingsWindow = new SettingsWindow(_state, onSettingsChanged, OpenIslandNow, () => _onboardingWindow.ShowFromStart());
 
+            // Seamless GitHub Releases auto-updater: downloads & swaps OpenPixel.exe automatically
+            AutoUpdater.StartBackgroundLoop(
+                _state,
+                () =>
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                if (IsDisposed) return;
+                                StartAnimTimer();
+                                RenderIslandNow();
+                            }));
+                        }
+                    }
+                    catch { }
+                },
+                () =>
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                try { Application.Exit(); } catch { Environment.Exit(0); }
+                            }));
+                        }
+                        else Environment.Exit(0);
+                    }
+                    catch { Environment.Exit(0); }
+                });
+
             _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
             _animTimer.Tick += (_, _) => StepSpringsAndRender();
 
@@ -113,6 +149,7 @@ namespace OpenPixel
             _hoverCloseTimer.Tick += (_, _) =>
             {
                 _hoverCloseTimer.Stop();
+                if (_state.Settings.ScreenshotModeBypass) return;
                 if (!_state.PointerInsideIsland && _state.IslandOpen) CollapseIslandNow();
             };
 
@@ -123,10 +160,15 @@ namespace OpenPixel
                 bool prevFs = _state.IsFullscreenGameActive;
                 bool prevMax = _state.IsForegroundMaximized;
                 WindowsSystemHooks.Tick10HzTelemetryAndSensors(_state);
+                WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
                 TelemetryMs += Stopwatch.GetElapsedTime(profStart).TotalMilliseconds;
                 ++TelemetryTicks;
                 bool windowStateChanged = prevFs != _state.IsFullscreenGameActive ||
                                           prevMax != _state.IsForegroundMaximized;
+                if (!prevFs && _state.IsFullscreenGameActive && _state.IslandOpen && !_state.Settings.ScreenshotModeBypass)
+                {
+                    CollapseIslandNow();
+                }
                 if (windowStateChanged)
                 {
                     StartAnimTimer();
@@ -164,7 +206,13 @@ namespace OpenPixel
                 // Media/agent polling walks COM + the process list; a resting island
                 // does not need either at 1 Hz.
                 subStart = Stopwatch.GetTimestamp();
-                if (_state.IslandOpen || tick % 2 == 0) WindowsSystemHooks.PollRealMediaSession(_state);
+                if (_state.IslandOpen || _state.MediaLoopEnabled || tick % 2 == 0) WindowsSystemHooks.PollRealMediaSession(_state);
+                if (_state.MediaLoopEnabled && _state.Media.HasSession && _state.Media.IsPlaying &&
+                    _state.Media.DurationSec > 5.0 && _state.Media.PositionSec >= _state.Media.DurationSec - 1.5)
+                {
+                    WindowsSystemHooks.SeekMediaPosition(_state, 0.0);
+                    _state.Media.PositionSec = 0.0;
+                }
                 MediaMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
                 subStart = Stopwatch.GetTimestamp();
@@ -289,7 +337,7 @@ namespace OpenPixel
 
         private void RegisterConfiguredHotkeys()
         {
-            for (int id = HK_OPEN_ISLAND; id <= HK_COLOR_PICKER; ++id)
+            for (int id = HK_OPEN_ISLAND; id <= HK_PHOTO_MODE; ++id)
                 Win32Layered.UnregisterHotKey(Handle, id);
             var s = _state.Settings;
             void Reg(int id, string spec, uint fallbackMods, uint fallbackVk)
@@ -305,6 +353,7 @@ namespace OpenPixel
             Reg(HK_HIDE_ISLAND,  s.HotkeyHideIsland,  0x4003, (uint)Keys.H);
             Reg(HK_SCREENSHOT,   s.HotkeyScreenshot,  0x4003, (uint)Keys.S);
             Reg(HK_COLOR_PICKER, s.HotkeyColorPicker, 0x4003, (uint)Keys.C);
+            Win32Layered.RegisterHotKey(Handle, HK_PHOTO_MODE, 0x4003, (uint)Keys.P);
         }
 
         public void PositionOnTargetMonitor()
@@ -706,6 +755,24 @@ namespace OpenPixel
                 }
                 else if (id == HK_SCREENSHOT) { WindowsSystemHooks.CaptureFullScreenshot(_state); RenderIslandNow(); }
                 else if (id == HK_COLOR_PICKER) { WindowsSystemHooks.PickScreenColorUnderCursor(_state); RenderIslandNow(); }
+                else if (id == HK_PHOTO_MODE)
+                {
+                    bool nowOn;
+                    lock (_state.SyncRoot)
+                    {
+                        _state.Settings.ScreenshotModeBypass = !_state.Settings.ScreenshotModeBypass;
+                        nowOn = _state.Settings.ScreenshotModeBypass;
+                        _state.ToastPopupType = TopPopupType.Notice;
+                        _state.ToastTitle = nowOn ? "Screenshot mode ON" : "Screenshot mode OFF";
+                        _state.ToastSubtitle = nowOn ? "Notch & widgets visible to Snipping Tool" : "Normal glass capture resumed";
+                        _state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
+                        _state.ToastIsReminder = false;
+                        _state.ToastActive = true;
+                        _state.ToastExpireMs = Environment.TickCount64 + 2600;
+                    }
+                    WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
+                    RenderIslandNow();
+                }
                 else if (id >= HK_SLOT_BASE && id < HK_SLOT_BASE + 6)
                 {
                     WindowsSystemHooks.ExecuteLauncherSlot(_state, id - HK_SLOT_BASE);
@@ -786,6 +853,34 @@ namespace OpenPixel
                     WindowsSystemHooks.StartShelfDragOut(this, _state);
                     return;
                 }
+                if (_state.IslandOpen && _state.ActivePanel == PanelId.Widgets && !_state.ShowRemindersInWidgets &&
+                    (Math.Abs(e.X - _mouseDownPt.X) > 8 || Math.Abs(e.Y - _mouseDownPt.Y) > 8))
+                {
+                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                    RectangleF[] wSlots = IslandTabsRenderer.GetIslandWidgetSlotRects(il + 18.0f, it + 32.0f, iw - 36.0f, ih);
+                    if (_state.DraggingWidgetSlot < 0)
+                    {
+                        for (int si = 0; si < wSlots.Length; ++si)
+                        {
+                            if (wSlots[si].Contains(_mouseDownPt.X, _mouseDownPt.Y))
+                            {
+                                _state.DraggingWidgetSlot = si;
+                                break;
+                            }
+                        }
+                    }
+                    if (_state.DraggingWidgetSlot >= 0)
+                    {
+                        int hoverSlot = -1;
+                        for (int si = 0; si < wSlots.Length; ++si)
+                        {
+                            if (wSlots[si].Contains(e.X, e.Y)) { hoverSlot = si; break; }
+                        }
+                        _state.HoverDropWidgetSlot = hoverSlot;
+                        RenderIslandNow();
+                        return;
+                    }
+                }
                 if (_renderer.DispatchDrag(e.X, e.Y) && _state.ActivePanel == PanelId.Music)
                 {
                     _pendingMusicSeek = true;
@@ -808,6 +903,78 @@ namespace OpenPixel
             _state.PointerDipY = -1000;
             _hoverOpenTimer.Stop();
             if (_state.IslandOpen) _hoverCloseTimer.Start();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (_state.IslandOpen && _state.ReminderComposerOpen)
+            {
+                if (keyData == Keys.Escape)
+                {
+                    _state.ReminderComposerOpen = false;
+                    _state.ReminderDraftTitle = "";
+                    RenderIslandNow();
+                    return true;
+                }
+                if (keyData == Keys.Enter)
+                {
+                    string title = (_state.ReminderDraftTitle ?? "").Trim();
+                    if (!string.IsNullOrWhiteSpace(title))
+                    {
+                        _state.Reminders.Add(new ReminderItem
+                        {
+                            Id = ConfigManager.GetTickMs(),
+                            Title = title,
+                            DueTimestampMs = DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, _state.ReminderDraftMinutes)).ToUnixTimeMilliseconds()
+                        });
+                        ConfigManager.FlushPersistentCollectionsIfChanged(_state);
+                    }
+                    _state.ReminderDraftTitle = "";
+                    _state.ReminderComposerOpen = false;
+                    RenderIslandNow();
+                    return true;
+                }
+                if (keyData == Keys.Back)
+                {
+                    if (!string.IsNullOrEmpty(_state.ReminderDraftTitle))
+                        _state.ReminderDraftTitle = _state.ReminderDraftTitle[..^1];
+                    RenderIslandNow();
+                    return true;
+                }
+            }
+            if (keyData == (Keys.Control | Keys.C) && _state.IslandOpen && _state.ActivePanel == PanelId.Shelf && _state.ShelfFiles.Count > 0)
+            {
+                if (WindowsSystemHooks.CopyShelfSelectionToClipboard(_state))
+                {
+                    lock (_state.SyncRoot)
+                    {
+                        _state.ToastPopupType = TopPopupType.Notice;
+                        _state.ToastTitle = "Copied shelf files";
+                        _state.ToastSubtitle = "Ready to paste (Ctrl+V)";
+                        _state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
+                        _state.ToastIsReminder = false;
+                        _state.ToastActive = true;
+                        _state.ToastExpireMs = ConfigManager.GetTickMs() + 2400;
+                    }
+                    RenderIslandNow();
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnKeyPress(KeyPressEventArgs e)
+        {
+            base.OnKeyPress(e);
+            if (_state.IslandOpen && _state.ReminderComposerOpen && !char.IsControl(e.KeyChar))
+            {
+                if ((_state.ReminderDraftTitle?.Length ?? 0) < 64)
+                {
+                    _state.ReminderDraftTitle = (_state.ReminderDraftTitle ?? "") + e.KeyChar;
+                    RenderIslandNow();
+                }
+                e.Handled = true;
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -837,6 +1004,10 @@ namespace OpenPixel
                         _pendingMusicSeek = true;
                 }
                 catch { /* island actions must never crash the host */ }
+                if (_state.ReminderComposerOpen)
+                {
+                    try { Win32Layered.SetForegroundWindow(Handle); Activate(); Focus(); } catch { }
+                }
                 WindowsSystemHooks.SyncSystemTogglesIfChanged(_state);
                 StartAnimTimer();
                 StepSpringsAndRender();
@@ -847,6 +1018,26 @@ namespace OpenPixel
         {
             base.OnMouseUp(e);
             _shelfCandidateDrag = false;
+            if (_state.DraggingWidgetSlot >= 0)
+            {
+                int from = _state.DraggingWidgetSlot;
+                int to = _state.HoverDropWidgetSlot;
+                _state.DraggingWidgetSlot = -1;
+                _state.HoverDropWidgetSlot = -1;
+                if (to >= 0 && to != from)
+                {
+                    lock (_state.SyncRoot)
+                    {
+                        var list = _state.Settings.IslandWidgets;
+                        if (list != null && from < list.Count && to < list.Count)
+                        {
+                            (list[from], list[to]) = (list[to], list[from]);
+                            ConfigManager.SaveAtomic(_state);
+                        }
+                    }
+                }
+                RenderIslandNow();
+            }
             if (_state.PlayButtonPressed)
             {
                 _state.PlayButtonPressed = false;
@@ -870,16 +1061,15 @@ namespace OpenPixel
 
             if (_state.ActivePanel == PanelId.Shelf && !_state.SendToPhoneQrActive && _state.ShelfFiles.Count > 0)
             {
-                float fy = bodyTop + 30.0f;
-                int visCount = Math.Min(12, _state.ShelfFiles.Count);
-                float tileW = 58.0f;
-                float gap = 4.5f;
+                int visCount = Math.Min(5, _state.ShelfFiles.Count);
                 for (int i = 0; i < visCount; ++i)
                 {
-                    int col = i % 6;
-                    int row = i / 6;
-                    var cardRect = new RectangleF(bodyLeft + col * (tileW + gap), fy + row * 56.0f, tileW, 50.0f);
+                    RectangleF cardRect = IslandTabsRenderer.GetShelfTileRect(bodyLeft, bodyTop, bodyW, i);
                     if (!cardRect.Contains(e.X, e.Y)) continue;
+
+                    // Let the top-right hover remove button handle its own click
+                    var rmRect = new RectangleF(cardRect.X + cardRect.Width * 0.5f + 20.0f, cardRect.Y, 20.0f, 20.0f);
+                    if (rmRect.Contains(e.X, e.Y) && e.Button == MouseButtons.Left) return false;
 
                     if (e.Button == MouseButtons.Right)
                     {
@@ -897,7 +1087,7 @@ namespace OpenPixel
                             {
                                 _state.ToastPopupType = TopPopupType.Notice;
                                 _state.ToastTitle = "Copied shelf files";
-                                _state.ToastSubtitle = "Ready to paste";
+                                _state.ToastSubtitle = "Ready to paste (Ctrl+V)";
                                 _state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
                                 _state.ToastIsReminder = false;
                                 _state.ToastActive = true;
@@ -914,8 +1104,12 @@ namespace OpenPixel
                             if ((ModifierKeys & Keys.Control) == 0 && !_state.ShelfFiles[i].Selected)
                             {
                                 foreach (var f in _state.ShelfFiles) f.Selected = false;
+                                _state.ShelfFiles[i].Selected = true;
                             }
-                            _state.ShelfFiles[i].Selected = !_state.ShelfFiles[i].Selected;
+                            else if ((ModifierKeys & Keys.Control) != 0)
+                            {
+                                _state.ShelfFiles[i].Selected = !_state.ShelfFiles[i].Selected;
+                            }
                         }
                         _shelfCandidateDrag = true;
                         RenderIslandNow();
@@ -925,11 +1119,12 @@ namespace OpenPixel
             }
             else if (_state.ActivePanel == PanelId.Launcher)
             {
-                float slotW = (bodyW - 35.0f) / 6.0f;
-                float slotY = bodyTop + 48.0f;
+                float slotGap = 8.0f;
+                float slotW = (bodyW - slotGap * 5.0f) / 6.0f;
+                float slotY = bodyTop + 50.0f;
                 for (int i = 0; i < 6; ++i)
                 {
-                    var sRect = new RectangleF(bodyLeft + i * (slotW + 7.0f), slotY, slotW, 62);
+                    var sRect = new RectangleF(bodyLeft + i * (slotW + slotGap), slotY, slotW, 56.0f);
                     if (!sRect.Contains(e.X, e.Y)) continue;
                     if (e.Button == MouseButtons.Right)
                     {

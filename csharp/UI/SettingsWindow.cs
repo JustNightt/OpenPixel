@@ -80,6 +80,7 @@ namespace OpenPixel.UI
         private float _scrollShown = 0.0f;
         private float _scrollTarget = 0.0f;
         private float _previewTimeSec = 0.0f;
+        private float _previewOpenAnim = 1.0f;
         private float _maxScroll = 0.0f;
 
         private bool _draggingTitlebar = false;
@@ -523,13 +524,26 @@ namespace OpenPixel.UI
             moved |= EaseMap(_segValue, _segTarget, dt, 18.0f);
             moved |= EaseMap(_hoverValue, _hoverTarget, dt, 14.0f);
 
-            if (_state.ActiveSettingsCat == SettingsCategory.Appearance && !_state.Settings.ReduceMotion)
+            if (_state.ActiveSettingsCat == SettingsCategory.Appearance)
             {
-                _previewTimeSec += dt;
-                if (now - _lastHoverPaintMs >= 66)
+                float openTarget = _previewResting ? 0.0f : 1.0f;
+                float nextOpen = Approach(_previewOpenAnim, openTarget, dt, _state.Settings.ReduceMotion ? 40.0f : 14.0f);
+                if (MathF.Abs(nextOpen - openTarget) > 0.004f) moved = true; else nextOpen = openTarget;
+                _previewOpenAnim = nextOpen;
+
+                if (!_state.Settings.ReduceMotion)
                 {
-                    _lastHoverPaintMs = now;
-                    moved = true;
+                    _previewTimeSec += dt;
+                    if (_previewPlaying && !_state.Media.HasSession)
+                    {
+                        _previewProgress += dt * 0.018f;
+                        if (_previewProgress > 1.0f) _previewProgress = 0.0f;
+                    }
+                    if (now - _lastHoverPaintMs >= 20)
+                    {
+                        _lastHoverPaintMs = now;
+                        moved = true;
+                    }
                 }
             }
 
@@ -808,8 +822,8 @@ namespace OpenPixel.UI
                     RenderAppearancePreview(paneX, Math.Max(160.0f, paneW - 48.0f), 54.0f, islandTheme, s);
 
                 var (_, titleLabel, _) = Array.Find(Categories, c => c.Cat == _state.ActiveSettingsCat);
-                float titleTop = appearancePage ? 190.0f : 54.0f;
-                float viewTop = appearancePage ? 256.0f : ViewTop;
+                float titleTop = appearancePage ? 206.0f : 54.0f;
+                float viewTop = appearancePage ? 272.0f : ViewTop;
                 _renderer.DrawTextStr("SETTINGS", new RectangleF(paneX, titleTop - fadeOffset, 240, 14), 8.2f, false, Color.FromArgb(255, 116, 116, 122), mono: true);
                 _renderer.DrawTextStr(titleLabel ?? "Settings", new RectangleF(paneX, titleTop + 16 - fadeOffset, 380, 36), 22.0f, true, Color.FromArgb(255, 245, 245, 247));
 
@@ -1032,7 +1046,21 @@ namespace OpenPixel.UI
                         py += placementH + 20.0f;
 
                         Section("PRIVACY", paneX, ref py, contentTheme);
-                        ToggleCard("Hide from screenshots and recordings", "Glass and Candy glass always stay out of captures", paneX, ref py, paneW,
+                        ToggleCard("Screenshot mode (Snipping Tool bypass · Ctrl+Alt+P)", "Freezes glass & keeps notch + desktop widgets visible in Snipping Tool", paneX, ref py, paneW,
+                            s.ScreenshotModeBypass, "shotbypass", cardBg, hairline, contentTheme, () =>
+                            {
+                                s.ScreenshotModeBypass = !s.ScreenshotModeBypass;
+                                WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
+                                NotifyChanged();
+                            });
+                        ToggleCard("Mockup music (green visualizer for screenshots)", "Shows Static Bloom with live animated visualizer & green glow, no audio", paneX, ref py, paneW,
+                            s.DemoMusicMockup, "demomusic", cardBg, hairline, contentTheme, () =>
+                            {
+                                s.DemoMusicMockup = !s.DemoMusicMockup;
+                                WindowsSystemHooks.ApplyDemoMusicMockup(_state);
+                                NotifyChanged();
+                            });
+                        ToggleCard("Hide from screenshots and recordings", "Glass and Candy glass always stay out of captures when Screenshot mode is off", paneX, ref py, paneW,
                             s.HideFromScreenshots, "hideshots", cardBg, hairline, contentTheme, () =>
                             {
                                 s.HideFromScreenshots = !s.HideFromScreenshots;
@@ -1264,47 +1292,26 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Widgets:
                     {
-                        Section("DAY CLOCK", paneX, ref py, contentTheme);
-                        bool dayClockPinned = AuxiliaryWindows.IsDesktopWidgetPinned(_state, WidgetType.DayClock);
-                        FlatToggleRow(
-                            "Day clock on the desktop",
-                            "The day, date and time in big spaced letters on your wallpaper, with nothing behind them. Drag it to move it; scroll on it or right-click it to resize it and change its color.",
-                            paneX, ref py, paneW, dayClockPinned, "dayclock-on", contentTheme, 82.0f, true,
-                            () =>
-                            {
-                                AuxiliaryWindows.ToggleDesktopWidget(_state, WidgetType.DayClock);
-                                AuxiliaryWindows.ApplyDayClockSettings(_state);
-                                NotifyChanged();
-                            });
+                        Section("WIDGETS", paneX, ref py, contentTheme);
+                        s.IslandWidgets ??= new List<string> { "calendar", "focus", "weather", "stats" };
+                        _renderer.DrawTextStr(
+                            $"{s.IslandWidgets.Count} of 4 on the island. Click a widget to add or remove it; pin any widget (including Custom date) to your desktop.",
+                            new RectangleF(paneX, py, paneW, 24), 10.0f, false, contentTheme.TextMuted);
+                        py += 28.0f;
 
-                        // Live Custom Date / Day Clock preview banner
-                        var dcPreview = new RectangleF(paneX, py, paneW, 84.0f);
-                        _renderer.FillRoundedRect(dcPreview, 12, Color.FromArgb(255, 16, 16, 20));
-                        _renderer.DrawRoundedRect(dcPreview, 12, Color.FromArgb(255, 42, 42, 48), 1.0f);
-                        DrawWidgetPreviewMockup("dayclock", dcPreview, s);
-                        py += 94.0f;
+                        RenderIslandWidgetCardsGrid(paneX, ref py, paneW, s, contentTheme);
 
-                        // Size slider (50% - 200%, default 100%)
+                        py += 14.0f;
+                        Section("WIDGET STYLE", paneX, ref py, contentTheme);
                         int dcScale = Math.Clamp(s.DayClockScalePercent, 50, 200);
-                        FlatSliderRow("Size", null, $"{dcScale}%", paneX, ref py, paneW, (dcScale - 50.0f) / 150.0f, "dc-size", contentTheme, n =>
+                        FlatSliderRow("Desktop widget size", null, $"{dcScale}%", paneX, ref py, paneW, (dcScale - 50.0f) / 150.0f, "dc-size", contentTheme, n =>
                         {
                             s.DayClockScalePercent = Math.Clamp((int)MathF.Round(50.0f + n * 150.0f), 50, 200);
                             AuxiliaryWindows.ApplyDayClockSettings(_state);
                             NotifyChanged();
                         });
 
-                        // Colour wheel + brightness bar + hex readout
                         RenderDayClockColorWheelRow(paneX, ref py, paneW, s, contentTheme);
-
-                        py += 16.0f;
-                        Section("WIDGETS", paneX, ref py, contentTheme);
-                        s.IslandWidgets ??= new List<string> { "calendar", "focus", "weather", "stats" };
-                        _renderer.DrawTextStr(
-                            $"{s.IslandWidgets.Count} of 4 on the island. Click to add or remove; they show in the order you add them.",
-                            new RectangleF(paneX, py, paneW, 22), 10.0f, false, contentTheme.TextMuted);
-                        py += 28.0f;
-
-                        RenderIslandWidgetCardsGrid(paneX, ref py, paneW, s, contentTheme);
                         break;
                     }
 
@@ -1773,8 +1780,8 @@ namespace OpenPixel.UI
 
         private void RenderAppearancePreview(float x, float w, float y, ThemeSpec theme, AppSettings settings)
         {
-            // Deep navy-to-violet wallpaper backdrop matching OpenPixel Settings preview (step_160_shot_1 & step_94_shot_2)
-            var banner = new RectangleF(x, y, w, 128.0f);
+            // Deep navy-to-violet wallpaper backdrop matching notchpixel.com Settings preview
+            var banner = new RectangleF(x, y, w, 144.0f);
             using (var bGrad = new LinearGradientBrush(banner, Color.FromArgb(255, 24, 48, 98), Color.FromArgb(255, 86, 30, 94), 16.0f))
             {
                 bGrad.InterpolationColors = new ColorBlend
@@ -1790,55 +1797,88 @@ namespace OpenPixel.UI
                 using var bPath = _renderer.CreateIslandOrNotchPath(banner.X, banner.Y, banner.Width, banner.Height, 14.0f, 0.0f, EdgePlacement.TopCenter);
                 _renderer.G.FillPath(bGrad, bPath);
             }
-            _renderer.DrawRoundedRect(banner, 14.0f, Color.FromArgb(24, 255, 255, 255), 1.0f);
+            _renderer.DrawRoundedRect(banner, 14.0f, Color.FromArgb(28, 255, 255, 255), 1.0f);
 
+            // Smooth spring-interpolated geometry between Resting pill and Open island
+            float openT = Math.Clamp(_previewOpenAnim, 0.0f, 1.0f);
             float notch = settings.Shape == IslandShape.Notch ? 1.0f : 0.0f;
-            if (_previewResting)
-            {
-                // Miniature desktop icon silhouettes on the left (matches step_94_shot_2.png)
-                _renderer.FillRoundedRect(new RectangleF(x + 14, y + 20, 22, 22), 5.0f, Color.FromArgb(85, 160, 175, 210));
-                _renderer.FillRoundedRect(new RectangleF(x + 12, y + 46, 26, 3.0f), 1.5f, Color.FromArgb(75, 220, 225, 240));
-                _renderer.FillRoundedRect(new RectangleF(x + 48, y + 20, 22, 22), 5.0f, Color.FromArgb(190, 215, 168, 72));
-                _renderer.FillRoundedRect(new RectangleF(x + 46, y + 46, 26, 3.0f), 1.5f, Color.FromArgb(75, 220, 225, 240));
+            float pillW = 148.0f * Math.Clamp(settings.PillSizePercent / 100.0f, 0.8f, 1.25f);
+            float pillH = 28.0f;
+            float openW = Math.Min(w - 28.0f, 360.0f * Math.Clamp(settings.OpenSizePercent / 100.0f, 0.85f, 1.15f));
+            float openH = 104.0f;
+            float hudW = pillW + (openW - pillW) * openT;
+            float hudH = pillH + (openH - pillH) * openT;
+            float hudX = x + (w - hudW) * 0.5f;
+            float hudY = y + (settings.Shape == IslandShape.Notch ? 0.0f : 7.0f);
+            float rad = Math.Min(hudH * 0.5f, (14.0f + 10.0f * openT) * Math.Clamp(settings.CornerRadiusScale, 0.25f, 1.0f));
 
-                float pillW = 132.0f;
-                float pillH = 26.0f;
-                float pillX = x + (w - pillW) * 0.5f;
-                float pillY = y + (settings.Shape == IslandShape.Notch ? 0.0f : 6.0f);
-                using GraphicsPath pPath = _renderer.CreateIslandOrNotchPath(pillX, pillY, pillW, pillH, 13.0f, notch, EdgePlacement.TopCenter);
-                using (var fill = new SolidBrush(Color.FromArgb(240, 12, 12, 14))) _renderer.G.FillPath(fill, pPath);
-                using (var edge = new Pen(theme.Edge, 1.0f)) _renderer.G.DrawPath(edge, pPath);
-                _renderer.FillRoundedRect(new RectangleF(pillX + 10, pillY + 5, 16, 16), 4.0f, Color.FromArgb(255, 232, 92, 96));
+            var hudRect = new RectangleF(hudX, hudY, hudW, hudH);
+            float hudHover = GetHover("preview-hud", _renderer.IsHovered(hudRect, _mouseX, _mouseY));
+
+            // Desktop icon silhouettes visible when resting
+            if (openT < 0.75f)
+            {
+                int iconA = (int)((1.0f - openT) * 190);
+                _renderer.FillRoundedRect(new RectangleF(x + 14, y + 20, 22, 22), 5.0f, Color.FromArgb(iconA / 2, 160, 175, 210));
+                _renderer.FillRoundedRect(new RectangleF(x + 12, y + 46, 26, 3.0f), 1.5f, Color.FromArgb(iconA / 2, 220, 225, 240));
+                _renderer.FillRoundedRect(new RectangleF(x + 48, y + 20, 22, 22), 5.0f, Color.FromArgb(iconA, 215, 168, 72));
+                _renderer.FillRoundedRect(new RectangleF(x + 46, y + 46, 26, 3.0f), 1.5f, Color.FromArgb(iconA / 2, 220, 225, 240));
+            }
+
+            // Real-time themed & glass-blur-reactive island surface
+            using GraphicsPath path = _renderer.CreateIslandOrNotchPath(hudX, hudY, hudW, hudH, rad, notch, EdgePlacement.TopCenter);
+            int glassAlpha = theme.IsGlass
+                ? Math.Clamp((int)(130 + (settings.GlassBlurRadius / 40.0f) * 85), 110, 225)
+                : theme.Fill.A;
+            Color fillCol = theme.IsGlass
+                ? Color.FromArgb(glassAlpha, theme.Fill.R, theme.Fill.G, theme.Fill.B)
+                : theme.Fill;
+            using (var fill = new SolidBrush(fillCol)) _renderer.G.FillPath(fill, path);
+
+            // Subtle specular glass sheen reflecting live blur/hover
+            if (theme.IsGlass || settings.Theme == SurfaceTheme.Acrylic)
+            {
+                Region prevClip = _renderer.G.Clip;
+                _renderer.G.SetClip(path, CombineMode.Intersect);
+                using var sheen = new LinearGradientBrush(
+                    new RectangleF(hudX, hudY, hudW, Math.Max(4f, hudH * 0.5f)),
+                    Color.FromArgb((int)(28 + 18 * hudHover), 255, 255, 255),
+                    Color.FromArgb(0, 255, 255, 255), 90.0f);
+                _renderer.G.FillRectangle(sheen, hudX, hudY, hudW, hudH * 0.5f);
+                _renderer.G.Clip = prevClip;
+            }
+            using (var edge = new Pen(Mix(theme.Edge, theme.Accent, hudHover * 0.35f), 1.1f)) _renderer.G.DrawPath(edge, path);
+
+            Color activeAccent = settings.AccentColorArgb != 0 ? Color.FromArgb(settings.AccentColorArgb) : theme.Accent;
+            bool isPlayingNow = _state.Media.HasSession ? _state.Media.IsPlaying : _previewPlaying;
+
+            if (openT < 0.45f)
+            {
+                // Resting pill face — clicking opens the preview smoothly!
+                _renderer.FillRoundedRect(new RectangleF(hudX + 10, hudY + 6, 16, 16), 4.0f, Color.FromArgb(255, 232, 92, 96));
                 for (int b = 0; b < 4; ++b)
                 {
-                    float bh = 4.0f + 5.0f * MathF.Abs(MathF.Sin(_previewTimeSec * 4.2f + b * 1.1f));
-                    _renderer.FillRoundedRect(new RectangleF(pillX + pillW - 28 + b * 4.5f, pillY + 13 - bh * 0.5f, 3.0f, bh), 1.0f, Color.FromArgb(255, 240, 120, 140));
+                    float bh = isPlayingNow ? (4.0f + 6.0f * MathF.Abs(MathF.Sin(_previewTimeSec * 4.4f + b * 1.1f))) : 4.0f;
+                    _renderer.FillRoundedRect(new RectangleF(hudX + hudW - 28 + b * 4.5f, hudY + hudH * 0.5f - bh * 0.5f, 3.0f, bh), 1.0f, activeAccent);
                 }
+                _renderer.AddHitRegion("preview-pill-click", hudRect, () => { _previewResting = false; RequestRender(); });
             }
             else
             {
-                const float hudH = 96.0f;
-                float hudW = Math.Min(w - 28.0f, 344.0f);
-                float hudX = x + (w - hudW) * 0.5f;
-                float hudY = y + (settings.Shape == IslandShape.Notch ? 0.0f : 6.0f);
-                using GraphicsPath path = _renderer.CreateIslandOrNotchPath(hudX, hudY, hudW, hudH, 22.0f, notch, EdgePlacement.TopCenter);
-                Color fillCol = theme.IsGlass ? Color.FromArgb(200, 14, 15, 20) : theme.Fill;
-                using (var fill = new SolidBrush(fillCol)) _renderer.G.FillPath(fill, path);
-                using (var edge = new Pen(theme.Edge, 1.0f)) _renderer.G.DrawPath(edge, path);
-
+                // Expanded interactive island card
                 string[] icons = { "music", "globe", "bell", "message-circle", "folder", "clipboard", "layout-grid", "sliders-horizontal", "headphones", "settings" };
-                float iconY = hudY + 13.0f;
+                float iconY = hudY + 14.0f;
                 float iconLeft = hudX + 24.0f;
                 float iconRight = hudX + hudW - 40.0f;
                 float gap = (iconRight - iconLeft) / (icons.Length - 1);
                 for (int i = 0; i < icons.Length; ++i)
                 {
                     Color iconColor = i == 0 ? theme.TextPrimary : theme.TextFaint;
-                    _renderer.DrawLucideIcon(icons[i], iconLeft + i * gap, iconY, 10.5f, iconColor, 1.35f);
+                    _renderer.DrawLucideIcon(icons[i], iconLeft + i * gap, iconY, 11.0f, iconColor, 1.4f);
                 }
-                _renderer.FillRoundedRect(new RectangleF(iconLeft - 2.0f, hudY + 23.0f, 4.0f, 2.0f), 1.0f, theme.Accent);
+                _renderer.FillRoundedRect(new RectangleF(iconLeft - 2.0f, hudY + 24.0f, 4.0f, 2.5f), 1.2f, activeAccent);
 
-                var art = new RectangleF(hudX + 18.0f, hudY + 32.0f, 44.0f, 44.0f);
+                var art = new RectangleF(hudX + 18.0f, hudY + 34.0f, 46.0f, 46.0f);
                 if (_state.Media.HasSession && _state.Media.AlbumArt is Bitmap albumArt)
                 {
                     try { _renderer.G.DrawImage(albumArt, art); }
@@ -1848,55 +1888,68 @@ namespace OpenPixel.UI
                 {
                     using (var artGrad = new LinearGradientBrush(art, Color.FromArgb(255, 255, 106, 61), Color.FromArgb(255, 58, 15, 92), 90.0f))
                         _renderer.G.FillRectangle(artGrad, art);
-                    _renderer.FillCircle(art.X + 22.0f, art.Y + 20.0f, 10.0f, Color.FromArgb(255, 255, 209, 102));
-                    _renderer.FillRoundedRect(new RectangleF(art.X + 8, art.Y + 29, 28, 3), 1.5f, Color.FromArgb(255, 58, 15, 92));
-                    _renderer.FillRoundedRect(new RectangleF(art.X + 11, art.Y + 35, 22, 2), 1.0f, Color.FromArgb(255, 58, 15, 92));
+                    _renderer.FillCircle(art.X + 23.0f, art.Y + 21.0f, 10.5f, Color.FromArgb(255, 255, 209, 102));
+                    _renderer.FillRoundedRect(new RectangleF(art.X + 8, art.Y + 30, 30, 3), 1.5f, Color.FromArgb(255, 58, 15, 92));
+                    _renderer.FillRoundedRect(new RectangleF(art.X + 11, art.Y + 36, 24, 2), 1.0f, Color.FromArgb(255, 58, 15, 92));
                 }
 
                 string title = _state.Media.HasSession && !string.IsNullOrWhiteSpace(_state.Media.Title)
                     ? _state.Media.Title : _previewTracks[_previewTrackIdx].Title;
                 string artist = _state.Media.HasSession && !string.IsNullOrWhiteSpace(_state.Media.Artist)
                     ? _state.Media.Artist : _previewTracks[_previewTrackIdx].Artist;
-                bool isPlayingNow = _state.Media.HasSession ? _state.Media.IsPlaying : _previewPlaying;
-                _renderer.DrawTextStr(title, new RectangleF(hudX + 72, hudY + 36, Math.Max(80, hudW * 0.42f), 20), 12.5f, true, theme.TextPrimary);
-                _renderer.DrawTextStr(artist, new RectangleF(hudX + 72, hudY + 55, Math.Max(80, hudW * 0.42f), 16), 10.0f, false, Color.FromArgb(255, 240, 148, 168));
+                _renderer.DrawTextStr(title, new RectangleF(hudX + 74, hudY + 38, Math.Max(80, hudW * 0.42f), 20), 13.0f, true, theme.TextPrimary);
+                _renderer.DrawTextStr(artist, new RectangleF(hudX + 74, hudY + 58, Math.Max(80, hudW * 0.42f), 17), 10.8f, false, Color.FromArgb(255, 240, 156, 174));
 
-                float controlsX = hudX + hudW - 86.0f;
-                float controlsY = hudY + 54.0f;
-                _renderer.DrawLucideIcon("skip-back", controlsX, controlsY, 13.0f, theme.TextMuted, 1.7f);
-                _renderer.DrawLucideIcon(isPlayingNow ? "pause" : "play", controlsX + 26, controlsY, 17.0f, theme.TextPrimary, 1.8f);
-                _renderer.DrawLucideIcon("skip-forward", controlsX + 52, controlsY, 13.0f, theme.TextMuted, 1.7f);
-                _renderer.AddHitRegion("preview-media-previous", new RectangleF(controlsX - 10, controlsY - 10, 20, 20), () =>
+                float controlsX = hudX + hudW - 90.0f;
+                float controlsY = hudY + 56.0f;
+                var prevR = new RectangleF(controlsX - 11, controlsY - 11, 22, 22);
+                var playR = new RectangleF(controlsX + 15, controlsY - 13, 26, 26);
+                var nextR = new RectangleF(controlsX + 43, controlsY - 11, 22, 22);
+                float pHov = GetHover("preview-play", _renderer.IsHovered(playR, _mouseX, _mouseY));
+                if (pHov > 0.02f) _renderer.FillRoundedRect(playR, 8.0f, Color.FromArgb((int)(36 * pHov), 255, 255, 255));
+                _renderer.DrawLucideIcon("skip-back", controlsX, controlsY, 13.5f, theme.TextMuted, 1.7f);
+                _renderer.DrawLucideIcon(isPlayingNow ? "pause" : "play", controlsX + 28, controlsY, 18.0f, theme.TextPrimary, 1.9f);
+                _renderer.DrawLucideIcon("skip-forward", controlsX + 54, controlsY, 13.5f, theme.TextMuted, 1.7f);
+                _renderer.AddHitRegion("preview-media-previous", prevR, () =>
                 {
                     if (_state.Media.HasSession) WindowsSystemHooks.MediaPreviousTrack(_state);
                     else { _previewTrackIdx = (_previewTrackIdx + _previewTracks.Length - 1) % _previewTracks.Length; _previewProgress = 0.12f; RequestRender(); }
                 });
-                _renderer.AddHitRegion("preview-media-toggle", new RectangleF(controlsX + 16, controlsY - 11, 20, 22), () =>
+                _renderer.AddHitRegion("preview-media-toggle", playR, () =>
                 {
                     if (_state.Media.HasSession) WindowsSystemHooks.MediaTogglePlayPause(_state);
                     else { _previewPlaying = !_previewPlaying; RequestRender(); }
                 });
-                _renderer.AddHitRegion("preview-media-next", new RectangleF(controlsX + 42, controlsY - 10, 20, 20), () =>
+                _renderer.AddHitRegion("preview-media-next", nextR, () =>
                 {
                     if (_state.Media.HasSession) WindowsSystemHooks.MediaNextTrack(_state);
                     else { _previewTrackIdx = (_previewTrackIdx + 1) % _previewTracks.Length; _previewProgress = 0.08f; RequestRender(); }
                 });
 
                 float progressX = hudX + 18.0f;
-                float progressY = hudY + 84.0f;
+                float progressY = hudY + 90.0f;
                 float progressW = hudW - 36.0f;
-                _renderer.FillRoundedRect(new RectangleF(progressX, progressY, progressW, 2.5f), 1.25f, Color.FromArgb(45, 255, 255, 255));
+                _renderer.FillRoundedRect(new RectangleF(progressX, progressY, progressW, 3.0f), 1.5f, Color.FromArgb(48, 255, 255, 255));
                 float progress = _state.Media.HasSession && _state.Media.DurationSec > 0.0
                     ? (float)Math.Clamp(_state.Media.PositionSec / _state.Media.DurationSec, 0.0, 1.0)
                     : _previewProgress;
-                float fillW = Math.Clamp(progressW * progress, 3.0f, progressW);
-                for (int i = 0; i < 18; ++i)
+                float fillW = Math.Clamp(progressW * progress, 4.0f, progressW);
+                Color barCol = settings.AccentColorArgb != 0 ? activeAccent : Color.FromArgb(255, 255, 118, 128);
+                if (settings.ProgressBar == OpenPixel.Core.ProgressBarStyle.Simple)
                 {
-                    float px = progressX + fillW * i / 18.0f;
-                    float py = progressY + 1.2f + (isPlayingNow ? MathF.Sin(_previewTimeSec * 3.2f + i * 0.75f) * 1.3f : 0.0f);
-                    if (px <= progressX + fillW) _renderer.FillCircle(px, py, 1.4f, Color.FromArgb(255, 255, 118, 128));
+                    _renderer.FillRoundedRect(new RectangleF(progressX, progressY, fillW, 3.0f), 1.5f, barCol);
                 }
-                _renderer.AddHitRegion("preview-media-seek", new RectangleF(progressX, progressY - 7.0f, progressW, 17.0f), null, norm =>
+                else
+                {
+                    for (int i = 0; i < 22; ++i)
+                    {
+                        float px = progressX + fillW * i / 22.0f;
+                        float py = progressY + 1.5f + (isPlayingNow ? MathF.Sin(_previewTimeSec * 3.8f + i * 0.72f) * 1.6f : 0.0f);
+                        if (px <= progressX + fillW) _renderer.FillCircle(px, py, 1.6f, barCol);
+                    }
+                }
+                _renderer.FillCircle(progressX + fillW, progressY + 1.5f, 3.5f, Color.White);
+                _renderer.AddHitRegion("preview-media-seek", new RectangleF(progressX, progressY - 8.0f, progressW, 19.0f), null, norm =>
                 {
                     if (_state.Media.HasSession && _state.Media.DurationSec > 0.1)
                         WindowsSystemHooks.SeekMediaPosition(_state, norm * _state.Media.DurationSec);
@@ -1908,18 +1961,16 @@ namespace OpenPixel.UI
                 });
             }
 
-            _renderer.DrawTextStr("Live preview. Point at the island, play, skip, scrub.", new RectangleF(x + 12, y + 104, w - 124, 18), 8.8f, false, Color.FromArgb(200, 239, 237, 232));
-            var pillBg = new RectangleF(x + w - 106, y + 102, 96, 21);
-            _renderer.FillRoundedRect(pillBg, 10.5f, Color.FromArgb(180, 11, 11, 12));
-            var restBtn = new RectangleF(pillBg.X + 2, pillBg.Y + 2, 46, 17);
-            var openBtn = new RectangleF(pillBg.X + 48, pillBg.Y + 2, 46, 17);
-            if (_previewResting)
-                _renderer.FillRoundedRect(restBtn, 8.5f, Color.White);
-            else
-                _renderer.FillRoundedRect(openBtn, 8.5f, Color.White);
+            _renderer.DrawTextStr("Live interactive preview — click pill, play, skip, scrub, or change theme.", new RectangleF(x + 12, y + 118, w - 134, 20), 9.6f, false, Color.FromArgb(215, 239, 237, 232));
+            var pillBg = new RectangleF(x + w - 114, y + 115, 104, 23);
+            _renderer.FillRoundedRect(pillBg, 11.5f, Color.FromArgb(190, 11, 11, 12));
+            var restBtn = new RectangleF(pillBg.X + 2, pillBg.Y + 2, 50, 19);
+            var openBtn = new RectangleF(pillBg.X + 52, pillBg.Y + 2, 50, 19);
+            float slideX = restBtn.X + (openBtn.X - restBtn.X) * openT;
+            _renderer.FillRoundedRect(new RectangleF(slideX, restBtn.Y, restBtn.Width, restBtn.Height), 9.5f, Color.White);
 
-            _renderer.DrawTextStr("Resting", restBtn, 8.8f, _previewResting, _previewResting ? Color.FromArgb(255, 11, 11, 12) : Color.FromArgb(195, 239, 237, 232), hAlign: StringAlignment.Center);
-            _renderer.DrawTextStr("Open", openBtn, 8.8f, !_previewResting, !_previewResting ? Color.FromArgb(255, 11, 11, 12) : Color.FromArgb(195, 239, 237, 232), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr("Resting", restBtn, 9.5f, _previewResting, _previewResting ? Color.FromArgb(255, 11, 11, 12) : Color.FromArgb(205, 239, 237, 232), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr("Open", openBtn, 9.5f, !_previewResting, !_previewResting ? Color.FromArgb(255, 11, 11, 12) : Color.FromArgb(205, 239, 237, 232), hAlign: StringAlignment.Center);
             _renderer.AddHitRegion("appearance-preview-resting", restBtn, () => { _previewResting = true; RequestRender(); });
             _renderer.AddHitRegion("appearance-preview-open", openBtn, () => { _previewResting = false; RequestRender(); });
         }
@@ -2293,130 +2344,22 @@ namespace OpenPixel.UI
 
         private void DrawWidgetPreviewMockup(string id, RectangleF r, AppSettings s)
         {
-            Color picker = Color.FromArgb(s.DayClockAccentColorArgb);
-            Color white = (picker.A >= 30 && picker.ToArgb() != Color.White.ToArgb())
-                ? picker
-                : Color.FromArgb(255, 245, 245, 247);
-            Color muted = Color.FromArgb(255, 148, 148, 154);
-
-            switch (id)
+            // Render the EXACT live Island widget directly using IslandTabsRenderer.RenderIslandWidgetSlot
+            string slotId = id == "worldclock" ? "clock" : id;
+            ThemeSpec theme = ThemeSpec.Get(s.Theme);
+            bool prevSuppress = _renderer.SuppressHitRegions;
+            Region prevClip = _renderer.G.Clip;
+            try
             {
-                case "dayclock":
-                {
-                    DateTime now = DateTime.Now;
-                    Color dcCol = Color.FromArgb(s.DayClockAccentColorArgb);
-                    if (dcCol.A < 30) dcCol = white;
-                    string weekday = now.ToString("dddd", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
-                    string dateStr = now.ToString("dd MMMM, yyyy.", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
-                    string timeStr = s.Use24HourClock
-                        ? now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-                        : now.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
-                    if (s.DayClockShowDashes) timeStr = $"- {timeStr} -";
-                    _renderer.DrawTrackedText(weekday, new RectangleF(r.X + 8, r.Y + 14, r.Width - 16, 24), 13.0f, true, dcCol, 3.0f);
-                    _renderer.DrawTextStr(dateStr, new RectangleF(r.X + 8, r.Y + 41, r.Width - 16, 16), 8.6f, false, muted, hAlign: StringAlignment.Center);
-                    _renderer.DrawTextStr(timeStr, new RectangleF(r.X + 8, r.Y + 58, r.Width - 16, 16), 8.8f, true, dcCol, mono: true, hAlign: StringAlignment.Center);
-                    break;
-                }
-                case "calendar":
-                {
-                    DateTime now = DateTime.Now;
-                    int week = System.Globalization.ISOWeek.GetWeekOfYear(now);
-                    _renderer.DrawTextStr(now.Day.ToString(), new RectangleF(r.X + 10, r.Y + 6, 44, 30), 19.0f, true, white);
-                    _renderer.DrawTextStr(now.ToString("ddd").ToUpperInvariant(), new RectangleF(r.X + 46, r.Y + 8, 44, 14), 8.2f, true, white);
-                    _renderer.DrawTextStr(now.ToString("MMM").ToUpperInvariant(), new RectangleF(r.X + 46, r.Y + 20, 44, 14), 8.2f, false, muted);
-                    _renderer.DrawTextStr($"Week {week}", new RectangleF(r.Right - 64, r.Y + 10, 54, 14), 8.0f, false, muted, hAlign: StringAlignment.Far);
-
-                    string[] days = { "S", "M", "T", "W", "T", "F", "S" };
-                    int todayDow = (int)now.DayOfWeek;
-                    DateTime sunday = now.AddDays(-todayDow);
-                    float colW = (r.Width - 16) / 7.0f;
-                    for (int d = 0; d < 7; ++d)
-                    {
-                        float dx = r.X + 8 + d * colW;
-                        bool isToday = d == todayDow;
-                        if (isToday)
-                        {
-                            _renderer.FillRoundedRect(new RectangleF(dx + 1, r.Y + 42, colW - 2, 32), 6, Color.FromArgb(255, 58, 58, 64));
-                        }
-                        _renderer.DrawTextStr(days[d], new RectangleF(dx, r.Y + 44, colW, 13), 7.5f, isToday, isToday ? white : muted, hAlign: StringAlignment.Center);
-                        _renderer.DrawTextStr(sunday.AddDays(d).Day.ToString(), new RectangleF(dx, r.Y + 58, colW, 14), 8.0f, isToday, isToday ? white : muted, hAlign: StringAlignment.Center);
-                    }
-                    break;
-                }
-                case "focus":
-                {
-                    float ringD = 54.0f;
-                    var ring = new RectangleF(r.X + 12, r.Y + (r.Height - ringD) * 0.5f, ringD, ringD);
-                    using (var pen = new Pen(Color.FromArgb(255, 52, 52, 58), 3.0f))
-                        _renderer.G.DrawEllipse(pen, ring);
-                    _renderer.DrawTextStr("25:00", ring, 9.2f, true, white, mono: true, hAlign: StringAlignment.Center);
-
-                    float tx = ring.Right + 12;
-                    _renderer.DrawTextStr("Focus timer", new RectangleF(tx, r.Y + 12, r.Right - tx - 8, 18), 10.2f, true, white);
-                    _renderer.DrawTextStr("25 + 5 min", new RectangleF(tx, r.Y + 30, r.Right - tx - 8, 15), 8.5f, false, muted);
-                    _renderer.FillCircle(tx + 12, r.Y + 60, 10.5f, white);
-                    _renderer.DrawLucideIcon("play", tx + 13, r.Y + 60, 8.0f, Color.FromArgb(255, 16, 16, 18), 1.5f);
-                    _renderer.FillCircle(tx + 38, r.Y + 60, 9.5f, Color.FromArgb(255, 38, 38, 42));
-                    _renderer.DrawTextStr("-", new RectangleF(tx + 28, r.Y + 50, 20, 20), 10.0f, true, white, hAlign: StringAlignment.Center);
-                    _renderer.FillCircle(tx + 62, r.Y + 60, 9.5f, Color.FromArgb(255, 38, 38, 42));
-                    _renderer.DrawTextStr("+", new RectangleF(tx + 52, r.Y + 50, 20, 20), 10.0f, true, white, hAlign: StringAlignment.Center);
-                    break;
-                }
-                case "weather":
-                {
-                    _renderer.DrawLucideIcon("sun", r.X + 24, r.Y + 28, 16.0f, Color.FromArgb(255, 255, 204, 64), 1.6f);
-                    _renderer.DrawTextStr($"{s.WeatherTempC}\u00B0", new RectangleF(r.X + 44, r.Y + 12, 64, 30), 18.0f, true, white);
-                    _renderer.DrawTextStr(string.IsNullOrWhiteSpace(s.WeatherCity) ? "Local" : s.WeatherCity, new RectangleF(r.X + 14, r.Y + 46, r.Width - 28, 16), 9.6f, true, white);
-                    _renderer.DrawTextStr($"H:{s.WeatherHighC}\u00B0  L:{s.WeatherLowC}\u00B0", new RectangleF(r.X + 14, r.Y + 62, r.Width - 28, 14), 8.2f, false, muted);
-                    break;
-                }
-                case "stats":
-                {
-                    _renderer.DrawTextStr("PC Stats", new RectangleF(r.X + 12, r.Y + 8, r.Width - 24, 16), 9.6f, true, white);
-                    string[] labels = { "CPU", "GPU", "RAM" };
-                    float[] pcts = { 0.28f, 0.16f, 0.54f };
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        float by = r.Y + 30 + k * 16;
-                        _renderer.DrawTextStr(labels[k], new RectangleF(r.X + 12, by - 2, 34, 14), 8.0f, false, muted, mono: true);
-                        _renderer.FillRoundedRect(new RectangleF(r.X + 46, by + 3, r.Width - 62, 5), 2.5f, Color.FromArgb(255, 42, 42, 48));
-                        _renderer.FillRoundedRect(new RectangleF(r.X + 46, by + 3, (r.Width - 62) * pcts[k], 5), 2.5f, white);
-                    }
-                    break;
-                }
-                case "todo":
-                {
-                    _renderer.DrawTextStr("To-Do", new RectangleF(r.X + 12, r.Y + 8, r.Width - 24, 16), 9.6f, true, white);
-                    string[] items = { "Review notes", "Ship release" };
-                    for (int k = 0; k < 2; ++k)
-                    {
-                        float ty = r.Y + 32 + k * 20;
-                        _renderer.DrawRoundedRect(new RectangleF(r.X + 12, ty + 2, 11, 11), 5.5f, muted, 1.1f);
-                        _renderer.DrawTextStr(items[k], new RectangleF(r.X + 28, ty, r.Width - 36, 16), 8.6f, false, muted);
-                    }
-                    break;
-                }
-                case "worldclock":
-                {
-                    _renderer.DrawTextStr(string.IsNullOrWhiteSpace(s.WorldClockCity) ? "Tokyo" : s.WorldClockCity, new RectangleF(r.X + 12, r.Y + 12, r.Width - 24, 16), 9.6f, true, white);
-                    DateTime world = DateTime.UtcNow.AddHours(s.WorldClockOffsetHours);
-                    _renderer.DrawTextStr(world.ToString(s.Use24HourClock ? "HH:mm" : "h:mm tt"), new RectangleF(r.X + 12, r.Y + 34, r.Width - 24, 28), 16.0f, true, white, mono: true);
-                    break;
-                }
-                case "photos":
-                {
-                    _renderer.DrawLucideIcon("image", r.X + 26, r.Y + 30, 16.0f, muted, 1.5f);
-                    _renderer.DrawTextStr("Photos", new RectangleF(r.X + 46, r.Y + 18, r.Width - 56, 18), 10.0f, true, white);
-                    _renderer.DrawTextStr("Local folder", new RectangleF(r.X + 46, r.Y + 38, r.Width - 56, 16), 8.4f, false, muted);
-                    break;
-                }
-                case "batteries":
-                {
-                    _renderer.DrawLucideIcon("battery", r.X + 26, r.Y + 30, 16.0f, Color.FromArgb(255, 48, 209, 88), 1.5f);
-                    _renderer.DrawTextStr("Batteries", new RectangleF(r.X + 46, r.Y + 18, r.Width - 56, 18), 10.0f, true, white);
-                    _renderer.DrawTextStr("PC & devices", new RectangleF(r.X + 46, r.Y + 38, r.Width - 56, 16), 8.4f, false, muted);
-                    break;
-                }
+                _renderer.SuppressHitRegions = true;
+                using var clipPath = CreateRoundedPath(r, 14.0f);
+                _renderer.G.SetClip(clipPath, CombineMode.Intersect);
+                IslandTabsRenderer.RenderIslandWidgetSlot(_renderer, _state, s, theme, slotId, r, onToggleDesktopWidget: null);
+            }
+            finally
+            {
+                _renderer.G.Clip = prevClip;
+                _renderer.SuppressHitRegions = prevSuppress;
             }
         }
 

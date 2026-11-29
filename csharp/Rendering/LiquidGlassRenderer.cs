@@ -55,7 +55,7 @@ namespace OpenPixel.Rendering
         // Per-frame caches. Creating a GDI+ Font per string (and a brush/pen per
         // primitive) every frame is what made theme/scroll animations stutter:
         // dozens of fonts per frame cost more than the drawing itself.
-        private readonly Dictionary<(bool Mono, float Size, bool Bold), Font> _fontCache = new();
+        private readonly Dictionary<(int FontIndex, bool Mono, float Size, bool Bold), Font> _fontCache = new();
         private readonly Dictionary<(StringAlignment H, StringAlignment V, bool NoWrap), StringFormat> _formatCache = new();
         private readonly SolidBrush _paintBrush = new(Color.White);
         private readonly Pen _paintPen = new(Color.White, 1.0f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
@@ -117,10 +117,10 @@ namespace OpenPixel.Rendering
                 _g.ScaleTransform(_dpiScale, _dpiScale);
                 _g.SmoothingMode = SmoothingMode.AntiAlias;
                 _g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                // ClearType cannot blend against a per-pixel-alpha layered surface:
-                // its subpixel filter leaves coloured fringes. AntiAlias keeps the
-                // glyph edges whole-pixel and neutral.
-                _g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                // Grid-fitted anti-aliasing keeps small secondary labels razor-sharp on
+                // per-pixel-alpha layered DIBs without ClearType's colored subpixel fringes.
+                _g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                _g.TextContrast = 4;
                 _g.InterpolationMode = InterpolationMode.Bilinear;
                 return true;
             }
@@ -241,9 +241,9 @@ namespace OpenPixel.Rendering
             height = Math.Max(12.0f, SpringPresets.SnapDipToWholePixel(height, _dpiScale));
 
             var path = new GraphicsPath();
-            float r = Math.Clamp(cornerRadius, 4.0f, Math.Min(width * 0.4f, height * 0.65f));
+            float r = Math.Clamp(cornerRadius, 6.0f, Math.Min(width * 0.4f, height * 0.72f));
             float d = r * 2.0f;
-            float flare = Math.Min(8.0f, left);
+            float flare = Math.Min(16.0f, left);
             float bottom = top + height;
             float right = left + width;
 
@@ -293,6 +293,15 @@ namespace OpenPixel.Rendering
             BackdropVariance = _skiaGlass.LastVariance;
             BackdropOutputHash = _skiaGlass.LastOutputHash;
             return ok;
+        }
+
+        public bool RenderWidgetGlassBackdrop(
+            Rectangle screenRect,
+            float dipX, float dipY, float dipW, float dipH,
+            float blurRadiusPx, float cornerSheen = 1.0f)
+        {
+            if (_g == null) return false;
+            return _skiaGlass.RenderWidgetGlass(_g, screenRect, dipX, dipY, dipW, dipH, blurRadiusPx, cornerSheen);
         }
 
         // Pure frosted blur backdrop (for Settings window: no LiquidGlass refraction or edge glow)
@@ -467,8 +476,66 @@ namespace OpenPixel.Rendering
             }
         }
 
+        private Bitmap _albumBlurBitmap;
+        private Image _albumBlurSource;
+
+        private Bitmap GetOrBuildBlurredAlbumArt(Image src)
+        {
+            if (src == null) return null;
+            if (ReferenceEquals(_albumBlurSource, src) && _albumBlurBitmap != null) return _albumBlurBitmap;
+            _albumBlurSource = src;
+            try
+            {
+                const int sz = 128;
+                using var scaled = new Bitmap(sz, sz, PixelFormat.Format32bppPArgb);
+                using (var sg = Graphics.FromImage(scaled))
+                {
+                    sg.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    sg.DrawImage(src, 0, 0, sz, sz);
+                }
+
+                var outBmp = new Bitmap(sz, sz, PixelFormat.Format32bppPArgb);
+                BitmapData srcBd = scaled.LockBits(new Rectangle(0, 0, sz, sz), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                BitmapData dstBd = outBmp.LockBits(new Rectangle(0, 0, sz, sz), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    var info = new SkiaSharp.SKImageInfo(sz, sz, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                    using var skRaw = SkiaSharp.SKImage.FromPixels(info, srcBd.Scan0, srcBd.Stride);
+                    using var skSurf = SkiaSharp.SKSurface.Create(info, dstBd.Scan0, dstBd.Stride);
+                    // saturate(1.7) + smooth Gaussian blur matching notchpixel.com island.js
+                    float[] sat17 =
+                    {
+                        1.55f, -0.50f, -0.05f, 0f, 0f,
+                       -0.15f,  1.20f, -0.05f, 0f, 0f,
+                       -0.15f, -0.50f,  1.65f, 0f, 0f,
+                        0f,     0f,     0f,    1f, 0f
+                    };
+                    using var cf = SkiaSharp.SKColorFilter.CreateColorMatrix(sat17);
+                    using var bf = SkiaSharp.SKImageFilter.CreateBlur(9.5f, 9.5f);
+                    using var p = new SkiaSharp.SKPaint { ColorFilter = cf, ImageFilter = bf };
+                    skSurf.Canvas.Clear(SkiaSharp.SKColors.Black);
+                    skSurf.Canvas.DrawImage(skRaw, 0, 0, p);
+                    skSurf.Flush();
+                }
+                finally
+                {
+                    scaled.UnlockBits(srcBd);
+                    outBmp.UnlockBits(dstBd);
+                }
+
+                _albumBlurBitmap?.Dispose();
+                _albumBlurBitmap = outBmp;
+                return _albumBlurBitmap;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         public void RenderAlbumBackdrop(
-            MediaSessionState media, float left, float top, float width, float height, float bgK = 1.0f)
+            MediaSessionState media, float left, float top, float width, float height,
+            float bgK = 1.0f, float timeSec = 0.0f, bool expandedRibbed = true)
         {
             if (_g == null || media == null || !media.HasSession) return;
             float a = Math.Clamp(bgK, 0.0f, 1.0f);
@@ -491,51 +558,109 @@ namespace OpenPixel.Rendering
                 _albumSecColor = media.SecondaryColor;
             }
 
-            // Smooth dominant-color ambient wash (no stretched artwork image)
-            Color dom = _albumDomColor;
-            Color sec = _albumSecColor;
-            var washRect = new RectangleF(left - 12, top - 8, width + 24, height + 16);
-            using (var wash = new LinearGradientBrush(
-                washRect,
-                Color.FromArgb((int)(195 * a), dom.R, dom.G, dom.B),
-                Color.FromArgb((int)(215 * a), sec.R, sec.G, sec.B),
-                22.0f))
+            Bitmap blurArt = media.AlbumArt != null ? GetOrBuildBlurredAlbumArt(media.AlbumArt) : null;
+            var prevInterp = _g.InterpolationMode;
+            _g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+
+            if (blurArt != null && expandedRibbed)
             {
-                var blend = new ColorBlend(3)
+                // Exact notchpixel.com island.js effect: 6 squeezed/distorted vertical ribbed cover strips
+                // swaying gently across the music card background!
+                const int cols = 6;
+                float sway = MathF.Sin(timeSec / 2.6f) * 0.8f;
+                float drawLeft = left - 18.0f;
+                float drawTop = top - 10.0f;
+                float drawW = width + 36.0f;
+                float drawH = height + 20.0f;
+                float colW = drawW / cols;
+                float srcSliceW = blurArt.Width / (float)cols;
+
+                using var ia = new ImageAttributes();
+                ia.SetColorMatrix(new ColorMatrix { Matrix33 = a });
+                for (int c = 0; c < cols; ++c)
                 {
-                    Colors = new[]
-                    {
-                        Color.FromArgb((int)(195 * a), dom.R, dom.G, dom.B),
-                        Color.FromArgb((int)(155 * a), (dom.R + sec.R) / 2, (dom.G + sec.G) / 2, (dom.B + sec.B) / 2),
-                        Color.FromArgb((int)(225 * a), 11, 11, 13)
-                    },
-                    Positions = new[] { 0.0f, 0.52f, 1.0f }
-                };
-                wash.InterpolationColors = blend;
+                    // Each vertical rib squeezes and refracts a slightly shifted band of the album art
+                    float ribShift = ((c % 2 == 0) ? 1.0f : -1.0f) * sway * 4.5f;
+                    float sx = Math.Clamp(c * srcSliceW * 0.82f + (blurArt.Width * 0.09f) + ribShift, 0.0f, blurArt.Width - srcSliceW * 0.65f);
+                    float sw = Math.Min(srcSliceW * 1.15f, blurArt.Width - sx);
+                    var dest = new Rectangle(
+                        (int)MathF.Floor(drawLeft + c * colW),
+                        (int)MathF.Floor(drawTop),
+                        (int)MathF.Ceiling(colW) + 1,
+                        (int)MathF.Ceiling(drawH));
+                    _g.DrawImage(blurArt, dest, sx, 0.0f, sw, blurArt.Height, GraphicsUnit.Pixel, ia);
+                }
+
+                // Soft blurred full-cover glow layer on top (alpha 0.42)
+                using var iaGlow = new ImageAttributes();
+                iaGlow.SetColorMatrix(new ColorMatrix { Matrix33 = 0.42f * a });
+                _g.DrawImage(blurArt,
+                    new Rectangle((int)drawLeft, (int)drawTop, (int)drawW, (int)drawH),
+                    0, 0, blurArt.Width, blurArt.Height, GraphicsUnit.Pixel, iaGlow);
+            }
+            else if (blurArt != null)
+            {
+                // Resting notch: smooth soft blurred wash of the album art's real colors (NOT plain black!)
+                float drawLeft = left - 16.0f;
+                float drawTop = top - 8.0f;
+                float drawW = width + 32.0f;
+                float drawH = height + 16.0f;
+                using var ia = new ImageAttributes();
+                ia.SetColorMatrix(new ColorMatrix { Matrix33 = 0.88f * a });
+                _g.DrawImage(blurArt,
+                    new Rectangle((int)drawLeft, (int)drawTop, (int)drawW, (int)drawH),
+                    0, 0, blurArt.Width, blurArt.Height, GraphicsUnit.Pixel, ia);
+            }
+            else
+            {
+                // Fallback when no artwork bitmap exists: vibrant dominant-to-secondary gradient wash
+                Color dom = BoostMusicTint(_albumDomColor);
+                Color sec = BoostMusicTint(_albumSecColor);
+                var washRect = new RectangleF(left - 12, top - 8, width + 24, height + 16);
+                using var wash = new LinearGradientBrush(
+                    washRect,
+                    Color.FromArgb((int)(232 * a), dom.R, dom.G, dom.B),
+                    Color.FromArgb((int)(224 * a), sec.R, sec.G, sec.B),
+                    18.0f);
                 _g.FillRectangle(wash, washRect);
             }
+            _g.InterpolationMode = prevInterp;
 
-            // Balanced dark scrims so the whole card stays richly colored while text stays crisp
+            // Balanced legibility scrims (matching notchpixel.com island.js dark scrims so text & visualizer pop)
+            int scrimL = expandedRibbed ? 115 : 88;
+            int scrimM = expandedRibbed ? 62 : 52;
+            int scrimR = expandedRibbed ? 96 : 82;
             using (var across = new LinearGradientBrush(
-                new RectangleF(left - 12, top - 6, width + 24, height + 6), Color.Black, Color.Black, 0f))
+                new RectangleF(left - 14, top - 6, width + 28, height + 12), Color.Black, Color.Black, 0f))
             {
                 across.InterpolationColors = new ColorBlend
                 {
-                    Colors = new[] { Color.FromArgb((int)(135 * a), 0, 0, 0), Color.FromArgb((int)(68 * a), 0, 0, 0), Color.FromArgb((int)(110 * a), 0, 0, 0) },
-                    Positions = new[] { 0f, 0.45f, 1f }
+                    Colors = new[] { Color.FromArgb((int)(scrimL * a), 0, 0, 0), Color.FromArgb((int)(scrimM * a), 0, 0, 0), Color.FromArgb((int)(scrimR * a), 0, 0, 0) },
+                    Positions = new[] { 0f, 0.48f, 1f }
                 };
-                _g.FillRectangle(across, left - 12, top - 6, width + 24, height + 6);
+                _g.FillRectangle(across, left - 14, top - 6, width + 28, height + 12);
             }
             using (var up = new LinearGradientBrush(
-                new RectangleF(left - 12, top + height * 0.55f, width + 24, height * 0.45f + 6), Color.Black, Color.Black, 90f))
+                new RectangleF(left - 14, top + height * 0.45f, width + 28, height * 0.55f + 8), Color.Black, Color.Black, 90f))
             {
                 up.InterpolationColors = new ColorBlend
                 {
-                    Colors = new[] { Color.FromArgb(0, 0, 0, 0), Color.FromArgb((int)(132 * a), 0, 0, 0) },
+                    Colors = new[] { Color.FromArgb(0, 0, 0, 0), Color.FromArgb((int)((expandedRibbed ? 118 : 92) * a), 0, 0, 0) },
                     Positions = new[] { 0f, 1f }
                 };
-                _g.FillRectangle(up, left - 12, top + height * 0.55f, width + 24, height * 0.45f + 6);
+                _g.FillRectangle(up, left - 14, top + height * 0.45f, width + 28, height * 0.55f + 8);
             }
+        }
+
+        private static Color BoostMusicTint(Color c)
+        {
+            float r = c.R / 255f, g = c.G / 255f, b = c.B / 255f;
+            float avg = (r + g + b) / 3f;
+            // Push saturation up ~1.35x and lift very dark covers so gradient always reads clearly
+            r = Math.Clamp(avg + (r - avg) * 1.35f + 0.04f, 0f, 1f);
+            g = Math.Clamp(avg + (g - avg) * 1.35f + 0.04f, 0f, 1f);
+            b = Math.Clamp(avg + (b - avg) * 1.35f + 0.04f, 0f, 1f);
+            return Color.FromArgb(255, (int)(r * 255), (int)(g * 255), (int)(b * 255));
         }
 
         // ====================================================================
@@ -664,14 +789,14 @@ namespace OpenPixel.Rendering
             // surface's real DPI. Without this, text renders 25% larger on a 125% display
             // and every label overflows the DIP box it was measured against.
             float surfaceDpi = _g.DpiY > 1.0f ? _g.DpiY : 96.0f;
-            // Geist is drawn at exactly its DIP size (0.75 pt per DIP); Inter keeps the
-            // 0.78 bump that compensates for its smaller x-height.
-            float dipToPoints = UiFonts.IsGeist ? 0.75f : 0.78f;
-            float sz = Math.Max(6.0f, fontSizeDip * scale * Math.Clamp(TextScaleMultiplier, 0.65f, 2.1f) * dipToPoints * (96.0f / surfaceDpi));
+            float dipToPoints = UiFonts.IsGeist ? 0.77f : 0.80f;
+            // Ensure small secondary labels stay legible and crisp
+            float effectiveDip = fontSizeDip < 11.0f ? (fontSizeDip * 1.08f) : fontSizeDip;
+            float sz = Math.Max(7.5f, effectiveDip * scale * Math.Clamp(TextScaleMultiplier, 0.72f, 2.2f) * dipToPoints * (96.0f / surfaceDpi));
 
-            // Inter everywhere (bundled inside the assembly), rounded to 0.1 pt so
-            // tiny float jitter cannot fill the cache with fonts.
-            var fontKey = (Mono: mono, Size: MathF.Round(sz * 10.0f) / 10.0f, Bold: bold);
+            // Include active FontIndex in the cache key so switching fonts in Settings updates every surface immediately.
+            int activeFontIdx = GlobalAppState.Instance.Settings.FontIndex;
+            var fontKey = (FontIndex: activeFontIdx, Mono: mono, Size: MathF.Round(sz * 10.0f) / 10.0f, Bold: bold);
             if (!_fontCache.TryGetValue(fontKey, out Font font))
             {
                 if (_fontCache.Count >= 96)
@@ -712,13 +837,14 @@ namespace OpenPixel.Rendering
             // surface's real DPI. Without this, text renders 25% larger on a 125% display
             // and every label overflows the DIP box it was measured against.
             float surfaceDpi = _g.DpiY > 1.0f ? _g.DpiY : 96.0f;
-            // Geist is drawn at exactly its DIP size (0.75 pt per DIP); Inter keeps the
-            // 0.78 bump that compensates for its smaller x-height.
-            float dipToPoints = UiFonts.IsGeist ? 0.75f : 0.78f;
-            float sz = Math.Max(6.0f, fontSizeDip * scale * Math.Clamp(TextScaleMultiplier, 0.65f, 2.1f) * dipToPoints * (96.0f / surfaceDpi));
+            float dipToPoints = UiFonts.IsGeist ? 0.77f : 0.80f;
+            // Ensure small secondary labels stay legible and crisp
+            float effectiveDip = fontSizeDip < 11.0f ? (fontSizeDip * 1.08f) : fontSizeDip;
+            float sz = Math.Max(7.5f, effectiveDip * scale * Math.Clamp(TextScaleMultiplier, 0.72f, 2.2f) * dipToPoints * (96.0f / surfaceDpi));
             float tracking = trackingDip * scale;
 
-            var fontKey = (Mono: mono, Size: MathF.Round(sz * 10.0f) / 10.0f, Bold: bold);
+            int activeFontIdx = GlobalAppState.Instance.Settings.FontIndex;
+            var fontKey = (FontIndex: activeFontIdx, Mono: mono, Size: MathF.Round(sz * 10.0f) / 10.0f, Bold: bold);
             if (!_fontCache.TryGetValue(fontKey, out Font font))
             {
                 if (_fontCache.Count >= 96)
@@ -1105,8 +1231,11 @@ namespace OpenPixel.Rendering
 
         public void ClearHitRegions() => _hitRegions.Clear();
 
+        public bool SuppressHitRegions { get; set; }
+
         public void AddHitRegion(string id, RectangleF r, Action onClick, Action<float> onDrag = null, bool verticalDrag = false)
         {
+            if (SuppressHitRegions) return;
             _hitRegions.Add(new HitRegion { Id = id, Rect = r, OnClick = onClick, OnDrag = onDrag, VerticalDrag = verticalDrag });
         }
 

@@ -81,6 +81,7 @@ public final class QrPairingActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Type.init(this);
         netExecutor = Executors.newSingleThreadExecutor();
         client = new PinnedDeckClient(this, new SecurePairingStore(this));
 

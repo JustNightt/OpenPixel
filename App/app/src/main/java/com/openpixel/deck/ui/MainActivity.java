@@ -37,6 +37,9 @@ import com.openpixel.deck.network.WakeOnLanSender;
 import com.openpixel.deck.security.PinnedDeckClient;
 import com.openpixel.deck.security.SecurePairingStore;
 import com.openpixel.deck.service.DeckMediaNotificationService;
+import com.openpixel.deck.update.ApkAutoUpdater;
+
+import java.io.File;
 
 import java.net.URLEncoder;
 import java.util.ArrayList;
@@ -84,12 +87,18 @@ public final class MainActivity extends Activity {
 
     private FrameLayout outerFrame;
     private View ambientBackdrop;
+    private ImageView ambientArtBg;
     private AudioWaveBackgroundView audioWaveBg;
     private LinearLayout rootLayout;
     private LinearLayout topPillWrap;
     private LinearLayout topPill;
     private View topStatusDot;
     private TextView tvTopStatus, tvTopBadge, tvBannerNotice;
+    private TextView tvUpdateBanner;
+    private File stagedUpdateApk;
+    private TextView tvMediaDur, tvPcHeading;
+    private LinearLayout padKbRow;
+    private LinearLayout modeSegContainer;
     private Button btnQuickPair;
     private FrameLayout contentHost;
     private LiquidBottomBarView bottomTabBar;
@@ -218,6 +227,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Type.init(this);
         store = new SecurePairingStore(this);
         client = new PinnedDeckClient(this, store);
         pollExecutor = Executors.newSingleThreadExecutor();
@@ -233,6 +243,35 @@ public final class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
+
+        // Background GitHub Releases OTA updater (zero Play Store needed)
+        ApkAutoUpdater.checkAndDownloadAsync(this, new ApkAutoUpdater.Callback() {
+            @Override public void onDownloading(String versionTag, int percent) {
+                runOnUiThread(() -> {
+                    if (tvUpdateBanner == null) return;
+                    tvUpdateBanner.setText("Downloading update " + versionTag + " (" + percent + "%)...");
+                    tvUpdateBanner.setVisibility(View.VISIBLE);
+                });
+            }
+            @Override public void onUpdateReady(String versionTag, File apkFile) {
+                stagedUpdateApk = apkFile;
+                runOnUiThread(() -> {
+                    if (tvUpdateBanner == null) return;
+                    tvUpdateBanner.setText("Update " + versionTag + " ready \u00B7 Tap to install");
+                    tvUpdateBanner.setVisibility(View.VISIBLE);
+                });
+            }
+            @Override public void onError(String message) {
+                // Silent on offline / rate-limit
+            }
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        ApkAutoUpdater.handleInstallIntent(this, intent);
     }
 
     @Override
@@ -332,13 +371,13 @@ public final class MainActivity extends Activity {
                 ink = Color.rgb(9, 11, 14);
                 break;
             case ROLE_DANGER:
-                fill = lightSurface ? Color.argb(28, 198, 46, 46) : Color.argb(44, 216, 60, 60);
-                rim = lightSurface ? Color.argb(46, 198, 46, 46) : Color.argb(58, 255, 120, 120);
-                ink = lightSurface ? Color.rgb(158, 26, 26) : Color.rgb(255, 214, 214);
+                fill = lightSurface ? Color.argb(28, 198, 46, 46) : Color.argb(54, 216, 66, 66);
+                rim = lightSurface ? Color.argb(46, 198, 46, 46) : Color.argb(66, 255, 128, 128);
+                ink = lightSurface ? Color.rgb(158, 26, 26) : Color.rgb(248, 113, 113);
                 break;
             default:
-                fill = lightSurface ? Color.argb(16, 12, 16, 22) : Color.argb(28, 255, 255, 255);
-                rim = lightSurface ? Color.argb(30, 12, 16, 22) : Color.argb(30, 255, 255, 255);
+                fill = lightSurface ? Color.argb(215, 255, 255, 255) : Color.argb(38, 255, 255, 255);
+                rim = lightSurface ? Color.argb(40, 12, 16, 22) : Color.argb(46, 255, 255, 255);
                 ink = lightSurface ? Color.rgb(16, 18, 22) : Color.WHITE;
                 break;
         }
@@ -364,9 +403,17 @@ public final class MainActivity extends Activity {
     private void buildUi() {
         outerFrame = new FrameLayout(this);
 
-        // Dedicated GPU-accelerated ambient backdrop layer blurred with AGSL Liquid Glass RenderEffect
+        // Dedicated GPU-accelerated ambient backdrop layer
         ambientBackdrop = new View(this);
         outerFrame.addView(ambientBackdrop, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Full-bleed blurred album-art backdrop for NotchPixel Deck's signature "Frosted" look
+        ambientArtBg = new ImageView(this);
+        ambientArtBg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        ambientArtBg.setAlpha(0.55f);
+        ambientArtBg.setVisibility(View.GONE);
+        outerFrame.addView(ambientArtBg, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // Smooth flowing music-colored audio wave backdrop (Tab 1 Now ONLY)
@@ -380,7 +427,7 @@ public final class MainActivity extends Activity {
         outerFrame.addView(rootLayout, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Sleek professional connection status pill (glowing dot + PC name + live badge)
+        // Sleek NotchPixel Deck top dynamic-island status pill (● Desk PC / ● Recording 0:13)
         topPillWrap = new LinearLayout(this);
         topPillWrap.setOrientation(LinearLayout.HORIZONTAL);
         topPillWrap.setGravity(Gravity.CENTER);
@@ -388,31 +435,25 @@ public final class MainActivity extends Activity {
         topPill = new LinearLayout(this);
         topPill.setOrientation(LinearLayout.HORIZONTAL);
         topPill.setGravity(Gravity.CENTER_VERTICAL);
-        topPill.setPadding(Math.round(dp(14)), Math.round(dp(7)), Math.round(dp(10)), Math.round(dp(7)));
+        topPill.setPadding(Math.round(dp(14)), Math.round(dp(7)), Math.round(dp(15)), Math.round(dp(7)));
         topPill.setOnClickListener(v -> startActivityForResult(new Intent(this, QrPairingActivity.class), REQ_PAIR));
 
         topStatusDot = new View(this);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(Math.round(dp(7)), Math.round(dp(7)));
-        dotLp.rightMargin = Math.round(dp(9));
+        dotLp.rightMargin = Math.round(dp(8));
         topPill.addView(topStatusDot, dotLp);
 
         tvTopStatus = new TextView(this);
         tvTopStatus.setText(store.isPaired() ? store.getPcName() : "Pair PC");
-        Type.style(tvTopStatus, 13f, Type.MEDIUM, -0.01f);
+        Type.style(tvTopStatus, 12.5f, Type.MEDIUM, -0.01f);
         tvTopStatus.setSingleLine(true);
         tvTopStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        tvTopStatus.setMaxWidth(Math.round(dp(168)));
+        tvTopStatus.setMaxWidth(Math.round(dp(180)));
         topPill.addView(tvTopStatus);
 
         tvTopBadge = new TextView(this);
-        tvTopBadge.setText(store.isPaired() ? "LIVE" : "SETUP");
-        Type.label(tvTopBadge);
-        tvTopBadge.setLetterSpacing(0.09f);
-        tvTopBadge.setPadding(Math.round(dp(7)), Math.round(dp(3)), Math.round(dp(7)), Math.round(dp(3)));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        badgeLp.leftMargin = Math.round(dp(10));
-        topPill.addView(tvTopBadge, badgeLp);
+        tvTopBadge.setVisibility(View.GONE);
+        topPill.addView(tvTopBadge);
 
         btnQuickPair = new Button(this);
         btnQuickPair.setVisibility(View.GONE);
@@ -433,6 +474,23 @@ public final class MainActivity extends Activity {
         tvBannerNotice.setPadding(Math.round(dp(8)), 0, Math.round(dp(8)), Math.round(dp(8)));
         tvBannerNotice.setVisibility(View.GONE);
         rootLayout.addView(tvBannerNotice);
+
+        tvUpdateBanner = new TextView(this);
+        Type.style(tvUpdateBanner, 12f, Type.MEDIUM, 0f);
+        tvUpdateBanner.setGravity(Gravity.CENTER);
+        tvUpdateBanner.setTextColor(Color.rgb(77, 232, 244));
+        tvUpdateBanner.setBackground(pillDrawable(Color.argb(46, 43, 228, 234), Color.argb(95, 77, 232, 244), 16));
+        tvUpdateBanner.setPadding(Math.round(dp(14)), Math.round(dp(9)), Math.round(dp(14)), Math.round(dp(9)));
+        tvUpdateBanner.setVisibility(View.GONE);
+        tvUpdateBanner.setOnClickListener(v -> {
+            if (stagedUpdateApk != null && stagedUpdateApk.exists()) {
+                ApkAutoUpdater.installApk(this, stagedUpdateApk);
+            }
+        });
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        updLp.bottomMargin = Math.round(dp(10));
+        rootLayout.addView(tvUpdateBanner, updLp);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -530,31 +588,28 @@ public final class MainActivity extends Activity {
         ivNowIcon = new IconView(this, Icons.MUSIC, 46f, Color.argb(185, 238, 240, 244));
         nowArtCard.addView(ivNowIcon, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(Math.round(dp(208)), Math.round(dp(208)));
-        artLp.topMargin = Math.round(dp(6));
-        artLp.bottomMargin = Math.round(dp(18));
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(Math.round(dp(242)), Math.round(dp(242)));
+        artLp.topMargin = Math.round(dp(10));
+        artLp.bottomMargin = Math.round(dp(22));
+        nowArtCard.setElevation(dp(14));
         tabNow.addView(nowArtCard, artLp);
 
         tvMediaApp = new TextView(this);
-        tvMediaApp.setText("Now playing on PC");
-        Type.label(tvMediaApp);
-        tvMediaApp.setLetterSpacing(0.12f);
-        tvMediaApp.setGravity(Gravity.CENTER);
-        tvMediaApp.setTextColor(mutedInk());
+        tvMediaApp.setVisibility(View.GONE);
         tabNow.addView(tvMediaApp);
 
         tvMediaTitle = new TextView(this);
         tvMediaTitle.setText("Nothing playing");
-        Type.display(tvMediaTitle);
+        Type.style(tvMediaTitle, 20.5f, Type.SEMIBOLD, -0.022f);
         tvMediaTitle.setGravity(Gravity.CENTER);
         tvMediaTitle.setSingleLine(true);
         tvMediaTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        tvMediaTitle.setPadding(Math.round(dp(8)), Math.round(dp(6)), Math.round(dp(8)), Math.round(dp(2)));
+        tvMediaTitle.setPadding(Math.round(dp(8)), 0, Math.round(dp(8)), Math.round(dp(4)));
         tabNow.addView(tvMediaTitle);
 
         tvMediaArtist = new TextView(this);
         tvMediaArtist.setText("Play music or video on your PC");
-        Type.body(tvMediaArtist);
+        Type.style(tvMediaArtist, 13.5f, Type.REGULAR, 0f);
         tvMediaArtist.setGravity(Gravity.CENTER);
         tvMediaArtist.setSingleLine(true);
         tvMediaArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -566,7 +621,8 @@ public final class MainActivity extends Activity {
             @Override public void onChanged(int p, boolean fromUser) {
                 if (fromUser && lastState.durSec > 0) {
                     int sec = (int) (lastState.durSec * (p / 100.0));
-                    tvMediaTime.setText(fmtSec(sec) + " / " + fmtSec(lastState.durSec));
+                    tvMediaTime.setText(fmtSec(sec));
+                    if (tvMediaDur != null) tvMediaDur.setText(fmtSec(lastState.durSec));
                     long now = System.currentTimeMillis();
                     if (now - lastSeekSendMs >= 120L) {
                         lastSeekSendMs = now;
@@ -588,11 +644,22 @@ public final class MainActivity extends Activity {
         sLp.topMargin = Math.round(dp(18));
         tabNow.addView(sbSeek, sLp);
 
+        LinearLayout timeRow = new LinearLayout(this);
+        timeRow.setOrientation(LinearLayout.HORIZONTAL);
+        timeRow.setPadding(Math.round(dp(4)), Math.round(dp(2)), Math.round(dp(4)), 0);
         tvMediaTime = new TextView(this);
-        tvMediaTime.setText("0:00 / 0:00");
+        tvMediaTime.setText("0:00");
         Type.numeric(tvMediaTime, 11.5f);
-        tvMediaTime.setGravity(Gravity.CENTER);
-        tabNow.addView(tvMediaTime);
+        tvMediaTime.setGravity(Gravity.START);
+        timeRow.addView(tvMediaTime, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        tvMediaDur = new TextView(this);
+        tvMediaDur.setText("0:00");
+        Type.numeric(tvMediaDur, 11.5f);
+        tvMediaDur.setGravity(Gravity.END);
+        timeRow.addView(tvMediaDur, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tabNow.addView(timeRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // 3 circular transport buttons (frosted Prev, solid white 64dp Play/Pause, frosted Next)
         LinearLayout transport = new LinearLayout(this);
@@ -1016,16 +1083,72 @@ public final class MainActivity extends Activity {
         padLp.bottomMargin = Math.round(dp(10));
         tabPad.addView(padCanvas, padLp);
 
-        // Keyboard + Copy/Paste/Undo card
-        LinearLayout kbCard = makeCardContainer();
-        LinearLayout typeRow = new LinearLayout(this);
-        typeRow.setOrientation(LinearLayout.HORIZONTAL);
+        // Signature NotchPixel Deck mouse action bar: [ Left ] [ Right ] [ Keyboard ]
+        LinearLayout clickRow = new LinearLayout(this);
+        clickRow.setOrientation(LinearLayout.HORIZONTAL);
+        clickRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clickRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clickRowLp.bottomMargin = Math.round(dp(10));
+
+        Button btnLeftClick = makeActionBtn("Left", Color.argb(40, 255, 255, 255), Color.WHITE);
+        btnLeftClick.setBackground(pillDrawable(Color.argb(40, 255, 255, 255), Color.argb(48, 255, 255, 255), 16));
+        btnLeftClick.setMinHeight(Math.round(dp(50)));
+        btnLeftClick.setOnClickListener(v -> padUdpExecutor.execute(() -> client.sendPadUdp("lclick")));
+        LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(0, Math.round(dp(50)), 1f);
+        lcLp.rightMargin = Math.round(dp(8));
+        clickRow.addView(btnLeftClick, lcLp);
+
+        Button btnRightClick = makeActionBtn("Right", Color.argb(40, 255, 255, 255), Color.WHITE);
+        btnRightClick.setBackground(pillDrawable(Color.argb(40, 255, 255, 255), Color.argb(48, 255, 255, 255), 16));
+        btnRightClick.setMinHeight(Math.round(dp(50)));
+        btnRightClick.setOnClickListener(v -> padUdpExecutor.execute(() -> client.sendPadUdp("rclick")));
+        LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(0, Math.round(dp(50)), 1f);
+        rcLp.rightMargin = Math.round(dp(8));
+        clickRow.addView(btnRightClick, rcLp);
+
+        IconButtonView btnKbToggle = makeIconButton(Icons.KEYBOARD, "", IconButtonView.ICON_ONLY, ROLE_NEUTRAL);
+        btnKbToggle.setRadiusDp(16f);
+        btnKbToggle.setIconSizeDp(19f);
+        btnKbToggle.setMinHeightDp(50f);
+        btnKbToggle.setPaddingDp(0f);
+        btnKbToggle.setOnActionListener(() -> {
+            if (padKbRow != null) {
+                boolean show = padKbRow.getVisibility() != View.VISIBLE;
+                padKbRow.setVisibility(show ? View.VISIBLE : View.GONE);
+                if (show && etPadType != null) {
+                    etPadType.requestFocus();
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(etPadType, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }
+            }
+        });
+        clickRow.addView(btnKbToggle, new LinearLayout.LayoutParams(Math.round(dp(54)), Math.round(dp(50))));
+        tabPad.addView(clickRow, clickRowLp);
+
+        // Sleek floating keyboard bar (matches screenshot 2: rounded translucent text box + x clear + white Send pill)
+        padKbRow = new LinearLayout(this);
+        padKbRow.setOrientation(LinearLayout.HORIZONTAL);
+        padKbRow.setGravity(Gravity.CENTER_VERTICAL);
+        padKbRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams kbRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        kbRowLp.bottomMargin = Math.round(dp(10));
+
+        LinearLayout inputPill = new LinearLayout(this);
+        inputPill.setOrientation(LinearLayout.HORIZONTAL);
+        inputPill.setGravity(Gravity.CENTER_VERTICAL);
+        inputPill.setBackground(pillDrawable(Color.argb(46, 255, 255, 255), Color.argb(56, 255, 255, 255), 22));
+        inputPill.setPadding(Math.round(dp(14)), Math.round(dp(4)), Math.round(dp(8)), Math.round(dp(4)));
+
         etPadType = new EditText(this);
         etPadType.setHint("Type to PC");
         etPadType.setSingleLine(true);
+        etPadType.setBackground(null);
         Type.body(etPadType);
-        etPadType.setTextColor(surfaceInk());
-        etPadType.setHintTextColor(mutedInk());
+        etPadType.setTextColor(Color.WHITE);
+        etPadType.setHintTextColor(Color.argb(165, 225, 232, 240));
         etPadType.setImeOptions(EditorInfo.IME_ACTION_SEND);
         etPadType.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
@@ -1034,17 +1157,30 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
-        typeRow.addView(etPadType, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        inputPill.addView(etPadType, new LinearLayout.LayoutParams(0, Math.round(dp(38)), 1f));
 
-        IconButtonView btnSendType = makeIconButton(Icons.SEND, "Send",
-                IconButtonView.ICON_LABEL_HORIZONTAL, ROLE_PRIMARY);
-        btnSendType.setIconSizeDp(15f);
-        btnSendType.setLabelSizeSp(12f);
-        btnSendType.setMinHeightDp(40f);
-        btnSendType.setPaddingDp(11f);
-        btnSendType.setOnActionListener(this::sendPadTypedText);
-        typeRow.addView(btnSendType);
-        kbCard.addView(typeRow);
+        TextView btnClear = new TextView(this);
+        btnClear.setText("\u00D7");
+        Type.style(btnClear, 18f, Type.REGULAR, 0f);
+        btnClear.setTextColor(Color.argb(180, 235, 240, 248));
+        btnClear.setPadding(Math.round(dp(8)), Math.round(dp(4)), Math.round(dp(8)), Math.round(dp(4)));
+        btnClear.setOnClickListener(v -> etPadType.setText(""));
+        inputPill.addView(btnClear);
+
+        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ipLp.rightMargin = Math.round(dp(8));
+        padKbRow.addView(inputPill, ipLp);
+
+        Button btnSendType = makeActionBtn("Send", Color.WHITE, Color.rgb(14, 16, 20));
+        btnSendType.setBackground(pillDrawable(Color.WHITE, Color.TRANSPARENT, 22));
+        btnSendType.setPadding(Math.round(dp(18)), Math.round(dp(10)), Math.round(dp(18)), Math.round(dp(10)));
+        btnSendType.setOnClickListener(v -> sendPadTypedText());
+        padKbRow.addView(btnSendType, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Math.round(dp(44))));
+        tabPad.addView(padKbRow, kbRowLp);
+
+        // Copy/Paste/Undo + Pointer & Scroll settings card below on scroll
+        LinearLayout kbCard = makeCardContainer();
 
         LinearLayout clipRow = new LinearLayout(this);
         clipRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1414,22 +1550,25 @@ public final class MainActivity extends Activity {
         tabModes = new LinearLayout(this);
         tabModes.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout seg = new LinearLayout(this);
-        seg.setOrientation(LinearLayout.HORIZONTAL);
+        // Signature NotchPixel Deck frosted 4-way segmented pill: [ Game | Present | Movie | Work ]
+        modeSegContainer = new LinearLayout(this);
+        modeSegContainer.setOrientation(LinearLayout.HORIZONTAL);
+        modeSegContainer.setBackground(pillDrawable(Color.argb(38, 255, 255, 255), Color.argb(46, 255, 255, 255), 16));
+        modeSegContainer.setPadding(Math.round(dp(4)), Math.round(dp(4)), Math.round(dp(4)), Math.round(dp(4)));
         String[] modes = {"Game", "Present", "Movie", "Work"};
         for (int i = 0; i < 4; i++) {
             final int idx = i;
-            Button b = makeActionBtn(modes[i], Color.rgb(30, 35, 44), Color.WHITE);
+            Button b = makeActionBtn(modes[i], Color.TRANSPARENT, Color.WHITE);
+            b.setTextSize(12.5f);
+            b.setPadding(Math.round(dp(4)), Math.round(dp(9)), Math.round(dp(4)), Math.round(dp(9)));
             b.setOnClickListener(v -> switchModeSub(idx));
             modeSubBtns[i] = b;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < 3) lp.rightMargin = Math.round(dp(6));
-            seg.addView(b, lp);
+            modeSegContainer.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
         LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        segLp.bottomMargin = Math.round(dp(12));
-        tabModes.addView(seg, segLp);
+        segLp.bottomMargin = Math.round(dp(14));
+        tabModes.addView(modeSegContainer, segLp);
 
         modeSubHost = new FrameLayout(this);
         tabModes.addView(modeSubHost);
@@ -1438,10 +1577,12 @@ public final class MainActivity extends Activity {
 
     private IconButtonView makeDeckTile(String icon, String label) {
         IconButtonView tile = makeIconButton(icon, label, IconButtonView.ICON_LABEL_VERTICAL, ROLE_NEUTRAL);
-        tile.setIconSizeDp(20f);
-        tile.setLabelSizeSp(10.5f);
-        tile.setMinHeightDp(66f);
-        tile.setPaddingDp(6f);
+        tile.setRadiusDp(18f);
+        tile.setIconSizeDp(21f);
+        tile.setLabelSizeSp(11.5f);
+        tile.setGapDp(8f);
+        tile.setMinHeightDp(88f);
+        tile.setPaddingDp(8f);
         return tile;
     }
 
@@ -1449,39 +1590,37 @@ public final class MainActivity extends Activity {
         GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
         glp.width = 0;
         glp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
-        glp.height = Math.round(dp(72));
-        int m = Math.round(dp(4));
+        glp.height = Math.round(dp(94));
+        int m = Math.round(dp(5));
         glp.setMargins(m, m, m, m);
         grid.addView(tile, glp);
     }
 
     private void switchModeSub(int idx) {
         activeModeSub = idx;
+        int activeSegBg = lightSurface ? Color.rgb(18, 20, 26) : Color.argb(66, 255, 255, 255);
+        int activeSegInk = Color.WHITE;
         for (int i = 0; i < 4; i++) {
             boolean sel = i == idx;
             modeSubBtns[i].setBackground(pillDrawable(
-                    sel ? activeAccentColor : neutralFill(), Color.TRANSPARENT, 10));
-            modeSubBtns[i].setTextColor(sel ? Color.rgb(8, 12, 16) : surfaceInk());
+                    sel ? activeSegBg : Color.TRANSPARENT, Color.TRANSPARENT, 12));
+            modeSubBtns[i].setTextColor(sel ? activeSegInk : mutedInk());
         }
         modeSubHost.removeAllViews();
         btnGameRecord = null;
-        LinearLayout card = makeCardContainer();
+        tvRecTimer = null;
+        tvPresentTimer = null;
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
 
         if (idx == 0) {
-            // Game mode: a 3x2 key deck.
-            tvRecTimer = new TextView(this);
-            tvRecTimer.setText(lastState.recording
-                    ? ("Recording  " + fmtSec(lastState.recordingSec)) : "Ready");
-            Type.headline(tvRecTimer);
-            tvRecTimer.setTextColor(lastState.recording ? Color.rgb(242, 72, 72) : activeAccentColor);
-            tvRecTimer.setPadding(0, 0, 0, Math.round(dp(12)));
-            card.addView(tvRecTimer);
-
+            // Game mode: 3x2 borderless frosted action tiles matching screenshot 5
             GridLayout grid = new GridLayout(this);
             grid.setColumnCount(3);
             grid.setUseDefaultMargins(false);
 
-            IconButtonView gameBar = makeDeckTile(Icons.SLIDERS, "Game bar");
+            IconButtonView gameBar = makeDeckTile(Icons.GAMEPAD, "Game Bar");
             gameBar.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("gamebar")));
             addDeckTile(grid, gameBar);
 
@@ -1493,61 +1632,91 @@ public final class MainActivity extends Activity {
             saveClip.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("clip")));
             addDeckTile(grid, saveClip);
 
-            btnGameRecord = makeDeckTile(Icons.RECORD, lastState.recording ? "Stop" : "Record");
+            btnGameRecord = makeDeckTile(Icons.RECORD,
+                    lastState.recording ? ("Stop " + fmtSec(lastState.recordingSec)) : "Record");
             btnGameRecord.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("record")));
+            if (lastState.recording) {
+                btnGameRecord.setTokens(Color.argb(120, 212, 66, 66), Color.argb(86, 255, 130, 130), Color.rgb(255, 138, 132));
+            }
             addDeckTile(grid, btnGameRecord);
 
             IconButtonView switchTask = makeDeckTile(Icons.MONITOR, "Switch");
             switchTask.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("switch")));
             addDeckTile(grid, switchTask);
 
-            IconButtonView micTile = makeDeckTile(Icons.MIC_OFF, "Mute mic");
+            IconButtonView micTile = makeDeckTile(Icons.MIC_OFF, "Mic");
             micTile.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("mic")));
             addDeckTile(grid, micTile);
 
-            card.addView(grid);
+            wrap.addView(grid);
         } else if (idx == 1) {
-            // Present / slideshow
+            // Present / slideshow clicker matching screenshot 4:
+            // Huge centered 00:00 timer -> wide frosted "> Next slide" hero card -> 4-tile bottom row
             tvPresentTimer = new TextView(this);
             long el = presentingActive ? (System.currentTimeMillis() - presentStartMs) / 1000L : 0L;
-            tvPresentTimer.setText("Elapsed  " + fmtSec((int) el));
-            Type.headline(tvPresentTimer);
-            tvPresentTimer.setTextColor(activeAccentColor);
-            tvPresentTimer.setPadding(0, 0, 0, Math.round(dp(12)));
-            card.addView(tvPresentTimer);
+            tvPresentTimer.setText(String.format(Locale.US, "%02d:%02d", el / 60L, el % 60L));
+            Type.numeric(tvPresentTimer, 42f);
+            tvPresentTimer.setGravity(Gravity.CENTER);
+            tvPresentTimer.setTextColor(surfaceInk());
+            tvPresentTimer.setPadding(0, Math.round(dp(10)), 0, Math.round(dp(16)));
+            wrap.addView(tvPresentTimer, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-            GridLayout grid = new GridLayout(this);
-            grid.setColumnCount(2);
-            grid.setUseDefaultMargins(false);
+            IconButtonView nextHero = makeIconButton(Icons.CHEVRON_RIGHT, "Next slide",
+                    IconButtonView.ICON_LABEL_VERTICAL, ROLE_NEUTRAL);
+            nextHero.setRadiusDp(22f);
+            nextHero.setIconSizeDp(30f);
+            nextHero.setLabelSizeSp(13.5f);
+            nextHero.setGapDp(18f);
+            nextHero.setMinHeightDp(168f);
+            nextHero.setPaddingDp(16f);
+            nextHero.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("slide_next")));
+            LinearLayout.LayoutParams nhLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, Math.round(dp(168)));
+            nhLp.bottomMargin = Math.round(dp(12));
+            wrap.addView(nextHero, nhLp);
 
-            IconButtonView start = makeDeckTile(Icons.PRESENT, "Start slides");
+            LinearLayout row4 = new LinearLayout(this);
+            row4.setOrientation(LinearLayout.HORIZONTAL);
+
+            IconButtonView start = makeDeckTile(Icons.PLAY, "Start");
+            start.setMinHeightDp(82f);
+            start.setLabelSizeSp(10.5f);
             start.setOnActionListener(() -> {
                 presentingActive = true;
                 presentStartMs = System.currentTimeMillis();
                 sendAsync(() -> client.sendModeAction("slide_start"));
             });
-            addDeckTile(grid, start);
 
-            IconButtonView end = makeDeckTile(Icons.CLOSE, "End");
+            IconButtonView back = makeDeckTile(Icons.CHEVRON_LEFT, "Back");
+            back.setMinHeightDp(82f);
+            back.setLabelSizeSp(10.5f);
+            back.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("slide_prev")));
+
+            IconButtonView black = makeDeckTile(Icons.MOON, "Black screen");
+            black.setMinHeightDp(82f);
+            black.setLabelSizeSp(10f);
+            black.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("slide_black")));
+
+            IconButtonView end = makeIconButton(Icons.CLOSE, "End", IconButtonView.ICON_LABEL_VERTICAL, ROLE_DANGER);
+            end.setRadiusDp(18f);
+            end.setIconSizeDp(20f);
+            end.setLabelSizeSp(10.5f);
+            end.setGapDp(8f);
+            end.setMinHeightDp(82f);
+            end.setPaddingDp(6f);
             end.setOnActionListener(() -> {
                 presentingActive = false;
                 sendAsync(() -> client.sendModeAction("slide_end"));
             });
-            addDeckTile(grid, end);
 
-            IconButtonView back = makeDeckTile(Icons.CHEVRON_LEFT, "Back");
-            back.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("slide_prev")));
-            addDeckTile(grid, back);
-
-            IconButtonView next = makeDeckTile(Icons.CHEVRON_RIGHT, "Next");
-            next.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("slide_next")));
-            addDeckTile(grid, next);
-
-            IconButtonView black = makeDeckTile(Icons.MOON, "Black screen");
-            black.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("slide_black")));
-            addDeckTile(grid, black);
-
-            card.addView(grid);
+            IconButtonView[] four = {start, back, black, end};
+            for (int i = 0; i < 4; i++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Math.round(dp(84)), 1f);
+                if (i < 3) lp.rightMargin = Math.round(dp(8));
+                row4.addView(four[i], lp);
+            }
+            wrap.addView(row4);
         } else if (idx == 2) {
             // Movie mode
             GridLayout grid = new GridLayout(this);
@@ -1574,7 +1743,7 @@ public final class MainActivity extends Activity {
             mute.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("movie_mute")));
             addDeckTile(grid, mute);
 
-            card.addView(grid);
+            wrap.addView(grid);
         } else {
             // Work mode
             GridLayout grid = new GridLayout(this);
@@ -1601,16 +1770,24 @@ public final class MainActivity extends Activity {
             mic.setOnActionListener(() -> sendAsync(() -> client.sendModeAction("mic")));
             addDeckTile(grid, mic);
 
-            card.addView(grid);
+            wrap.addView(grid);
         }
-        modeSubHost.addView(card);
+        modeSubHost.addView(wrap);
     }
 
     private void buildTabPc() {
         tabPc = new LinearLayout(this);
         tabPc.setOrientation(LinearLayout.VERTICAL);
 
-        // 3 Liquid-fill stat cards
+        // Bold PC name heading matching screenshot 6 ("Desk PC")
+        tvPcHeading = new TextView(this);
+        tvPcHeading.setText(store.isPaired() ? store.getPcName() : "Desk PC");
+        Type.style(tvPcHeading, 22f, Type.SEMIBOLD, -0.022f);
+        tvPcHeading.setTextColor(surfaceInk());
+        tvPcHeading.setPadding(Math.round(dp(2)), Math.round(dp(2)), 0, Math.round(dp(12)));
+        tabPc.addView(tvPcHeading);
+
+        // 3 Frosted stat cards (45% CPU | 63% GPU · 61°C | 47% RAM)
         LinearLayout statRow = new LinearLayout(this);
         statRow.setOrientation(LinearLayout.HORIZONTAL);
         cardCpu = new LiquidStatCardView(this, "CPU", Color.rgb(43, 228, 234));
@@ -1625,34 +1802,124 @@ public final class MainActivity extends Activity {
         statRow.addView(cardRam, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowLp.bottomMargin = Math.round(dp(12));
+        rowLp.bottomMargin = Math.round(dp(16));
         tabPc.addView(statRow, rowLp);
 
-        // Power & Wake card
-        LinearLayout powerCard = makeCardContainer();
+        // Power section label + 2x2 tall frosted tile grid (Lock, Sleep, Restart, Shut down)
         TextView pTitle = new TextView(this);
-        pTitle.setText("Power & Wake-on-LAN");
-        Type.headline(pTitle);
-        pTitle.setTextColor(surfaceInk());
-        powerCard.addView(pTitle);
+        pTitle.setText("Power");
+        Type.caption(pTitle);
+        pTitle.setTextColor(mutedInk());
+        pTitle.setPadding(Math.round(dp(2)), 0, 0, Math.round(dp(8)));
+        tabPc.addView(pTitle);
+
+        LinearLayout pRow1 = new LinearLayout(this);
+        pRow1.setOrientation(LinearLayout.HORIZONTAL);
+        IconButtonView btnLock = makeIconButton(Icons.LOCK, "Lock",
+                IconButtonView.ICON_LABEL_VERTICAL, ROLE_NEUTRAL);
+        btnLock.setRadiusDp(18f);
+        btnLock.setIconSizeDp(20f);
+        btnLock.setLabelSizeSp(12f);
+        btnLock.setGapDp(10f);
+        btnLock.setMinHeightDp(88f);
+        btnLock.setOnActionListener(() -> sendAsync(() -> client.sendPowerAction("lock")));
+
+        btnSleep = new HoldPowerButton(this, "Sleep", Color.WHITE, () -> sendAsync(() -> client.sendPowerAction("sleep")));
+        btnSleep.setIcon(Icons.MOON);
+
+        LinearLayout.LayoutParams p1a = new LinearLayout.LayoutParams(0, Math.round(dp(88)), 1f);
+        p1a.rightMargin = Math.round(dp(8));
+        pRow1.addView(btnLock, p1a);
+        pRow1.addView(btnSleep, new LinearLayout.LayoutParams(0, Math.round(dp(88)), 1f));
+        LinearLayout.LayoutParams pRow1Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pRow1Lp.bottomMargin = Math.round(dp(8));
+        tabPc.addView(pRow1, pRow1Lp);
+
+        LinearLayout pRow2 = new LinearLayout(this);
+        pRow2.setOrientation(LinearLayout.HORIZONTAL);
+        btnRestart = new HoldPowerButton(this, "Restart", Color.rgb(245, 158, 11), () -> sendAsync(() -> client.sendPowerAction("restart")));
+        btnRestart.setIcon(Icons.RESTART);
+        btnShutdown = new HoldPowerButton(this, "Shut down", Color.rgb(248, 113, 113), () -> sendAsync(() -> client.sendPowerAction("shutdown")));
+        btnShutdown.setIcon(Icons.POWER);
+        LinearLayout.LayoutParams p2a = new LinearLayout.LayoutParams(0, Math.round(dp(88)), 1f);
+        p2a.rightMargin = Math.round(dp(8));
+        pRow2.addView(btnRestart, p2a);
+        pRow2.addView(btnShutdown, new LinearLayout.LayoutParams(0, Math.round(dp(88)), 1f));
+        tabPc.addView(pRow2);
 
         TextView pWarn = new TextView(this);
-        pWarn.setText("Restart and shut down wait 30 seconds on Windows so you can save open work.");
+        pWarn.setText("Restart and Shut down wait 30 seconds on the PC, so you can save your work. Hold to use them.");
         Type.caption(pWarn);
         pWarn.setTextColor(mutedInk());
         pWarn.setLineSpacing(dp(2), 1f);
-        pWarn.setPadding(0, Math.round(dp(4)), 0, Math.round(dp(12)));
-        powerCard.addView(pWarn);
+        pWarn.setPadding(Math.round(dp(2)), Math.round(dp(8)), Math.round(dp(2)), Math.round(dp(14)));
+        tabPc.addView(pWarn);
 
-        LinearLayout quickPower = new LinearLayout(this);
-        quickPower.setOrientation(LinearLayout.HORIZONTAL);
-        IconButtonView btnLock = makeIconButton(Icons.LOCK, "Lock",
-                IconButtonView.ICON_LABEL_HORIZONTAL, ROLE_NEUTRAL);
-        btnLock.setIconSizeDp(16f);
-        btnLock.setLabelSizeSp(12.5f);
-        btnLock.setMinHeightDp(44f);
-        btnLock.setOnActionListener(() -> sendAsync(() -> client.sendPowerAction("lock")));
-        IconButtonView btnWake = makeIconButton(Icons.POWER, "Wake",
+        // Look section (exact 4-way frosted pill: Frosted | Auto | Dark | Light)
+        TextView tvLook = new TextView(this);
+        tvLook.setText("Look");
+        Type.caption(tvLook);
+        tvLook.setTextColor(mutedInk());
+        tvLook.setPadding(Math.round(dp(2)), 0, 0, Math.round(dp(8)));
+        tabPc.addView(tvLook);
+
+        LinearLayout lookRow = new LinearLayout(this);
+        lookRow.setOrientation(LinearLayout.HORIZONTAL);
+        lookRow.setBackground(pillDrawable(Color.argb(38, 255, 255, 255), Color.argb(46, 255, 255, 255), 16));
+        lookRow.setPadding(Math.round(dp(4)), Math.round(dp(4)), Math.round(dp(4)), Math.round(dp(4)));
+        String[] looks = {"Frosted", "Auto", "Dark", "Light"};
+        for (int i = 0; i < 4; i++) {
+            final String lm = looks[i];
+            Button b = makeActionBtn(lm, Color.TRANSPARENT, surfaceInk());
+            b.setTextSize(12f);
+            b.setPadding(Math.round(dp(4)), Math.round(dp(9)), Math.round(dp(4)), Math.round(dp(9)));
+            b.setOnClickListener(v -> { store.setLookMode(lm); applyLookTheme(); });
+            lookButtons[i] = b;
+            lookRow.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        tabPc.addView(lookRow);
+
+        TextView tvLookHint = new TextView(this);
+        tvLookHint.setText("Frosted shows what's playing behind the deck. Auto follows your phone's dark mode.");
+        Type.caption(tvLookHint);
+        tvLookHint.setTextColor(mutedInk());
+        tvLookHint.setLineSpacing(dp(2), 1f);
+        tvLookHint.setPadding(Math.round(dp(2)), Math.round(dp(8)), Math.round(dp(2)), Math.round(dp(14)));
+        tabPc.addView(tvLookHint);
+
+        // Red-tinted frosted "Forget this PC on this phone" button matching screenshot 6
+        IconButtonView btnForget = makeIconButton(Icons.CLOSE, "Forget this PC on this phone",
+                IconButtonView.ICON_LABEL_HORIZONTAL, ROLE_DANGER);
+        btnForget.setRadiusDp(16f);
+        btnForget.setIconSizeDp(14f);
+        btnForget.setLabelSizeSp(12.5f);
+        btnForget.setMinHeightDp(48f);
+        btnForget.setOnActionListener(() -> new AlertDialog.Builder(this)
+                .setTitle("Forget paired PC?")
+                .setMessage("Notifies the PC to unpair this device and removes encrypted Keystore token and pinned PC certificate fingerprint from this phone.")
+                .setPositiveButton("Forget PC", (d, w) -> {
+                    tvPairedSummary.setText("Unpairing from PC...");
+                    cmdExecutor.execute(() -> {
+                        client.unpairWithPc();
+                        runOnUiThread(() -> {
+                            store.forgetPc();
+                            deviceRevoked = false;
+                            DeckMediaNotificationService.stopService(MainActivity.this);
+                            applyDisconnectedState("Paired PC forgotten on this phone.");
+                        });
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show());
+        LinearLayout.LayoutParams fgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fgLp.bottomMargin = Math.round(dp(16));
+        tabPc.addView(btnForget, fgLp);
+
+        // Wake-on-LAN & Extra Synced PC Tools below on scroll
+        LinearLayout syncCard = makeCardContainer();
+        IconButtonView btnWake = makeIconButton(Icons.POWER, "Wake PC (Wake-on-LAN)",
                 IconButtonView.ICON_LABEL_HORIZONTAL, ROLE_PRIMARY);
         btnWake.setIconSizeDp(16f);
         btnWake.setLabelSizeSp(12.5f);
@@ -1665,33 +1932,11 @@ public final class MainActivity extends Activity {
                     ok ? "Wake signal sent to PC" : "Pair with your PC first",
                     Toast.LENGTH_SHORT).show());
         }));
-        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        qLp.rightMargin = Math.round(dp(8));
-        quickPower.addView(btnLock, qLp);
-        quickPower.addView(btnWake, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        powerCard.addView(quickPower);
+        LinearLayout.LayoutParams wkLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wkLp.bottomMargin = Math.round(dp(12));
+        syncCard.addView(btnWake, wkLp);
 
-        LinearLayout holdRow = new LinearLayout(this);
-        holdRow.setOrientation(LinearLayout.HORIZONTAL);
-        holdRow.setPadding(0, Math.round(dp(10)), 0, 0);
-        btnSleep = new HoldPowerButton(this, "Sleep", Color.rgb(75, 140, 240), () -> sendAsync(() -> client.sendPowerAction("sleep")));
-        btnSleep.setIcon(Icons.MOON);
-        btnRestart = new HoldPowerButton(this, "Restart", Color.rgb(235, 165, 50), () -> sendAsync(() -> client.sendPowerAction("restart")));
-        btnRestart.setIcon(Icons.RESTART);
-        btnShutdown = new HoldPowerButton(this, "Shut down", Color.rgb(235, 72, 72), () -> sendAsync(() -> client.sendPowerAction("shutdown")));
-        btnShutdown.setIcon(Icons.POWER);
-        LinearLayout.LayoutParams hLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        hLp1.rightMargin = Math.round(dp(6));
-        LinearLayout.LayoutParams hLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        hLp2.rightMargin = Math.round(dp(6));
-        holdRow.addView(btnSleep, hLp1);
-        holdRow.addView(btnRestart, hLp2);
-        holdRow.addView(btnShutdown, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        powerCard.addView(holdRow);
-        tabPc.addView(powerCard);
-
-        // Live PC Shelf & Clipboard card (directly accessible on phone whenever connected)
-        LinearLayout syncCard = makeCardContainer();
         TextView tvShelfHdr = new TextView(this);
         tvShelfHdr.setText("PC Shelf");
         Type.headline(tvShelfHdr);
@@ -1714,7 +1959,6 @@ public final class MainActivity extends Activity {
         clipListBox.setOrientation(LinearLayout.VERTICAL);
         syncCard.addView(clipListBox);
 
-        // Synced PC To-Do Widget (interactive toggle + quick add)
         LinearLayout todoHdrRow = new LinearLayout(this);
         todoHdrRow.setOrientation(LinearLayout.HORIZONTAL);
         todoHdrRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1753,35 +1997,12 @@ public final class MainActivity extends Activity {
         syncCard.addView(todoListBox);
         tabPc.addView(syncCard);
 
-        // Look & Personalization & Pairing card
         LinearLayout prefCard = makeCardContainer();
-        TextView tvLook = new TextView(this);
-        tvLook.setText("Appearance");
-        Type.headline(tvLook);
-        tvLook.setTextColor(surfaceInk());
-        prefCard.addView(tvLook);
-
-        LinearLayout lookRow = new LinearLayout(this);
-        lookRow.setOrientation(LinearLayout.HORIZONTAL);
-        lookRow.setPadding(0, Math.round(dp(6)), 0, Math.round(dp(10)));
-        String[] looks = {"Frosted", "Auto", "Dark", "Light"};
-        for (int i = 0; i < 4; i++) {
-            final String lm = looks[i];
-            Button b = makeActionBtn(lm, neutralFill(), surfaceInk());
-            b.setTextSize(12f);
-            b.setOnClickListener(v -> { store.setLookMode(lm); applyLookTheme(); });
-            lookButtons[i] = b;
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < 3) lLp.rightMargin = Math.round(dp(5));
-            lookRow.addView(b, lLp);
-        }
-        prefCard.addView(lookRow);
-
         TextView tvGrad = new TextView(this);
         tvGrad.setText("Background tint");
         Type.caption(tvGrad);
         tvGrad.setTextColor(mutedInk());
-        tvGrad.setPadding(0, Math.round(dp(6)), 0, 0);
+        tvGrad.setPadding(0, Math.round(dp(2)), 0, 0);
         prefCard.addView(tvGrad);
 
         LinearLayout gradRow = new LinearLayout(this);
@@ -1834,33 +2055,6 @@ public final class MainActivity extends Activity {
         tvPcTabNotice.setTextSize(12f);
         tvPcTabNotice.setTextColor(Color.rgb(43, 228, 234));
         prefCard.addView(tvPcTabNotice);
-
-        IconButtonView btnForget = makeIconButton(Icons.CLOSE, "Forget this PC",
-                IconButtonView.ICON_LABEL_HORIZONTAL, ROLE_DANGER);
-        btnForget.setIconSizeDp(14f);
-        btnForget.setLabelSizeSp(12f);
-        btnForget.setMinHeightDp(44f);
-        btnForget.setOnActionListener(() -> new AlertDialog.Builder(this)
-                .setTitle("Forget paired PC?")
-                .setMessage("Notifies the PC to unpair this device and removes encrypted Keystore token and pinned PC certificate fingerprint from this phone.")
-                .setPositiveButton("Forget PC", (d, w) -> {
-                    tvPairedSummary.setText("Unpairing from PC...");
-                    cmdExecutor.execute(() -> {
-                        client.unpairWithPc();
-                        runOnUiThread(() -> {
-                            store.forgetPc();
-                            deviceRevoked = false;
-                            DeckMediaNotificationService.stopService(MainActivity.this);
-                            applyDisconnectedState("Paired PC forgotten on this phone.");
-                        });
-                    });
-                })
-                .setNegativeButton("Cancel", null)
-                .show());
-        LinearLayout.LayoutParams fgLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        fgLp.topMargin = Math.round(dp(8));
-        prefCard.addView(btnForget, fgLp);
 
         tabPc.addView(prefCard);
         refreshPairingSummary();
@@ -1969,17 +2163,19 @@ public final class MainActivity extends Activity {
                                 Color.rgb(233, 236, 243)
                         }));
             } else if (hasMusicTint) {
-                // The playing track tints the room, kept deep enough for white text to stay legible.
+                // Smooth lush multi-stop gradient derived from the playing song/audio colors (not raw album image)
                 ambientBackdrop.setBackground(new GradientDrawable(
-                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        GradientDrawable.Orientation.TL_BR,
                         new int[]{
-                                Color.rgb(Math.min(255, 16 + (int) (r * 0.26f)),
-                                        Math.min(255, 17 + (int) (g * 0.26f)),
-                                        Math.min(255, 21 + (int) (b * 0.26f))),
-                                Color.rgb(Math.min(255, 12 + (int) (r * 0.11f)),
-                                        Math.min(255, 13 + (int) (g * 0.11f)),
-                                        Math.min(255, 17 + (int) (b * 0.11f))),
-                                Color.rgb(9, 10, 13)
+                                Color.rgb(Math.min(255, 18 + (int) (r * 0.42f)),
+                                        Math.min(255, 20 + (int) (g * 0.42f)),
+                                        Math.min(255, 24 + (int) (b * 0.42f))),
+                                Color.rgb(Math.min(255, 13 + (int) (r * 0.24f)),
+                                        Math.min(255, 15 + (int) (g * 0.24f)),
+                                        Math.min(255, 19 + (int) (b * 0.24f))),
+                                Color.rgb(Math.min(255, 9 + (int) (r * 0.10f)),
+                                        Math.min(255, 10 + (int) (g * 0.10f)),
+                                        Math.min(255, 14 + (int) (b * 0.10f)))
                         }));
             } else if (glassSurface) {
                 ambientBackdrop.setBackground(new GradientDrawable(
@@ -2004,8 +2200,13 @@ public final class MainActivity extends Activity {
         }
 
         topPill.setBackground(pillDrawable(
-                lightSurface ? Color.rgb(18, 20, 24) : Color.rgb(11, 12, 16),
-                Color.argb(52, 255, 255, 255), 18));
+                lightSurface ? Color.rgb(18, 20, 24) : Color.rgb(9, 10, 14),
+                Color.argb(56, 255, 255, 255), 18));
+        // Smooth multi-stop song-color gradient backdrop (never shows the raw album image)
+        if (ambientArtBg != null) {
+            ambientArtBg.setVisibility(View.GONE);
+            ambientArtBg.setImageDrawable(null);
+        }
         if (bottomTabBar != null) bottomTabBar.setStyle(glassSurface, lightSurface, activeAccentColor);
         for (LiquidGlassHelper.GlassContainer card : glassCards) {
             card.setGlassStyle(glassSurface, lightSurface, activeAccentColor);
@@ -2030,16 +2231,18 @@ public final class MainActivity extends Activity {
         tvMediaTitle.setTextColor(textMain);
         tvMediaArtist.setTextColor(textMuted);
         tvMediaTime.setTextColor(textMuted);
+        if (tvMediaDur != null) tvMediaDur.setTextColor(textMuted);
+        if (tvPcHeading != null) tvPcHeading.setTextColor(textMain);
         tvVolLabel.setTextColor(textMuted);
         tvPairedSummary.setTextColor(textMuted);
 
-        int activePill = lightSurface ? Color.rgb(16, 18, 22) : Color.argb(58, 255, 255, 255);
-        int activeInk = lightSurface ? Color.WHITE : Color.rgb(246, 248, 251);
+        int activePill = lightSurface ? Color.rgb(16, 18, 22) : Color.argb(66, 255, 255, 255);
+        int activeInk = Color.WHITE;
         String[] looks = {"Frosted", "Auto", "Dark", "Light"};
         for (int i = 0; i < 4; i++) {
             boolean sel = looks[i].equals(look);
             lookButtons[i].setBackground(pillDrawable(
-                    sel ? activePill : neutralFill(), Color.TRANSPARENT, 12));
+                    sel ? activePill : Color.TRANSPARENT, Color.TRANSPARENT, 12));
             lookButtons[i].setTextColor(sel ? activeInk : textMuted);
         }
 
@@ -2187,13 +2390,16 @@ public final class MainActivity extends Activity {
         }
 
         if (st.recording) {
-            setStatusDotStyle(Color.rgb(255, 69, 58), "REC " + fmtSec(st.recordingSec),
-                    Color.argb(65, 255, 69, 58), Color.rgb(255, 130, 124));
-            setTextIfChanged(tvTopStatus, st.pcName);
+            setStatusDotStyle(Color.rgb(255, 69, 58), "REC",
+                    Color.TRANSPARENT, Color.TRANSPARENT);
+            setTextIfChanged(tvTopStatus, "Recording " + fmtSec(st.recordingSec));
         } else {
-            setStatusDotStyle(Color.rgb(48, 209, 88), "LIVE",
-                    Color.argb(52, 48, 209, 88), Color.rgb(90, 232, 130));
+            setStatusDotStyle(Color.rgb(56, 220, 244), "LIVE",
+                    Color.TRANSPARENT, Color.TRANSPARENT);
             setTextIfChanged(tvTopStatus, st.pcName);
+        }
+        if (tvPcHeading != null && st.pcName != null && !st.pcName.isEmpty()) {
+            setTextIfChanged(tvPcHeading, st.pcName);
         }
 
         if (st.hasMedia) {
@@ -2203,7 +2409,8 @@ public final class MainActivity extends Activity {
             if (!isSeekingMedia) {
                 int pct = st.durSec > 0 ? Math.min(100, Math.round(st.posSec * 100f / st.durSec)) : 0;
                 sbSeek.setProgress(pct);
-                setTextIfChanged(tvMediaTime, fmtSec(st.posSec) + " / " + fmtSec(st.durSec));
+                setTextIfChanged(tvMediaTime, fmtSec(st.posSec));
+                if (tvMediaDur != null) setTextIfChanged(tvMediaDur, fmtSec(st.durSec));
             }
             btnPlayPause.setIcon(st.isPlaying ? Icons.PAUSE : Icons.PLAY);
             if (ivNowArt != null && !st.albumArtB64.equals(lastArtB64)) {
@@ -2224,13 +2431,15 @@ public final class MainActivity extends Activity {
             setTextIfChanged(tvMediaArtist, "Play music or video on your PC");
             if (!isSeekingMedia) {
                 sbSeek.setProgress(0);
-                setTextIfChanged(tvMediaTime, "0:00 / 0:00");
+                setTextIfChanged(tvMediaTime, "0:00");
+                if (tvMediaDur != null) setTextIfChanged(tvMediaDur, "0:00");
             }
             btnPlayPause.setIcon(Icons.PLAY);
             if (ivNowArt != null && !lastArtB64.isEmpty()) {
                 lastArtB64 = "";
                 ivNowArt.setVisibility(View.GONE);
                 ivNowIcon.setVisibility(View.VISIBLE);
+                if (ambientArtBg != null) ambientArtBg.setVisibility(View.GONE);
             }
         }
         updateAudioWaveVisibility();
@@ -2254,11 +2463,15 @@ public final class MainActivity extends Activity {
             tvRecTimer.setTextColor(st.recording ? Color.rgb(242, 72, 72) : activeAccentColor);
         }
         if (btnGameRecord != null && activeTab == 3 && activeModeSub == 0) {
-            btnGameRecord.setContent(Icons.RECORD, st.recording ? "Stop" : "Record");
+            btnGameRecord.setContent(Icons.RECORD, st.recording ? ("Stop " + fmtSec(st.recordingSec)) : "Record");
             btnGameRecord.setTokens(
-                    st.recording ? Color.argb(232, 212, 52, 52) : neutralFill(),
-                    st.recording ? Color.argb(90, 255, 255, 255) : Color.argb(30, 255, 255, 255),
-                    st.recording ? Color.WHITE : surfaceInk());
+                    st.recording ? Color.argb(120, 212, 66, 66) : neutralFill(),
+                    st.recording ? Color.argb(86, 255, 130, 130) : Color.argb(46, 255, 255, 255),
+                    st.recording ? Color.rgb(255, 138, 132) : surfaceInk());
+        }
+        if (tvPresentTimer != null && activeTab == 3 && activeModeSub == 1) {
+            long el = presentingActive ? (System.currentTimeMillis() - presentStartMs) / 1000L : 0L;
+            setTextIfChanged(tvPresentTimer, String.format(Locale.US, "%02d:%02d", el / 60L, el % 60L));
         }
         if (tvPresentTimer != null && activeTab == 3 && activeModeSub == 1 && presentingActive) {
             int el = (int) ((System.currentTimeMillis() - presentStartMs) / 1000L);

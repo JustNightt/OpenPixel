@@ -550,8 +550,37 @@ namespace OpenPixel.UI
     // ========================================================================
     public sealed class BottomTaskbarForm : Form
     {
-        private const int BarHeight = 58;
-        private const int BottomMargin = 10;
+        private const int BarHeight = 56;
+        private const int BottomMargin = 0;
+        private const int FlarePad = 18;
+
+        private const uint ABM_NEW = 0x00000000;
+        private const uint ABM_REMOVE = 0x00000001;
+        private const uint ABM_QUERYPOS = 0x00000002;
+        private const uint ABM_SETPOS = 0x00000003;
+        private const uint ABE_BOTTOM = 3;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct APPBARDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage;
+            public uint uEdge;
+            public Win32Layered.RECT rc;
+            public int lParam;
+        }
+
+        [DllImport("shell32.dll")]
+        private static extern uint SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        private bool _appBarRegistered;
+        private Rectangle _appBarMonitor = Rectangle.Empty;
+        private float _hideSlide01;       // 0 = docked visible, 1 = slid down off-screen
+        private float _hideSlideTarget;
 
         private readonly GlobalAppState _state;
         private readonly LiquidGlassRenderer _renderer = new();
@@ -560,9 +589,12 @@ namespace OpenPixel.UI
 
         private readonly Dictionary<string, float> _animValues = new();
         private readonly Dictionary<string, float> _animTargets = new();
-        private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 15 };
-        private readonly System.Windows.Forms.Timer _visibilityTimer = new() { Interval = 140 };
+        private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 12 };
+        private readonly System.Windows.Forms.Timer _visibilityTimer = new() { Interval = 120 };
         private readonly System.Windows.Forms.Timer _dragHoverTimer = new() { Interval = 450 };
+        private List<TaskbarApp> _cachedDockApps = new();
+        private IReadOnlyList<Bitmap> _cachedTray = Array.Empty<Bitmap>();
+        private long _lastAppsRefreshMs;
         private readonly List<(RectangleF Rect, TaskbarApp App, bool IsShowDesktop)> _dragZones = new();
         private readonly List<(RectangleF Rect, string Label, TaskbarApp App)> _hoverZones = new();
         private TaskbarApp _dragHoverApp;
@@ -643,10 +675,12 @@ namespace OpenPixel.UI
             _lastAnimMs = now;
 
             bool moved = false;
+            // Match island.js exponential easing: v + (t - v) * (1 - exp(-dt * rate))
+            float hoverAlpha = 1.0f - MathF.Exp(-dt * 14.0f);
             foreach (KeyValuePair<string, float> pair in _animTargets)
             {
                 _animValues.TryGetValue(pair.Key, out float current);
-                float next = current + (pair.Value - current) * Math.Min(1.0f, dt * 15.0f);
+                float next = current + (pair.Value - current) * hoverAlpha;
                 if (MathF.Abs(next - pair.Value) < 0.004f)
                 {
                     next = pair.Value;
@@ -656,11 +690,68 @@ namespace OpenPixel.UI
                 _animValues[pair.Key] = next;
             }
 
+            float slideAlpha = 1.0f - MathF.Exp(-dt * 16.0f);
+            float slideNext = _hideSlide01 + (_hideSlideTarget - _hideSlide01) * slideAlpha;
+            if (MathF.Abs(slideNext - _hideSlideTarget) < 0.004f)
+            {
+                if (MathF.Abs(_hideSlide01 - _hideSlideTarget) > 0.001f) moved = true;
+                slideNext = _hideSlideTarget;
+            }
+            else moved = true;
+            _hideSlide01 = slideNext;
+
             int second = DateTime.Now.Second;
             if (second != _clockSecond) { _clockSecond = second; moved = true; }
 
-            if ((moved || _paintPending) && Environment.TickCount64 - _lastPaintMs >= 28)
+            if ((moved || _paintPending) && Environment.TickCount64 - _lastPaintMs >= 12)
                 RenderNow();
+        }
+
+        private void SyncAppBarReservation(bool shouldReserve)
+        {
+            if (!IsHandleCreated) return;
+            Rectangle mon = TargetMonitor().Bounds;
+            if (!shouldReserve)
+            {
+                if (_appBarRegistered)
+                {
+                    var abd = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>(), hWnd = Handle };
+                    try { SHAppBarMessage(ABM_REMOVE, ref abd); } catch { }
+                    _appBarRegistered = false;
+                    _appBarMonitor = Rectangle.Empty;
+                }
+                return;
+            }
+
+            if (_appBarRegistered && _appBarMonitor == mon) return;
+
+            var data = new APPBARDATA
+            {
+                cbSize = Marshal.SizeOf<APPBARDATA>(),
+                hWnd = Handle,
+                uCallbackMessage = 0x8000 + 42,
+                uEdge = ABE_BOTTOM,
+                rc = new Win32Layered.RECT
+                {
+                    left = mon.Left,
+                    right = mon.Right,
+                    top = mon.Bottom - BarHeight,
+                    bottom = mon.Bottom
+                }
+            };
+            try
+            {
+                if (!_appBarRegistered)
+                {
+                    SHAppBarMessage(ABM_NEW, ref data);
+                    _appBarRegistered = true;
+                }
+                SHAppBarMessage(ABM_QUERYPOS, ref data);
+                data.rc.top = data.rc.bottom - BarHeight;
+                SHAppBarMessage(ABM_SETPOS, ref data);
+                _appBarMonitor = mon;
+            }
+            catch { }
         }
 
         private bool _autoHideRevealed = false;
@@ -672,6 +763,7 @@ namespace OpenPixel.UI
 
             if (_state.IsFullscreenGameActive)
             {
+                SyncAppBarReservation(false);
                 if (Visible) Hide();
                 _forceHidden = true;
                 _autoHideRevealed = false;
@@ -679,13 +771,15 @@ namespace OpenPixel.UI
             }
 
             _forceHidden = false;
-            bool maximized = IsForegroundMaximized();
-            bool autoHide = maximized && _state.Settings.TaskbarAutoHideMaximized;
+            bool autoHideSetting = _state.Settings.TaskbarAutoHideMaximized;
+            SyncAppBarReservation(!autoHideSetting);
 
-            if (!autoHide)
+            bool maximized = autoHideSetting && IsForegroundMaximized();
+            if (!maximized)
             {
                 _autoHideRevealed = false;
                 _autoHideLeaveMs = 0;
+                _hideSlideTarget = 0.0f;
                 if (!Visible)
                 {
                     Show();
@@ -694,14 +788,13 @@ namespace OpenPixel.UI
                 return;
             }
 
-            // Hysteresis zone so moving around inside the revealed taskbar NEVER flashes:
-            // trigger reveal in the bottom 4 px, keep revealed while cursor stays inside
-            // BarHeight + 18 px, and wait 320 ms after leaving before hiding again.
-            int monBottom = TargetMonitor().Bounds.Bottom;
+            // Debounced bottom-edge reveal: trigger at bottom 4px, hold while pointer
+            // stays inside taskbar + popup zone, and wait 340ms after leaving before sliding down.
+            Rectangle mon = TargetMonitor().Bounds;
             int cy = Cursor.Position.Y;
             long nowMs = Environment.TickCount64;
-            bool inTrigger = cy >= monBottom - 4;
-            bool inKeepZone = cy >= monBottom - (BarHeight + 18);
+            bool inTrigger = cy >= mon.Bottom - 4;
+            bool inKeepZone = cy >= mon.Bottom - (BarHeight + 24);
 
             if (inTrigger)
             {
@@ -717,7 +810,7 @@ namespace OpenPixel.UI
                 else
                 {
                     if (_autoHideLeaveMs == 0) _autoHideLeaveMs = nowMs;
-                    else if (nowMs - _autoHideLeaveMs >= 320)
+                    else if (nowMs - _autoHideLeaveMs >= 340)
                     {
                         _autoHideRevealed = false;
                         _autoHideLeaveMs = 0;
@@ -725,13 +818,8 @@ namespace OpenPixel.UI
                 }
             }
 
-            if (!_autoHideRevealed)
-            {
-                if (Visible) Hide();
-                return;
-            }
-
-            if (!Visible)
+            _hideSlideTarget = _autoHideRevealed ? 0.0f : 1.0f;
+            if (!Visible && _hideSlide01 < 0.98f)
             {
                 Show();
                 RenderNow();
@@ -757,10 +845,10 @@ namespace OpenPixel.UI
                 cname == "Shell_SecondaryTrayWnd" || cname == "NotifyIconOverflowWindow" ||
                 cname == "tooltips_class32" || cname == "Windows.UI.Core.CoreWindow")
                 return false;
+            if (IsZoomed(fg)) return true;
             if (!Win32Layered.GetWindowRect(fg, out Win32Layered.RECT r)) return false;
             Rectangle b = TargetMonitor().Bounds;
-            // Require true fullscreen coverage (over the taskbar area, not just a normal maximized work-area window)
-            return r.left <= b.Left + 2 && r.top <= b.Top + 2 && r.right >= b.Right - 2 && r.bottom >= b.Bottom - 2;
+            return r.left <= b.Left + 4 && r.top <= b.Top + 4 && r.right >= b.Right - 4 && r.bottom >= b.Bottom - 4;
         }
 
         protected override CreateParams CreateParams
@@ -777,17 +865,17 @@ namespace OpenPixel.UI
 
         private int MeasureWidth(int apps, int tray)
         {
-            int width = 20;               // left padding
-            width += 38 + 10;             // start button
-            width += apps * 46;           // app slots
-            if (_state.Media.HasSession) width += 60; // inline mini album art + play/pause
-            width += 8 + 1 + 8;           // divider
-            width += tray * 26;           // tray icons
-            width += 24;                  // overflow chevron
-            width += 24 + 24 + 26;        // wifi + volume + battery
-            width += 10 + 94;             // clock block
-            width += 8 + 1 + 8;           // divider
-            width += 34 + 18;             // bell + show desktop strip + right padding
+            int width = FlarePad * 2 + 24; // concave shoulder pads + left/right inner padding
+            width += 40 + 8;               // start button
+            width += apps * 46;            // app slots
+            if (_state.Media.HasSession) width += 62; // inline mini album art + play/pause
+            width += 8 + 1 + 8;            // divider
+            width += tray * 26;            // tray icons
+            width += 24;                   // overflow chevron
+            width += 24 + 24 + 26;         // wifi + volume + battery
+            width += 10 + 98;              // clock block
+            width += 8 + 1 + 8;            // divider
+            width += 34 + 18;              // bell + show desktop strip + right padding
             return width;
         }
 
@@ -803,18 +891,32 @@ namespace OpenPixel.UI
                 return;
             }
 
-            TaskbarApps.Refresh();
-            IReadOnlyList<Bitmap> tray = TrayIcons.Snapshot();
-            int trayCount = _trayExpanded ? Math.Min(tray.Count, 12) : Math.Min(tray.Count, 4);
             Rectangle monitor = TargetMonitor().Bounds;
-            int maxFitApps = Math.Max(4, Math.Min(16, (monitor.Width - 420) / 46));
-            List<TaskbarApp> dockApps = TaskbarApps.DockItems(maxFitApps);
+            long nowTick = Environment.TickCount64;
+            if (nowTick - _lastAppsRefreshMs >= 400 || _cachedDockApps.Count == 0)
+            {
+                _lastAppsRefreshMs = nowTick;
+                TaskbarApps.Refresh();
+                _cachedTray = TrayIcons.Snapshot();
+                int maxFitApps = Math.Max(4, Math.Min(16, (monitor.Width - 440) / 46));
+                _cachedDockApps = TaskbarApps.DockItems(maxFitApps);
+            }
+            IReadOnlyList<Bitmap> tray = _cachedTray;
+            int trayCount = _trayExpanded ? Math.Min(tray.Count, 12) : Math.Min(tray.Count, 4);
+            List<TaskbarApp> dockApps = _cachedDockApps;
 
             int width = MeasureWidth(dockApps.Count, trayCount);
             int x = monitor.Left + (monitor.Width - width) / 2;
-            int y = monitor.Bottom - BarHeight - BottomMargin;
+            int slideOffset = (int)MathF.Round(_hideSlide01 * (BarHeight + 2));
+            int y = monitor.Bottom - BarHeight - BottomMargin + slideOffset;
             var target = new Rectangle(x, y, width, BarHeight);
             if (Bounds != target) Bounds = target;
+
+            if (_hideSlide01 >= 0.99f && _hideSlideTarget >= 0.99f)
+            {
+                if (Visible) Hide();
+                return;
+            }
 
             if (!Visible) Show();
             if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
@@ -823,9 +925,10 @@ namespace OpenPixel.UI
             _hoverZones.Clear();
 
             ThemeSpec theme = ThemeSpec.Get(_state.Settings.Theme);
-            var barRect = new RectangleF(2, 2, Width - 4, Height - 4);
-            float pillR = Math.Min((Height - 4) * 0.5f, 20.0f * Math.Clamp(_state.Settings.CornerRadiusScale, 0.4f, 1.4f));
-            using GraphicsPath path = _renderer.CreateIslandOrNotchPath(barRect.X, barRect.Y, barRect.Width, barRect.Height, pillR, 0.0f, EdgePlacement.TopCenter);
+            var barRect = new RectangleF(FlarePad, 2, Width - FlarePad * 2, Height - 2);
+            float notchR = Math.Min((Height - 4) * 0.45f, 18.0f * Math.Clamp(_state.Settings.CornerRadiusScale, 0.4f, 1.4f));
+            // Flush bottom-docked upside-down notch with inverted concave outer shoulders
+            using GraphicsPath path = _renderer.CreateBottomTaskbarNotchPath(barRect.X, barRect.Y, barRect.Width, barRect.Height, notchR);
             Graphics g = _renderer.G;
             Region prev = g.Clip;
             g.SetClip(path, CombineMode.Replace);
@@ -833,12 +936,14 @@ namespace OpenPixel.UI
             bool drewGlass = false;
             if (theme.IsGlass || _state.Settings.Theme == SurfaceTheme.Acrylic)
             {
-                // Clean frosted blurred background with subtle tint (no heavy refraction distortion)
-                Color frostTint = _state.Settings.Theme == SurfaceTheme.CandyGlass
-                    ? Color.FromArgb(156, 44, 16, 36)
-                    : Color.FromArgb(168, 12, 13, 18);
-                drewGlass = _renderer.RenderBlurBackdrop(Bounds, 0, 0, Width, Height,
-                    MathF.Max(16.0f, _state.Settings.GlassBlurRadius), frostTint);
+                // Exact same crystal glass + optical distortion as the top notch!
+                drewGlass = _renderer.RenderLiquidGlassBackdrop(
+                    Bounds, 0, 0, Width, Height,
+                    MathF.Max(8.0f, _state.Settings.GlassBlurRadius),
+                    _state.Settings.Theme,
+                    notchR, FlarePad,
+                    reuseWithoutCaptureMs: 250.0f,
+                    minRefreshIntervalMs: 180.0f);
             }
             if (!drewGlass)
             {
@@ -848,69 +953,66 @@ namespace OpenPixel.UI
                 using var fillBrush = new SolidBrush(solidFill);
                 g.FillPath(fillBrush, path);
             }
-            else
+            if (ThemeSpec.HasAmbience(_state.Settings.Theme))
             {
-                // Whisper-subtle top-edge glass shine
-                using var shineBrush = new LinearGradientBrush(
-                    new RectangleF(barRect.X, barRect.Y, barRect.Width, barRect.Height * 0.45f),
-                    Color.FromArgb(24, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90.0f);
-                g.FillRectangle(shineBrush, barRect.X, barRect.Y, barRect.Width, barRect.Height * 0.45f);
+                float tSec = (Environment.TickCount64 % 1000000L) / 1000.0f;
+                _renderer.RenderThemeAmbience(_state.Settings.Theme, barRect.X, barRect.Y, barRect.Width, barRect.Height, tSec, 1.0f);
             }
 
-            float cy = Height * 0.5f;
-            float cursor = 14.0f;
+            float cy = barRect.Y + barRect.Height * 0.5f;
+            float cursor = FlarePad + 12.0f;
 
             // Start button
-            var startBtn = new RectangleF(cursor, cy - 19, 38, 38);
+            var startBtn = new RectangleF(cursor, cy - 20, 40, 40);
             _hoverZones.Add((startBtn, "Start", null));
             float startHover = Animate("tb-start", _renderer.IsHovered(startBtn, _mouseX, _mouseY) ? 1.0f : 0.0f);
             if (startHover > 0.01f)
-                _renderer.FillRoundedRect(startBtn, 10, Color.FromArgb((int)(28 * startHover), 255, 255, 255));
-            _renderer.DrawLucideIcon("layout-grid", startBtn.X + 19, cy, 19, theme.TextPrimary);
+                _renderer.FillRoundedRect(startBtn, 10, Color.FromArgb((int)(40 * startHover), 255, 255, 255));
+            _renderer.DrawLucideIcon("layout-grid", startBtn.X + 20, cy, 19, theme.TextPrimary);
             _renderer.AddHitRegion("tb-start", startBtn, OpenStartMenu);
-            cursor += 38 + 10;
+            cursor += 40 + 8;
 
-            // Pinned + running apps with crisp icons, live indicators & unread badges
+            // Pinned + running apps with website-accurate highlight pill, magnetic scale & crisp active indicator
             for (int i = 0; i < dockApps.Count; ++i)
             {
                 TaskbarApp app = dockApps[i];
                 var slot = new RectangleF(cursor, cy - 21, 42, 42);
                 _dragZones.Add((slot, app, false));
                 float hover = Animate($"dock-{i}", _renderer.IsHovered(slot, _mouseX, _mouseY) ? 1.0f : 0.0f);
-                float mag = (_state.Settings.TaskbarDockMagnification ? 4.5f : 0.0f) * hover;
-                var box = new RectangleF(slot.X - mag * 0.6f, slot.Y - mag * 0.6f, slot.Width + mag * 1.2f, slot.Height + mag * 1.2f);
+                float mag = (_state.Settings.TaskbarDockMagnification ? 4.2f : 0.0f) * hover;
+                var box = new RectangleF(slot.X - mag * 0.45f, slot.Y - mag * 0.45f, slot.Width + mag * 0.9f, slot.Height + mag * 0.9f);
                 if (hover > 0.01f || app.IsActive)
                 {
-                    int bgAlpha = app.IsActive ? 28 : (int)(24 * hover);
-                    _renderer.FillRoundedRect(box, 10 + hover, Color.FromArgb(bgAlpha, 255, 255, 255));
+                    int bgAlpha = app.IsActive ? (int)(32 + 16 * hover) : (int)(40 * hover);
+                    _renderer.FillRoundedRect(box, 10, Color.FromArgb(bgAlpha, 255, 255, 255));
                 }
 
                 Bitmap icon = AppIcons.ForPinnedShortcut(app.LaunchPath, app.Window);
                 if (icon != null)
                 {
-                    float side = 28.0f + mag * 1.0f;
+                    float side = 27.0f + mag * 0.9f;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(icon, slot.X + (slot.Width - side) * 0.5f, slot.Y + (slot.Height - side) * 0.5f - mag * 0.3f, side, side);
+                    g.DrawImage(icon, slot.X + (slot.Width - side) * 0.5f, slot.Y + (slot.Height - side) * 0.5f - mag * 0.35f - 1.0f, side, side);
                 }
                 else
                 {
-                    _renderer.FillCircle(slot.X + 21, slot.Y + 21 - mag * 0.3f, 8.5f + mag * 0.4f,
-                        Color.FromArgb(120, 200, 200, 206));
+                    _renderer.FillCircle(slot.X + 21, slot.Y + 20 - mag * 0.3f, 9.0f + mag * 0.35f,
+                        Color.FromArgb(130, 200, 200, 206));
                 }
 
                 if (app.Running)
                 {
                     float pillW = app.IsActive ? 16.0f : 6.0f;
-                    Color indCol = app.IsActive ? theme.Accent : Color.FromArgb(200, 195, 198, 204);
-                    _renderer.FillRoundedRect(new RectangleF(slot.X + (slot.Width - pillW) * 0.5f, slot.Bottom - 3.0f, pillW, 2.8f), 1.4f, indCol);
+                    Color indCol = app.IsActive ? Color.White : Color.FromArgb(200, 210, 212, 218);
+                    _renderer.FillRoundedRect(new RectangleF(slot.X + (slot.Width - pillW) * 0.5f, slot.Bottom - 3.5f, pillW, 2.8f), 1.4f, indCol);
                 }
 
                 if (app.UnreadCount > 0)
                 {
                     string badge = app.UnreadCount > 9 ? "9+" : app.UnreadCount.ToString();
-                    var bRect = new RectangleF(slot.Right - 14, slot.Top + 1, 14, 14);
-                    _renderer.FillRoundedRect(bRect, 7.0f, Color.FromArgb(255, 255, 69, 58));
-                    _renderer.DrawTextStr(badge, bRect, 7.8f, true, Color.White, mono: true, hAlign: StringAlignment.Center);
+                    var bRect = new RectangleF(slot.Right - 15, slot.Top + 1, 15, 15);
+                    _renderer.FillRoundedRect(bRect, 7.5f, Color.FromArgb(255, 255, 69, 58));
+                    _renderer.DrawTextStr(badge, bRect, 8.2f, true, Color.White, mono: true, hAlign: StringAlignment.Center);
                 }
 
                 TaskbarApp captured = app;
@@ -922,7 +1024,11 @@ namespace OpenPixel.UI
             // Inline mini music widget (album art + play/pause glyph)
             if (_state.Media.HasSession)
             {
-                var artRect = new RectangleF(cursor + 2, cy - 14, 28, 28);
+                var mediaZone = new RectangleF(cursor, cy - 17, 58, 34);
+                float medHover = Animate("tb-media", _renderer.IsHovered(mediaZone, _mouseX, _mouseY) ? 1.0f : 0.0f);
+                if (medHover > 0.01f)
+                    _renderer.FillRoundedRect(mediaZone, 9, Color.FromArgb((int)(36 * medHover), 255, 255, 255));
+                var artRect = new RectangleF(cursor + 3, cy - 14, 28, 28);
                 if (_state.Media.AlbumArt != null)
                 {
                     using var artClip = _renderer.CreateIslandOrNotchPath(artRect.X, artRect.Y, artRect.Width, artRect.Height, 7, 0, EdgePlacement.TopCenter);
@@ -937,8 +1043,7 @@ namespace OpenPixel.UI
                     _renderer.FillRoundedRect(artRect, 7, _state.Media.DominantColor);
                 }
                 var ppBtn = new RectangleF(cursor + 34, cy - 12, 22, 24);
-                _renderer.DrawLucideIcon(_state.Media.IsPlaying ? "pause" : "play", ppBtn.X + 11, cy, 13.0f, theme.TextPrimary);
-                var mediaZone = new RectangleF(cursor, cy - 16, 56, 32);
+                _renderer.DrawLucideIcon(_state.Media.IsPlaying ? "pause" : "play", ppBtn.X + 11, cy, 13.5f, theme.TextPrimary);
                 string songLabel = string.IsNullOrWhiteSpace(_state.Media.Artist)
                     ? _state.Media.Title
                     : $"{_state.Media.Title} \u2013 {_state.Media.Artist}";
@@ -948,12 +1053,12 @@ namespace OpenPixel.UI
                     WindowsSystemHooks.MediaTogglePlayPause(_state);
                     RenderNow();
                 });
-                cursor += 60;
+                cursor += 62;
             }
 
             // Divider
             cursor += 8;
-            _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(34, 255, 255, 255), 1.0f);
+            _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(40, 255, 255, 255), 1.0f);
             cursor += 1 + 8;
 
             // Real notification-area icons + overflow chevron
@@ -968,7 +1073,9 @@ namespace OpenPixel.UI
                 cursor += 26;
             }
 
-            var chevron = new RectangleF(cursor, cy - 12, 20, 24);
+            var chevron = new RectangleF(cursor, cy - 12, 22, 24);
+            float chevHov = Animate("tb-chev", _renderer.IsHovered(chevron, _mouseX, _mouseY) ? 1.0f : 0.0f);
+            if (chevHov > 0.01f) _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(34 * chevHov), 255, 255, 255));
             _hoverZones.Add((chevron, _trayExpanded ? "Hide extra tray icons" : "Show hidden icons", null));
             _renderer.DrawTextStr(_trayExpanded ? "\u203A" : "\u2039", chevron, 15.0f, true, theme.TextMuted, hAlign: StringAlignment.Center);
             _renderer.AddHitRegion("tb-overflow", chevron, ToggleTrayOverflow);
@@ -976,10 +1083,10 @@ namespace OpenPixel.UI
 
             // Status cluster: Wi-Fi / Ethernet, volume, battery -> Native Windows Quick Settings (Win+A)
             RefreshNetworkState();
-            var quickCluster = new RectangleF(cursor, cy - 15, 74, 30);
+            var quickCluster = new RectangleF(cursor, cy - 16, 74, 32);
             _hoverZones.Add((quickCluster, "Quick Settings (Wi-Fi, Volume, Battery)", null));
             float qsHover = Animate("tb-qs", _renderer.IsHovered(quickCluster, _mouseX, _mouseY) ? 1.0f : 0.0f);
-            if (qsHover > 0.01f) _renderer.FillRoundedRect(quickCluster, 9, Color.FromArgb((int)(24 * qsHover), 255, 255, 255));
+            if (qsHover > 0.01f) _renderer.FillRoundedRect(quickCluster, 9, Color.FromArgb((int)(36 * qsHover), 255, 255, 255));
 
             var wifi = new RectangleF(cursor + 2, cy - 10, 20, 20);
             DrawNetworkIcon(wifi, theme.TextPrimary);
@@ -1003,42 +1110,47 @@ namespace OpenPixel.UI
             // Clock: two stacked lines -> click opens Native Notification Center & Calendar (Win+N)
             cursor += 10;
             DateTime now = DateTime.Now;
-            var clockZone = new RectangleF(cursor, cy - 18, 94, 36);
+            var clockZone = new RectangleF(cursor, cy - 19, 98, 38);
             _hoverZones.Add((clockZone, now.ToString("dddd, MMMM d, yyyy"), null));
             float clkHover = Animate("tb-clock", _renderer.IsHovered(clockZone, _mouseX, _mouseY) ? 1.0f : 0.0f);
-            if (clkHover > 0.01f) _renderer.FillRoundedRect(clockZone, 9, Color.FromArgb((int)(22 * clkHover), 255, 255, 255));
+            if (clkHover > 0.01f) _renderer.FillRoundedRect(clockZone, 9, Color.FromArgb((int)(36 * clkHover), 255, 255, 255));
             string timeText = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm tt");
-            _renderer.DrawTextStr(timeText, new RectangleF(cursor, cy - 17, 94, 18), 11.5f, true, theme.TextPrimary, mono: false, hAlign: StringAlignment.Far);
-            _renderer.DrawTextStr(now.ToString("M/d/yyyy"), new RectangleF(cursor, cy + 2, 94, 15), 9.2f, false, theme.TextMuted, mono: false, hAlign: StringAlignment.Far);
+            _renderer.DrawTextStr(timeText, new RectangleF(cursor, cy - 18, 94, 19), 12.2f, true, theme.TextPrimary, mono: false, hAlign: StringAlignment.Far);
+            _renderer.DrawTextStr(now.ToString("M/d/yyyy"), new RectangleF(cursor, cy + 2, 94, 16), 10.0f, false, theme.TextMuted, mono: false, hAlign: StringAlignment.Far);
             _renderer.AddHitRegion("tb-clock", clockZone, OpenNotificationCenter);
-            cursor += 94;
+            cursor += 98;
 
             cursor += 8;
-            _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(34, 255, 255, 255), 1.0f);
+            _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(40, 255, 255, 255), 1.0f);
             cursor += 1 + 8;
 
-            var bell = new RectangleF(cursor, cy - 16, 32, 32);
+            var bell = new RectangleF(cursor, cy - 17, 34, 34);
             _hoverZones.Add((bell, "Notifications & Calendar", null));
             float bellHover = Animate("tb-bell", _renderer.IsHovered(bell, _mouseX, _mouseY) ? 1.0f : 0.0f);
-            if (bellHover > 0.01f) _renderer.FillRoundedRect(bell, 9, Color.FromArgb((int)(30 * bellHover), 255, 255, 255));
-            _renderer.DrawLucideIcon("bell", bell.X + 16, cy, 16, theme.TextPrimary);
+            if (bellHover > 0.01f) _renderer.FillRoundedRect(bell, 9, Color.FromArgb((int)(38 * bellHover), 255, 255, 255));
+            _renderer.DrawLucideIcon("bell", bell.X + 17, cy, 16.5f, theme.TextPrimary);
             if (_state.Notifications.Count > 0)
-                _renderer.FillCircle(bell.Right - 7, bell.Y + 6, 3.4f, Color.FromArgb(255, 255, 69, 58));
+                _renderer.FillCircle(bell.Right - 7, bell.Y + 6, 3.5f, Color.FromArgb(255, 255, 69, 58));
             _renderer.AddHitRegion("tb-bell", bell, OpenNotificationCenter);
             cursor += 34;
 
             // Show Desktop edge strip (click or drag-over reveals desktop)
-            var showDesk = new RectangleF(cursor, cy - 16, 12, 32);
+            var showDesk = new RectangleF(cursor, cy - 15, 12, 30);
             _hoverZones.Add((showDesk, "Show desktop", null));
             _dragZones.Add((showDesk, null, true));
-            _renderer.DrawLine(showDesk.X + 5, cy - 9, showDesk.X + 5, cy + 9, Color.FromArgb(46, 255, 255, 255), 1.2f);
+            _renderer.DrawLine(showDesk.X + 5, cy - 8, showDesk.X + 5, cy + 8, Color.FromArgb(46, 255, 255, 255), 1.2f);
             _renderer.AddHitRegion("tb-showdesktop", showDesk, TriggerShowDesktop);
 
             g.Clip = prev;
-            Color rimCol = drewGlass ? Color.FromArgb(44, 255, 255, 255) : theme.Edge;
-            using var pen = new Pen(rimCol, 1.0f);
-            g.DrawPath(pen, path);
-            _renderer.EndLayeredFrame(Handle, Location, 252);
+            // Crisp 1.25px specular gradient rim shine tracing the top edge, rounded corners, and concave outer shoulders
+            Color rimTop = theme.IsLight ? Color.FromArgb(62, 12, 12, 14) : Color.FromArgb(drewGlass ? 92 : 68, 255, 255, 255);
+            Color rimBot = theme.IsLight ? Color.FromArgb(18, 12, 12, 14) : Color.FromArgb(14, theme.Edge.R, theme.Edge.G, theme.Edge.B);
+            using (var rimGrad = new LinearGradientBrush(new RectangleF(0, barRect.Y, Width, barRect.Height), rimTop, rimBot, 90.0f))
+            using (var pen = new Pen(rimGrad, 1.25f))
+            {
+                g.DrawPath(pen, path);
+            }
+            _renderer.EndLayeredFrame(Handle, Location, 254);
         }
 
         private void OpenStartMenu()
@@ -1425,6 +1537,7 @@ namespace OpenPixel.UI
         {
             if (disposing)
             {
+                SyncAppBarReservation(false);
                 _animTimer.Dispose();
                 _visibilityTimer.Dispose();
                 _dragHoverTimer.Dispose();
