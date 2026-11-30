@@ -29,4 +29,5 @@
 
 - `version.txt` is the shared source of truth for the Windows assembly, Android APK, installer, and in-app version labels.
 - Added the reproducible Inno Setup installer definition at `installer/OpenPixel.iss`.
+- `release.ps1` now compiles the single-file Windows setup automatically and attaches it alongside the automatic-update ZIP and optional APK. Installer version and payload path are passed into Inno Setup for each release.
 - Source is published for inspection and private personal use under the repository's source-available [LICENSE](LICENSE). It is not open-source software, and compiled artifacts are excluded from the repository.

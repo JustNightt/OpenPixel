@@ -1,5 +1,8 @@
 ; OpenPixel — complete single-file Windows installer.
 ;
+; release.ps1 builds the payload and passes MyAppVersion / PublishDir with /D.
+; The defaults below keep a manual compile working too.
+;
 ; Build the payload first:
 ;   dotnet publish OpenPixel.csproj -c Release -r win-x64 --self-contained true ^
 ;     -p:PublishSingleFile=false -o publish\OpenPixel-v0.5.138-win-x64
@@ -12,12 +15,16 @@
 ; runtime or DLLs are needed by the person installing it.
 
 #define MyAppName "OpenPixel"
-#define MyAppVersion "0.5.138"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.5.138"
+#endif
 #define MyAppPublisher "JustNightt"
 #define MyAppURL "https://github.com/JustNightt/OpenPixel"
 #define MyAppExeName "OpenPixel.exe"
 #define MyAppId "{{6E8B7A3F-6F42-4C8B-9D1A-3E7C5A9B2D14}"
-#define PublishDir "..\publish\OpenPixel-v0.5.138-win-x64"
+#ifndef PublishDir
+  #define PublishDir "..\publish\OpenPixel-v0.5.138-win-x64"
+#endif
 
 [Setup]
 AppId={#MyAppId}
@@ -32,7 +39,7 @@ VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Installer
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
-VersionInfoVersion=0.5.138.0
+VersionInfoVersion={#MyAppVersion}.0
 DefaultDirName={localappdata}\Programs\OpenPixel
 DefaultGroupName={#MyAppName}
 DisableDirPage=yes
