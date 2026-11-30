@@ -42,6 +42,9 @@ namespace OpenPixel.Core
         public bool DrawWithProcessor { get; set; } = false;
         public bool ReverseScrolling { get; set; } = false;
         public bool PauseEffectsOnBattery { get; set; } = true;
+        // Optional once-a-day GitHub star reminder. Never gates a feature.
+        public bool DailyStarReminder { get; set; } = true;
+        public string LastStarNotificationDate { get; set; } = "";
 
         // 2. Accessibility
         public float TextScale { get; set; } = 1.0f;
@@ -62,7 +65,7 @@ namespace OpenPixel.Core
         public MotionSpeed MotionSpeed { get; set; } = MotionSpeed.Normal;
         public float HoverOpenDelaySec { get; set; } = 0.15f;
         public bool ReopenOnLastTab { get; set; } = true;
-        public bool NotchAutoHide { get; set; } = false; // OFF by default: notch always shows
+        public bool NotchAutoHide { get; set; } = false; // Collapse to the slim idle strip over apps; hover it to open. The strip is never fully hidden.
         public RestingInfoMode RestingMode { get; set; } = RestingInfoMode.MediaOnly;
         public bool ShowSongTitleInClosedPill { get; set; } = false;
         public bool HideFromScreenshots { get; set; } = false;
@@ -356,6 +359,10 @@ namespace OpenPixel.Core
         public long RecordingStartMs = 0;
         public bool IsFullscreenGameActive = false;
         public bool IsForegroundMaximized = false;
+        // True only when the desktop itself (Progman/WorkerW) has focus. The full
+        // notch is reserved for the home screen; every app, flyout and the Start
+        // menu leaves this false so the resting pill stays slim.
+        public bool IsDesktopForeground = true;
         public int ClipboardScrollOffset = 0;
         public bool SendToPhoneIncludeClipboard = true;
         public bool IsGameCursorShowing = true; // False when mouse is locked/hidden for aiming in a game!

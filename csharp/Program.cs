@@ -64,7 +64,7 @@ namespace OpenPixel
         public IslandMainForm(bool forceOnboarding = false)
         {
             _forceOnboarding = forceOnboarding;
-            Text = "OpenPixel";
+            Text = $"OpenPixel {AutoUpdater.CurrentVersion}";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -145,7 +145,8 @@ namespace OpenPixel
             _hoverOpenTimer.Tick += (_, _) =>
             {
                 _hoverOpenTimer.Stop();
-                if (_state.PointerInsideIsland && !_state.IslandOpen) OpenIslandNow();
+                if (_state.PointerInsideIsland && !_state.IslandOpen)
+                    OpenIslandNow();
             };
 
             _hoverCloseTimer = new System.Windows.Forms.Timer { Interval = 380 };
@@ -162,12 +163,14 @@ namespace OpenPixel
                 long profStart = Stopwatch.GetTimestamp();
                 bool prevFs = _state.IsFullscreenGameActive;
                 bool prevMax = _state.IsForegroundMaximized;
+                bool prevDesktop = _state.IsDesktopForeground;
                 WindowsSystemHooks.Tick10HzTelemetryAndSensors(_state);
                 WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
                 TelemetryMs += Stopwatch.GetElapsedTime(profStart).TotalMilliseconds;
                 ++TelemetryTicks;
                 bool windowStateChanged = prevFs != _state.IsFullscreenGameActive ||
-                                          prevMax != _state.IsForegroundMaximized;
+                                          prevMax != _state.IsForegroundMaximized ||
+                                          prevDesktop != _state.IsDesktopForeground;
                 if (!prevFs && _state.IsFullscreenGameActive && _state.IslandOpen && !_state.Settings.ScreenshotModeBypass)
                 {
                     CollapseIslandNow();
@@ -223,6 +226,7 @@ namespace OpenPixel
                 AgentsMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
                 ConfigManager.FlushPersistentCollectionsIfChanged(_state);
+                MaybeShowDailyStarReminder();
 
                 subStart = Stopwatch.GetTimestamp();
                 AuxiliaryWindows.RefreshAllDesktopWidgets(_state);
@@ -245,8 +249,9 @@ namespace OpenPixel
             _oneHzTimer.Start();
 
             var trayMenu = new ContextMenuStrip();
-            trayMenu.Items.Add("OpenPixel 0.5.126 Settings", null, (_, _) => _settingsWindow.ToggleVisibility());
+            trayMenu.Items.Add($"OpenPixel {AutoUpdater.CurrentVersion} Settings", null, (_, _) => _settingsWindow.ToggleVisibility());
             trayMenu.Items.Add("Welcome setup", null, (_, _) => _onboardingWindow.ShowFromStart());
+            trayMenu.Items.Add("Star OpenPixel on GitHub", null, (_, _) => OpenGitHubPage());
             trayMenu.Items.Add("Pin Desktop Day Clock", null, (_, _) => AuxiliaryWindows.ToggleDesktopWidget(_state, WidgetType.DayClock));
             trayMenu.Items.Add("Toggle Live Video Wallpaper", null, (_, _) =>
             {
@@ -259,7 +264,7 @@ namespace OpenPixel
             _trayIcon = new NotifyIcon
             {
                 Icon = BrandLogo.TrayIcon() ?? SystemIcons.Application,
-                Text = "OpenPixel 0.5.126 (Liquid Glass)",
+                Text = $"OpenPixel {AutoUpdater.CurrentVersion} (Liquid Glass)",
                 ContextMenuStrip = trayMenu,
                 Visible = true
             };
@@ -329,6 +334,54 @@ namespace OpenPixel
                 else if (p.Length == 1 && char.IsLetterOrDigit(p[0])) vk = (uint)char.ToUpperInvariant(p[0]);
             }
             return vk != 0;
+        }
+
+        public static void OpenGitHubPage()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("https://github.com/JustNightt/OpenPixel")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch
+            {
+                // Opening a browser is a convenience; never let it take down the island.
+            }
+        }
+
+        // Shows at most once per local calendar day. The item is always stored in
+        // the Notifications list; the transient toast only appears when the resting
+        // island is clear. It never blocks or changes a feature.
+        private void MaybeShowDailyStarReminder()
+        {
+            AppSettings s = _state.Settings;
+            if (s == null || !s.DailyStarReminder || !s.NotificationsInIsland) return;
+
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            // A new field (rather than the old reminder-date field) lets people who
+            // saw the previous toast-only version get the new Notifications entry
+            // once after updating, without changing the daily cadence afterwards.
+            if (string.Equals(s.LastStarNotificationDate, today, StringComparison.Ordinal)) return;
+
+            s.LastStarNotificationDate = today;
+            // Always store it in the Notifications tab. Only pop the toast when the
+            // resting island is actually available, so it never covers an open card
+            // or replaces another notice.
+            bool showToast = !_state.IslandHidden && !_state.IslandOpen &&
+                             !_state.IsFullscreenGameActive && !_state.ToastActive;
+            WindowsSystemHooks.PushNotification(
+                _state,
+                "OpenPixel",
+                "Don't forget to star OpenPixel",
+                "Optional · no features are locked",
+                Color.FromArgb(255, 232, 192, 39),
+                Environment.ProcessId,
+                "https://github.com/JustNightt/OpenPixel",
+                showNotchToast: showToast);
+            try { ConfigManager.SaveAtomic(_state); } catch { }
+            RenderIslandNow();
         }
 
         public static void ReRegisterGlobalHotkeys()
@@ -467,9 +520,15 @@ namespace OpenPixel
                 }
 
                 moving |= _state.NotchSpring.Step(dt, in SpringPresets.Close, speed, red);
+                // The full notch belongs to the home screen. Any foreground app,
+                // flyout, the Start menu, or a window on another monitor leaves the
+                // desktop behind and keeps the resting pill in its slim strip.
+                // Auto-hide makes the slim strip the resting state over every app;
+                // it never hides the window, so the strip stays available to click.
+                bool slimOverApps = _state.Settings.SlimStripUnderMaximized || _state.Settings.NotchAutoHide;
                 bool wantSlimIdle = !_state.IslandOpen &&
-                                    _state.Settings.SlimStripUnderMaximized &&
-                                    _state.IsForegroundMaximized &&
+                                    slimOverApps &&
+                                    !_state.IsDesktopForeground &&
                                     !_state.ToastActive &&
                                     !_state.IsFullscreenGameActive &&
                                     !_state.Sensors.MicActive &&
@@ -638,7 +697,7 @@ namespace OpenPixel
             if (IsDisposed || !IsHandleCreated) return;
             if (_state.IslandHidden)
             {
-                Hide();
+                if (Visible) Hide();
                 return;
             }
             // Never re-enter the layered surface mid-frame: a click/slider handler that
@@ -1775,6 +1834,9 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             ConfigManager.ApplyLaunchAtStartup(state.Settings.LaunchAtStartup);
             WindowsSystemHooks.Initialize(state);
             LocalNetworkServers.Start(state);
+
+            // The updater's apply script leaves this marker only after a clean copy.
+            AutoUpdater.ShowInstalledUpdateNotice(state);
 
             Application.Run(new IslandMainForm(forceOnboarding));
 

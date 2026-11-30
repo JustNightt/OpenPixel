@@ -1,5 +1,13 @@
 $ErrorActionPreference = "Stop"
 
+# Shared version with the Windows app/updater: version.txt at the repo root.
+$VersionFile = Join-Path (Split-Path $PSScriptRoot -Parent) "version.txt"
+if (-not (Test-Path $VersionFile)) { throw "version.txt not found at $VersionFile" }
+$AppVersion = (Get-Content $VersionFile -Raw).Trim()
+if ($AppVersion -notmatch '^\d+\.\d+\.\d+$') { throw "version.txt must be x.y.z (got '$AppVersion')" }
+$Vp = $AppVersion.Split('.')
+$VersionCode = [int]$Vp[0] * 10000 + [int]$Vp[1] * 100 + [int]$Vp[2]
+
 $SdkRoot = Join-Path $env:LOCALAPPDATA "Android\Sdk"
 $BuildTools = Join-Path $SdkRoot "build-tools\36.0.0"
 $AndroidJar = Join-Path $SdkRoot "platforms\android-37.0\android.jar"
@@ -44,7 +52,10 @@ $LinkArgs = @(
     (Join-Path $CompiledRes "res.zip"),
     "--java", $GenSrc,
     "-o", $ResApk,
-    "--auto-add-overlay"
+    "--auto-add-overlay",
+    "--version-code", "$VersionCode",
+    "--version-name", $AppVersion,
+    "--replace-version"
 )
 if (Test-Path $AssetsDir) {
     $LinkArgs += @("-A", $AssetsDir)

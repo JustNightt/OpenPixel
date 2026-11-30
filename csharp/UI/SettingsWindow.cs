@@ -67,7 +67,7 @@ namespace OpenPixel.UI
             get
             {
                 Version v = typeof(SettingsWindow).Assembly.GetName().Version;
-                return v != null ? v.ToString(4) : "0.5.126.0";
+                return v != null ? v.ToString(4) : AutoUpdater.CurrentVersion + ".0";
             }
         }
 
@@ -99,6 +99,9 @@ namespace OpenPixel.UI
         private float _contentFade = 1.0f;
         private float _windowReveal = 1.0f;
         private float _scrollBarFade = 0.0f;
+        private bool _searchFocused;
+        private long _lastSearchPaintMs;
+        private static readonly RectangleF SearchFieldRect = new(12, 50, RailWidth - 24, 32);
         private readonly Dictionary<string, float> _toggleValue = new();
         private readonly Dictionary<string, float> _toggleTarget = new();
         private readonly Dictionary<string, float> _segValue = new();
@@ -106,6 +109,8 @@ namespace OpenPixel.UI
         private readonly Dictionary<string, float> _hoverValue = new();
         private readonly Dictionary<string, float> _hoverTarget = new();
         private readonly List<(SettingsCategory Cat, string Label, string Icon)> _visibleCats = new();
+        private DesktopWidgetForm _widgetPreviewForm;
+        private readonly HashSet<WidgetType> _failedDesktopPreviews = new();
 
         private static readonly (SettingsCategory Cat, string Label, string Icon)[] Categories =
         {
@@ -142,7 +147,7 @@ namespace OpenPixel.UI
             SettingsCategory.AiAgents => "claude codex antigravity coding agent",
             SettingsCategory.Tools => "pc deck phone qr stream deck",
             SettingsCategory.Keys => "shortcut hotkey keybinding",
-            SettingsCategory.About => "version diagnostic welcome setup onboarding",
+            SettingsCategory.About => "version diagnostic welcome setup onboarding star github reminder support",
             _ => ""
         };
 
@@ -159,7 +164,7 @@ namespace OpenPixel.UI
             _onSettingsChanged = onSettingsChanged;
             _onOpenIslandPreview = onOpenIslandPreview;
             _onOpenOnboarding = onOpenOnboarding;
-            Text = "OpenPixel Settings";
+            Text = $"OpenPixel {AutoUpdater.CurrentVersion} Settings";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = true;
             try { Icon = BrandLogo.WindowIcon() ?? System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? ""); } catch { }
@@ -234,9 +239,20 @@ namespace OpenPixel.UI
             }
         }
 
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (_searchFocused)
+            {
+                _searchFocused = false;
+                RequestRender();
+            }
+        }
+
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
+            if (!Visible) _searchFocused = false;
             if (Visible)
             {
                 _lastAnimMs = 0;
@@ -328,16 +344,23 @@ namespace OpenPixel.UI
                 if (!string.IsNullOrEmpty(_state.SettingsSearchQuery))
                 {
                     _state.SettingsSearchQuery = "";
+                    _searchFocused = false;
+                    _lastAnimMs = Environment.TickCount64;
+                    if (!_animTimer.Enabled) _animTimer.Start();
                     RequestRender();
                 }
                 else
                 {
+                    _searchFocused = false;
                     DismissWithSwallow();
                 }
                 e.Handled = true;
             }
             else if (e.KeyCode == Keys.Back && !string.IsNullOrEmpty(_state.SettingsSearchQuery))
             {
+                _searchFocused = true;
+                _lastAnimMs = Environment.TickCount64;
+                if (!_animTimer.Enabled) _animTimer.Start();
                 _state.SettingsSearchQuery = _state.SettingsSearchQuery.Substring(0, _state.SettingsSearchQuery.Length - 1);
                 RequestRender();
                 e.Handled = true;
@@ -349,6 +372,12 @@ namespace OpenPixel.UI
             base.OnKeyPress(e);
             if (char.IsControl(e.KeyChar)) return;
             if (_state.SettingsSearchQuery.Length >= 24) return;
+            // Typing anywhere in Settings goes to search. Showing the focused pulse
+            // makes that keyboard capture obvious instead of silently filtering.
+            _searchFocused = true;
+            _lastSearchPaintMs = 0;
+            _lastAnimMs = Environment.TickCount64;
+            if (!_animTimer.Enabled) _animTimer.Start();
             _state.SettingsSearchQuery += e.KeyChar;
             RequestRender();
             e.Handled = true;
@@ -524,6 +553,14 @@ namespace OpenPixel.UI
             moved |= EaseMap(_segValue, _segTarget, dt, 18.0f);
             moved |= EaseMap(_hoverValue, _hoverTarget, dt, 14.0f);
 
+            // Focused search keeps a slow caret/border pulse alive without forcing
+            // the whole Settings panel to repaint at 60 fps.
+            if (_searchFocused && now - _lastSearchPaintMs >= 80)
+            {
+                _lastSearchPaintMs = now;
+                moved = true;
+            }
+
             if (_state.ActiveSettingsCat == SettingsCategory.Appearance)
             {
                 float openTarget = _previewResting ? 0.0f : 1.0f;
@@ -664,14 +701,24 @@ namespace OpenPixel.UI
                     using var gp = CreateRoundedPath(frame, 12);
                     Region prevC = _renderer.G.Clip;
                     _renderer.G.SetClip(gp, CombineMode.Replace);
-                    // Settings uses a clean frosted blur background (NO LiquidGlass refraction or edge glow).
-                    // Candy glass gets a soft pinkish frosted blur; LiquidGlass/Acrylic get a clean dark blur.
-                    // The tint carries the same weight as the island glass scrim (0.76-0.9)
-                    // so white type stays legible whatever is behind the panel.
-                    Color blurTint = s.Theme == SurfaceTheme.CandyGlass
-                        ? Color.FromArgb(196, 48, 15, 39)
-                        : (s.Theme == SurfaceTheme.Acrylic ? Color.FromArgb(206, 15, 15, 19) : Color.FromArgb(198, 10, 11, 14));
-                    drewSettingsBlur = _renderer.RenderBlurBackdrop(Bounds, 0, 0, LW, LH, MathF.Max(18.0f, s.GlassBlurRadius), blurTint);
+                    // Use the same shader glass as the island and phone-pairing card so
+                    // Settings reads as a real blurred panel, not a flat tinted sheet.
+                    // Dense settings content needs a slightly stronger scrim than the
+                    // notch, but the desktop stays visibly blurred through it.
+                    drewSettingsBlur = _renderer.RenderLiquidGlassBackdrop(
+                        Bounds, 0, 0, LW, LH,
+                        MathF.Max(18.0f, s.GlassBlurRadius), s.Theme,
+                        cornerRadiusPx: 12.0f * _uiScale,
+                        cornerSheen: 0.0f,
+                        reuseWithoutCaptureMs: 150.0f,
+                        minRefreshIntervalMs: 150.0f);
+                    if (drewSettingsBlur)
+                    {
+                        Color scrim = s.Theme == SurfaceTheme.CandyGlass
+                            ? Color.FromArgb(158, 40, 12, 34)
+                            : (s.Theme == SurfaceTheme.Acrylic ? Color.FromArgb(182, 15, 15, 19) : Color.FromArgb(172, 10, 11, 14));
+                        _renderer.FillRoundedRect(frame, 12, scrim);
+                    }
                     _renderer.G.Clip = prevC;
                 }
                 if (!drewSettingsBlur)
@@ -726,15 +773,46 @@ namespace OpenPixel.UI
                 _renderer.AddHitRegion("settings-close", closeBtn, DismissWithSwallow);
 
                 // Rounded pill search field at the top of the left rail
-                var searchBox = new RectangleF(12, 50, RailWidth - 24, 32);
+                RectangleF searchBox = SearchFieldRect;
                 bool searchHover = _renderer.IsHovered(searchBox, _mouseX, _mouseY);
                 float searchGlow = GetHover("search", searchHover || !string.IsNullOrEmpty(_state.SettingsSearchQuery));
-                _renderer.FillRoundedRect(searchBox, 16, Color.FromArgb(255, 16, 16, 18));
-                _renderer.DrawRoundedRect(searchBox, 16, Mix(Color.FromArgb(255, 42, 42, 46), Color.FromArgb(255, 96, 96, 104), searchGlow), 1.0f);
-                _renderer.DrawLucideIcon("search", searchBox.X + 16, searchBox.Y + 16, 11.0f, Color.FromArgb(255, 130, 130, 136), 1.4f);
+                float focusGlow = GetHover("searchfocus", _searchFocused);
+                long searchNow = Environment.TickCount64;
+                float focusPulse = _searchFocused ? (0.5f + 0.5f * MathF.Sin(searchNow * 0.006f)) : 0.0f;
+                if (focusGlow > 0.01f)
+                {
+                    var glowRect = RectangleF.Inflate(searchBox, 2.5f, 2.5f);
+                    using var glowPath = CreateRoundedPath(glowRect, 18.5f);
+                    using var glowBrush = new SolidBrush(Color.FromArgb(
+                        (int)(38 * focusGlow * (0.65f + 0.35f * focusPulse)), theme.Accent));
+                    _renderer.G.FillPath(glowBrush, glowPath);
+                }
+                _renderer.FillRoundedRect(searchBox, 16, Mix(
+                    Color.FromArgb(255, 16, 16, 18), Color.FromArgb(255, 23, 23, 27), focusGlow));
+                float focusBorder = Math.Max(searchGlow, focusGlow * (0.65f + 0.35f * focusPulse));
+                _renderer.DrawRoundedRect(searchBox, 16,
+                    Mix(Color.FromArgb(255, 42, 42, 46), theme.Accent, focusBorder),
+                    focusGlow > 0.01f ? 1.3f : 1.0f);
+                _renderer.DrawLucideIcon("search", searchBox.X + 16, searchBox.Y + 16, 11.0f,
+                    Mix(Color.FromArgb(255, 130, 130, 136), theme.TextPrimary, focusGlow), 1.4f);
                 _renderer.DrawTextStr(string.IsNullOrEmpty(_state.SettingsSearchQuery) ? "Search settings" : _state.SettingsSearchQuery,
                     new RectangleF(searchBox.X + 30, searchBox.Y, searchBox.Width - 38, searchBox.Height),
-                    10.2f, false, string.IsNullOrEmpty(_state.SettingsSearchQuery) ? Color.FromArgb(255, 130, 130, 136) : Color.FromArgb(255, 240, 240, 242));
+                    10.2f, false, string.IsNullOrEmpty(_state.SettingsSearchQuery)
+                        ? Mix(Color.FromArgb(255, 130, 130, 136), theme.TextPrimary, focusGlow * 0.55f)
+                        : Color.FromArgb(255, 240, 240, 242));
+                if (_searchFocused)
+                {
+                    float caretBlink = 0.22f + 0.78f * (0.5f + 0.5f * MathF.Sin(searchNow * 0.008f));
+                    _renderer.FillRoundedRect(
+                        new RectangleF(searchBox.Right - 11.0f, searchBox.Y + 9.0f, 1.8f, 14.0f), 0.9f,
+                        Color.FromArgb((int)(215 * caretBlink), theme.TextPrimary));
+                }
+                _renderer.AddHitRegion("settings-search-focus", searchBox, () =>
+                {
+                    _searchFocused = true;
+                    _lastSearchPaintMs = 0;
+                    RequestRender();
+                });
 
                 // Filter the rail live across tab names AND setting keywords
                 _visibleCats.Clear();
@@ -845,7 +923,7 @@ namespace OpenPixel.UI
                     case SettingsCategory.Appearance:
                     {
                         Section("APPEARANCE", paneX, ref py, contentTheme);
-                        ToggleCard("Auto-hide top notch", "Off keeps the notch always visible (default)", paneX, ref py, paneW,
+                        ToggleCard("Auto-hide notch", "Collapses to the slim idle strip over apps. The strip stays visible; hover it to open.", paneX, ref py, paneW,
                             s.NotchAutoHide, "notch_autohide", cardBg, hairline, contentTheme, () =>
                             {
                                 s.NotchAutoHide = !s.NotchAutoHide;
@@ -1114,9 +1192,9 @@ namespace OpenPixel.UI
                             });
 
                         FlatToggleRow(
-                            "Slim strip under maximized windows",
-                            "Collapse to a thin line so the island never covers browser tabs. Rest the cursor on it to open.",
-                            paneX, ref py, paneW, s.SlimStripUnderMaximized, "slimmax", contentTheme, 70.0f, true,
+                            "Slim strip over open apps",
+                            "Collapse to a thin line whenever an app, the Start menu or another screen is in front, so the full island only shows on the desktop. Hover it to open.",
+                            paneX, ref py, paneW, s.SlimStripUnderMaximized, "slimmax", contentTheme, 82.0f, true,
                             () =>
                             {
                                 s.SlimStripUnderMaximized = !s.SlimStripUnderMaximized;
@@ -1719,7 +1797,7 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.About:
                     {
-                        Section("NOTCHPIXEL 0.5.126", paneX, ref py, contentTheme);
+                        Section($"NOTCHPIXEL {AutoUpdater.CurrentVersion}", paneX, ref py, contentTheme);
                         float aboutH = CardHeight(26.0f, 56.0f, 42.0f);
                         Card(py, aboutH, paneX, paneW, cardBg, hairline);
                         float cy = py + 16.0f;
@@ -1737,6 +1815,26 @@ namespace OpenPixel.UI
                             SmallButton("Run welcome setup", paneX + 228, cy, 160, contentTheme, () => _onOpenOnboarding());
                         }
                         py += aboutH + 16.0f;
+
+                        Section("SUPPORT OPENPIXEL", paneX, ref py, contentTheme);
+                        float supportH = CardHeight(40.0f, 40.0f);
+                        Card(py, supportH, paneX, paneW, cardBg2, hairline);
+                        float supportY = py + 16.0f;
+                        _renderer.DrawTextStr(
+                            "OpenPixel is free and local-first. A GitHub star is optional — it never locks or unlocks features.",
+                            new RectangleF(paneX + 16, supportY, paneW - 32, 34), 10.2f, false, contentTheme.TextMuted, noWrap: false);
+                        AccentButton("Star on GitHub", paneX + 16, supportY + 44.0f, 180, contentTheme, IslandMainForm.OpenGitHubPage);
+                        py += supportH + 16.0f;
+
+                        FlatToggleRow(
+                            "Daily star reminder",
+                            "Show one small optional reminder a day. Turn it off anytime; nothing is locked either way.",
+                            paneX, ref py, paneW, s.DailyStarReminder, "starreminder", contentTheme, 64.0f, true,
+                            () =>
+                            {
+                                s.DailyStarReminder = !s.DailyStarReminder;
+                                NotifyChanged();
+                            });
                         break;
                     }
                 }
@@ -2201,7 +2299,7 @@ namespace OpenPixel.UI
 
             const float gap = 12.0f;
             float cardW = (w - gap) * 0.5f;
-            const float cardH = 148.0f;
+            const float cardH = 166.0f;
 
             for (int i = 0; i < cards.Length; ++i)
             {
@@ -2222,12 +2320,23 @@ namespace OpenPixel.UI
                     : Mix(Color.FromArgb(255, 36, 36, 40), Color.FromArgb(255, 86, 86, 94), hov);
                 _renderer.DrawRoundedRect(rect, 12, borderCol, selected ? 1.5f : 1.0f);
 
-                // Inner widget mockup surface
-                var inner = new RectangleF(rect.X + 12, rect.Y + 10, rect.Width - 24, 86);
+                // Inner widget preview surface
+                var inner = new RectangleF(rect.X + 12, rect.Y + 10, rect.Width - 24, 104);
                 _renderer.FillRoundedRect(inner, 10, Color.FromArgb(255, 24, 24, 27));
                 _renderer.DrawRoundedRect(inner, 10, Color.FromArgb(255, 42, 42, 46), 1.0f);
 
-                DrawWidgetPreviewMockup(c.Id == "clock" ? "worldclock" : c.Id, inner, s);
+                // Custom date already shows its real design. The other cards draw the
+                // actual pinned desktop-widget layout instead of the island mini tile.
+                string fallbackId = c.Id == "clock" ? "worldclock" : c.Id;
+                bool desktopDrawn = c.DesktopType is { } desktopType && c.Id != "dayclock" &&
+                                    DrawDesktopWidgetPreview(desktopType, inner);
+                if (!desktopDrawn)
+                {
+                    // Clear a partial desktop card before falling back to the live tile.
+                    _renderer.FillRoundedRect(inner, 10, Color.FromArgb(255, 24, 24, 27));
+                    _renderer.DrawRoundedRect(inner, 10, Color.FromArgb(255, 42, 42, 46), 1.0f);
+                    DrawWidgetPreviewMockup(fallbackId, inner, s);
+                }
 
                 // Title + description + desktop pin icon + order badge (1..4 or +)
                 float footY = inner.Bottom + 8.0f;
@@ -2342,11 +2451,51 @@ namespace OpenPixel.UI
             }
         }
 
+        // One preview renderer draws every card. A drawing failure is caught here,
+        // remembered for the session, and reported so the card can fall back to the
+        // live island tile instead of aborting the whole Settings frame.
+        private bool DrawDesktopWidgetPreview(WidgetType type, RectangleF r)
+        {
+            if (_failedDesktopPreviews.Contains(type)) return false;
+
+            bool prevSuppress = _renderer.SuppressHitRegions;
+            GraphicsState prevState = null;
+            bool drawn = false;
+            try
+            {
+                if (_widgetPreviewForm == null || _widgetPreviewForm.IsDisposed)
+                    _widgetPreviewForm = new DesktopWidgetForm(_state, type, 0, 0, previewOnly: true, previewTarget: _renderer);
+
+                prevState = _renderer.G.Save();
+                _renderer.SuppressHitRegions = true;
+                using var clipPath = CreateRoundedPath(r, 14.0f);
+                _renderer.G.SetClip(clipPath, CombineMode.Intersect);
+                drawn = _widgetPreviewForm.DrawPreviewTo(type, r);
+            }
+            catch
+            {
+                drawn = false;
+            }
+            finally
+            {
+                // Restore the full graphics state, not just the clip: even a failure
+                // halfway through a widget cannot leave a scaled/translated Settings frame.
+                try { if (prevState != null) _renderer.G.Restore(prevState); } catch { }
+                _renderer.SuppressHitRegions = prevSuppress;
+            }
+
+            if (!drawn) _failedDesktopPreviews.Add(type);
+            return drawn;
+        }
+
         private void DrawWidgetPreviewMockup(string id, RectangleF r, AppSettings s)
         {
             // Render the EXACT live Island widget directly using IslandTabsRenderer.RenderIslandWidgetSlot
             string slotId = id == "worldclock" ? "clock" : id;
             ThemeSpec theme = ThemeSpec.Get(s.Theme);
+            // The selection cards are always dark, so a light app theme would put
+            // dark ink on a dark card. Preview against the dark widget palette.
+            if (theme.IsLight) theme = ThemeSpec.Get(SurfaceTheme.Black);
             bool prevSuppress = _renderer.SuppressHitRegions;
             Region prevClip = _renderer.G.Clip;
             try
@@ -2773,6 +2922,14 @@ namespace OpenPixel.UI
             float ly = e.Y / _uiScale;
             _mouseX = lx;
             _mouseY = ly;
+            if (e.Button == MouseButtons.Left && _searchFocused &&
+                !SearchFieldRect.Contains(lx, ly))
+            {
+                _searchFocused = false;
+                _lastAnimMs = Environment.TickCount64;
+                if (!_animTimer.Enabled) _animTimer.Start();
+                RequestRender();
+            }
             bool handled = false;
             if (e.Button == MouseButtons.Left && _state.ActiveSettingsCat == SettingsCategory.Widgets)
             {
@@ -2896,6 +3053,8 @@ namespace OpenPixel.UI
                 _saveTimer.Dispose();
                 _animTimer.Dispose();
                 _wheelBitmap?.Dispose();
+                try { _widgetPreviewForm?.Dispose(); } catch { }
+                _widgetPreviewForm = null;
                 _wheelBitmap = null;
                 _renderer.Dispose();
             }

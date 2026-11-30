@@ -410,10 +410,19 @@ half4 main(float2 fragCoord) {
                 int tintKey = tintOverlay.ToArgb();
 
                 long now = Environment.TickCount64;
-                if (FreezeBackdropCapture && _outputBitmap != null)
+                if (FreezeBackdropCapture)
                 {
-                    DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
-                    return true;
+                    // Screenshot mode switches every OpenPixel window to WDA_NONE so
+                    // the notch/widgets can be captured. A fresh screen capture here
+                    // therefore also includes our own glass rims, which then bake a
+                    // white edge into the backdrop. Reuse only the pre-freeze cache;
+                    // otherwise report no glass and let the caller draw its solid fill.
+                    if (_outputBitmap != null && screenRect == _lastScreenRect)
+                    {
+                        DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                        return true;
+                    }
+                    return false;
                 }
 
                 // When the panel hasn't moved or resized, hold the cached frosted backdrop
@@ -467,12 +476,27 @@ half4 main(float2 fragCoord) {
                     BitmapData bd = _outputBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                     try
                     {
-                        using SKSurface outSurf = SKSurface.Create(outInfo, bd.Scan0, bd.Stride);
-                        outSurf.Canvas.Clear(SKColors.Black);
+                        // Blur into a scratch surface first, then composite the snapshot
+                        // normally. Drawing an ImageFilter directly onto the output surface
+                        // makes Skia replace the opaque backdrop with the filter's
+                        // transparent output, which turned the Settings glass into a clear
+                        // tint with no blur at all.
+                        using SKSurface blurSurf = SKSurface.Create(outInfo);
+                        if (blurSurf == null) return false;
+                        blurSurf.Canvas.Clear(SKColors.Transparent);
                         using (SKImageFilter blurFilter = SKImageFilter.CreateBlur(sigma, sigma))
                         using (var blurPaint = new SKPaint { ImageFilter = blurFilter })
                         {
-                            outSurf.Canvas.DrawImage(rawImg, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), blurPaint);
+                            blurSurf.Canvas.DrawImage(rawImg, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), blurPaint);
+                        }
+                        blurSurf.Flush();
+                        using SKImage blurred = blurSurf.Snapshot();
+
+                        using SKSurface outSurf = SKSurface.Create(outInfo, bd.Scan0, bd.Stride);
+                        outSurf.Canvas.Clear(SKColors.Black);
+                        using (var compositePaint = new SKPaint())
+                        {
+                            outSurf.Canvas.DrawImage(blurred, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), compositePaint);
                         }
                         using (var tintPaint = new SKPaint { Color = new SKColor(tintOverlay.R, tintOverlay.G, tintOverlay.B, tintOverlay.A) })
                         {
@@ -547,10 +571,16 @@ half4 main(float2 fragCoord) {
                                   _zoneRect.Right >= screenRect.Right &&
                                   _zoneRect.Bottom >= screenRect.Bottom;
 
-                if (FreezeBackdropCapture && zoneCovers)
+                if (FreezeBackdropCapture)
                 {
-                    DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
-                    return true;
+                    // Never take a new capture while frozen (screenshot mode). The
+                    // WDA_NONE windows would capture their own white rim/refraction.
+                    if (zoneCovers)
+                    {
+                        DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
+                        return true;
+                    }
+                    return false;
                 }
 
                 float refreshMs = minRefreshIntervalMs > 0.0f
@@ -790,6 +820,18 @@ half4 main(float2 fragCoord) {
                 int capW = Math.Clamp(screenRect.Width, 32, 1024);
                 int capH = Math.Clamp(screenRect.Height, 32, 1024);
                 float safeBlur = Math.Clamp(blurRadiusPx, 0.0f, 40.0f);
+
+                if (FreezeBackdropCapture)
+                {
+                    // Same rule as the island/settings glass: a widget must never
+                    // capture itself while screenshot mode has WDA_NONE applied.
+                    if (_outputBitmap != null && _lastScreenRect == screenRect)
+                    {
+                        DrawOutput(targetGraphics, dipX, dipY, dipW, dipH);
+                        return true;
+                    }
+                    return false;
+                }
 
                 if (_outputBitmap != null &&
                     _lastScreenRect == screenRect &&

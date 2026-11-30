@@ -310,7 +310,7 @@ namespace OpenPixel.Services
         // phone, so it carries the published Android build instead of a custom
         // scheme (a camera app cannot open openpixel-deck://) or the shelf page.
         public const string AndroidAppDownloadUrl =
-            "https://github.com/JustNightt/NotchPixel-New/releases/latest/download/main.apk";
+            "https://github.com/JustNightt/OpenPixel/releases/latest/download/main.apk";
 
         public static string BuildShelfShareUrl(GlobalAppState state)
         {
@@ -539,7 +539,7 @@ namespace OpenPixel.Services
                 return true;
             }
 
-            outJson = "{\"app\":\"OpenPixel\",\"version\":\"0.5.126\",\"loopback\":true}";
+            outJson = $"{{\"app\":\"OpenPixel\",\"version\":\"{AutoUpdater.CurrentVersion}\",\"loopback\":true}}";
             return true;
         }
 

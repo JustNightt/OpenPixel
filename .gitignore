@@ -13,31 +13,56 @@ App/main.apk
 .dotnet_localappdata/
 .dotnet_home/
 publish/
-*.apk
 *.user
 
-# Root-copied compiled binaries & runtime DLLs (rebuilt automatically on build/publish)
+# Never publish compiled binaries or packaged releases (source-only repository)
+*.exe
+*.dll
+*.msi
+*.msix
+*.appx
+*.aab
+*.apk
+*.zip
+*.7z
+*.pdb
+*.idsig
+
+# Root-copied compiled binaries & runtime files (rebuilt automatically)
 /*.exe
 /*.dll
 /OpenPixel.deps.json
 /OpenPixel.runtimeconfig.json
-*.pdb
-*.idsig
 
-# Local runtime data, private keys & certificates
+# Local runtime data, private keys, credentials & certificates
 OpenPixelData/
+.env
+.env.*
+!.env.example
+settings.json
+paired_devices.json
+local.properties
+*.secret
+*.token
 *.pfx
 *.keystore
 *.jks
 *.pem
 *.key
 *.cer
+*.crt
+*.der
 *.p12
-settings.json
-paired_devices.json
+
+# Local databases and user data
+*.db
+*.sqlite
+*.sqlite3
 
 # Logs, test outputs & temporary previews
 *.log
+*.tmp
+*.bak
 selftest_*.txt
 e2e_*.txt
 st1.txt
@@ -49,6 +74,13 @@ hud_snapshots/
 *_preview.png
 video_test_frame.png
 Images/Screenshot*.png
+
+# OS / IDE metadata
+desktop.ini
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
 
 # Local-only HUD screenshot studio (personal use, never shipped to GitHub)
 website/

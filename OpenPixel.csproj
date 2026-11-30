@@ -19,6 +19,12 @@
     <ApplicationIcon>assets\brand\OpenPixel.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <!-- version.txt is the single source of truth for the Windows app, the assembly
+       metadata and (through App/build_apk.ps1) the Android APK. -->
+  <PropertyGroup>
+    <AppVersion>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\version.txt').Trim())</AppVersion>
+  </PropertyGroup>
+
   <ItemGroup>
     <Compile Include="csharp\**\*.cs" />
     <Compile Remove="tests\**" />
@@ -44,6 +50,24 @@
     <PackageReference Include="SkiaSharp" Version="*" />
     <PackageReference Include="System.Management" Version="10.0.2" />
   </ItemGroup>
+
+  <!-- Generate the only compiled version constant from version.txt, so a release
+       is a one-line version bump instead of four edited files. -->
+  <Target Name="GenerateAppVersionSource" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <AppVersionGeneratedFile>$(IntermediateOutputPath)AppVersion.g.cs</AppVersionGeneratedFile>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile
+      File="$(AppVersionGeneratedFile)"
+      Lines="// &lt;auto-generated/&gt; generated from version.txt;namespace OpenPixel.Core;{;    internal static class AppVersion;    {;        public const string Value = &quot;$(AppVersion)&quot;%3B;    };;}"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(AppVersionGeneratedFile)" />
+      <FileWrites Include="$(AppVersionGeneratedFile)" />
+    </ItemGroup>
+  </Target>
 
   <!-- Keep the runnable OpenPixel.exe in the repository root identical to every
        Release build (apphost + its runtime files must sit next to the exe).

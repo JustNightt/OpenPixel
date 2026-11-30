@@ -9,6 +9,7 @@ using System.Reflection;
 [assembly: AssemblyCompany("OpenPixel")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OpenPixel")]
 [assembly: AssemblyTrademark("OpenPixel")]
-[assembly: AssemblyVersion("0.5.133.0")]
-[assembly: AssemblyFileVersion("0.5.133.0")]
-[assembly: AssemblyInformationalVersion("0.5.133")]
+// The number comes from version.txt at build time (OpenPixel.Core.AppVersion).
+[assembly: AssemblyVersion(OpenPixel.Core.AppVersion.Value)]
+[assembly: AssemblyFileVersion(OpenPixel.Core.AppVersion.Value)]
+[assembly: AssemblyInformationalVersion(OpenPixel.Core.AppVersion.Value)]

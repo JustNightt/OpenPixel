@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Diagnostics;
@@ -33,7 +34,7 @@ namespace OpenPixel.Services
     // - CoreAudio IAudioEndpointVolume + IAudioEndpointVolumeCallback + IMMNotificationClient + IAudioMeterInformation
     // - Display Brightness (WMI WmiMonitorBrightness + scaled DDC/CI per target monitor)
     // - WinRT SMTC Media Sessions + Real Artwork + Dominant Color + Store App Icons + Seek + LRCLIB Lyrics
-    // - Real PDH GPU Engine Utilization + DWM Frame-Delta FPS (with *Available flags)
+    // - Real PDH GPU Engine Utilization + per-process display-present FPS (with *Available flags)
     // - Win32 NonPackaged + UWP Packaged Privacy Sensors (Mic, Camera, Screen Capture)
     // - Global Multi-Mic Mute (Ctrl+Alt+M) + USB Reconnect Resilience + Muted-Mic Speaking Notice
     // - Free Buff (JsonDocument) + Claude Code, Codex, Antigravity, Hermes, Custom Agents + Exited-Process Pruning
@@ -44,6 +45,9 @@ namespace OpenPixel.Services
     public static class WindowsSystemHooks
     {
         private static ulong _prevIdleTime;
+        // While a real fullscreen app is running, shell overlays (Start menu, search,
+        // taskbar flyouts) open above it without ending the slim notch state.
+        private static IntPtr _fullscreenLatchHwnd = IntPtr.Zero;
         private static ulong _prevKernelTime;
         private static ulong _prevUserTime;
         private static long _prevNetInBytes;
@@ -79,11 +83,29 @@ namespace OpenPixel.Services
         private static long _lastDiskSampleMs = 0;
         private static float _lastDiskPct = 0.0f;
 
-        // DWM FPS telemetry
+        // DWM FPS telemetry (legacy fallback; the counters stop advancing on
+        // modern flip-model desktops, so real FPS comes from display presents below)
         private static ulong _prevDwmFramesDisplayed = 0;
         private static ulong _prevDwmFramesPresented = 0;
         private static long _prevDwmTickMs = 0;
         private static long _lastDwmProgressMs = 0;
+
+        // Per-process FPS from D3DKMT display-source present counters.
+        // DWM composition counters read 0 on Windows 11, but the kernel still
+        // counts every frame a game queues to the monitor, including exclusive
+        // fullscreen / independent flip and OpenGL/Vulkan presents (Minecraft).
+        private static readonly object PresentFpsLock = new();
+        private static readonly byte[] PresentStatsBuffer = new byte[4096];
+        private static readonly List<LUID> AdapterLuids = new();
+        private static readonly HashSet<string> PresentQueryInvalid = new();
+        private static IntPtr _presentFpsProcess = IntPtr.Zero;
+        private static uint _presentFpsPid = 0;
+        private static long _presentFpsTickMs = 0;
+        private static long _presentFpsLastProgressMs = 0;
+        private static ulong _presentFpsFrames = 0;
+        private static float _presentFpsValue = 0.0f;
+        private static bool _presentFpsAvailable = false;
+        private static long _adapterLuidsTickMs = 0;
 
         // CoreAudio device-switch & muted-mic notice guards
         private static long _lastMutedMicNoticeMs = 0;
@@ -115,7 +137,7 @@ namespace OpenPixel.Services
         private static HttpClient CreateSharedHttpClient()
         {
             var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-            try { client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenPixel/0.5.126"); } catch { }
+            try { client.DefaultRequestHeaders.UserAgent.ParseAdd($"OpenPixel/{AutoUpdater.CurrentVersion}"); } catch { }
             return client;
         }
 
@@ -272,6 +294,60 @@ namespace OpenPixel.Services
             if (hwnd == IntPtr.Zero || !Win32Layered.IsWindow(hwnd)) return;
             bool exclude = ShouldExcludeFromCapture(state);
             Win32Layered.SetWindowDisplayAffinity(hwnd, exclude ? Win32Layered.WDA_EXCLUDEFROMCAPTURE : Win32Layered.WDA_NONE);
+        }
+
+        // Fullscreen is not the same thing as a game. These desktop apps commonly run
+        // borderless/fullscreen (or cover an auto-hidden taskbar) and must never be
+        // mistaken for a game and trigger the FPS strip.
+        public static bool IsKnownNonGameDesktopApp(string appName)
+        {
+            if (string.IsNullOrWhiteSpace(appName)) return false;
+            string n = appName.Trim().ToLowerInvariant();
+            if (n.EndsWith(".exe", StringComparison.Ordinal)) n = n[..^4];
+
+            // Electron/WebView shells sometimes ship versioned or vendor-suffixed exe
+            // names (ChatGPT-Desktop, Claude-Setup...), so match those families too.
+            if (n.Contains("chatgpt") || n.Contains("claude") || n.Contains("copilot") ||
+                n.Contains("perplexity") || n.Contains("msedgewebview2") || n.Contains("discord") ||
+                n.Contains("telegram") || n.Contains("whatsapp") || n.Contains("streamlabs") ||
+                n.Contains("obs-studio") || n.Contains("obs64"))
+                return true;
+
+            switch (n)
+            {
+                // AI assistants, chat and productivity
+                case "chatgpt": case "claude": case "copilot": case "perplexity":
+                case "gemini": case "grok": case "monica": case "cursor":
+                case "windsurf": case "zed": case "notion": case "obsidian":
+                case "evernote": case "logseq": case "slack": case "discord":
+                case "discordptb": case "discordcanary": case "teams": case "ms-teams":
+                case "zoom": case "webex": case "telegram": case "whatsapp":
+                case "signal": case "skype": case "line": case "viber": case "wechat":
+                // Browsers (fullscreen video, presentations, web apps)
+                case "chrome": case "msedge": case "firefox": case "brave": case "opera":
+                case "opera_gx": case "vivaldi": case "arc": case "chromium": case "thorium":
+                case "waterfox": case "librewolf": case "zen": case "safari": case "iexplore":
+                // Editors, 3D/CAD and office
+                case "code": case "code - insiders": case "devenv": case "rider64": case "idea64":
+                case "pycharm64": case "webstorm64": case "goland64": case "clion64":
+                case "phpstorm64": case "rubymine64": case "datagrip64": case "sublime_text":
+                case "notepad++": case "notepad": case "wordpad": case "winword": case "excel":
+                case "powerpnt": case "onenote": case "outlook": case "acrobat": case "acrord32":
+                case "photoshop": case "illustrator": case "figma": case "canva": case "gimp":
+                case "krita": case "inkscape": case "mspaint": case "paint": case "blender":
+                // Media players and capture/streaming tools
+                case "spotify": case "tidal": case "deezer": case "amazon music": case "vlc":
+                case "mpv": case "wmplayer": case "music.ui": case "video.ui": case "plex":
+                case "plexamp": case "potplayermini64": case "foobar2000": case "aimp":
+                case "itunes": case "obs64": case "obs32": case "streamlabs": case "twitchstudio":
+                // Windows shell, settings and remote desktop
+                case "explorer": case "applicationframehost": case "systemsettings":
+                case "photos": case "calculator": case "taskmgr": case "mstsc":
+                case "anydesk": case "teamviewer": case "parsec": case "rustdesk":
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         // Screen capture tools draw a fullscreen overlay and grab the desktop. They
@@ -1311,10 +1387,12 @@ namespace OpenPixel.Services
 
                 string trackKey = $"{aumid}|{title}|{artist}";
                 bool trackChanged;
+                bool sourceAppChanged;
                 bool playStateChanged;
                 lock (state.SyncRoot)
                 {
-                    trackChanged = state.Media.Title != title || state.Media.Artist != artist || state.Media.SourceAppId != aumid;
+                    sourceAppChanged = state.Media.SourceAppId != aumid;
+                    trackChanged = state.Media.Title != title || state.Media.Artist != artist || sourceAppChanged;
                     playStateChanged = !state.Media.HasSession || state.Media.IsPlaying != isPlaying;
                 }
                 if (trackChanged)
@@ -1359,6 +1437,14 @@ namespace OpenPixel.Services
                     {
                         var oldIcon = state.Media.SourceAppIcon;
                         state.Media.SourceAppIcon = appIconBmp;
+                        oldIcon?.Dispose();
+                    }
+                    else if (sourceAppChanged)
+                    {
+                        // Never leave a previous player's icon on a new source that
+                        // has no resolvable artwork; the card will use its music glyph.
+                        var oldIcon = state.Media.SourceAppIcon;
+                        state.Media.SourceAppIcon = null;
                         oldIcon?.Dispose();
                     }
 
@@ -1876,6 +1962,9 @@ namespace OpenPixel.Services
         // Free Buff & AI Coding Agents Live Detector (with Antigravity & Pruning)
         // ====================================================================
         private static readonly Dictionary<int, (TimeSpan Cpu, long TickMs)> _agentCpuCache = new();
+        // Sustained-work gate: idling at an empty prompt is not a finished task.
+        private static readonly Dictionary<int, long> _agentBusySinceMs = new();
+        private const long AgentMeaningfulWorkMs = 9000;
 
         public static void PollCodingAgents(GlobalAppState state)
         {
@@ -1953,6 +2042,7 @@ namespace OpenPixel.Services
                     int chosenPid = 0;
                     string chosenStep = "Session open (idle)";
                     bool processWorking = false;
+                    long busyForLabelMs = 0;
                     foreach (var p in procs)
                     {
                         try
@@ -1966,14 +2056,34 @@ namespace OpenPixel.Services
                                 chosenStep = p.MainWindowTitle.Trim();
                             }
 
+                            bool thisWorking = false;
                             TimeSpan cpuNow = p.TotalProcessorTime;
                             if (_agentCpuCache.TryGetValue(p.Id, out var prev) && nowMs > prev.TickMs)
                             {
                                 double wallMs = (nowMs - prev.TickMs) * Math.Max(1, Environment.ProcessorCount);
                                 double cpuPct = (cpuNow - prev.Cpu).TotalMilliseconds / wallMs * 100.0;
-                                if (cpuPct > 1.5) processWorking = true;
+                                if (cpuPct > 1.5) thisWorking = true;
                             }
                             _agentCpuCache[p.Id] = (cpuNow, nowMs);
+
+                            // How long this agent process has actually been working. An
+                            // empty prompt that briefly pegs the CPU at startup is far
+                            // shorter than a real turn, so it never arms the alert.
+                            if (thisWorking)
+                            {
+                                processWorking = true;
+                                if (!_agentBusySinceMs.TryGetValue(p.Id, out long busySince))
+                                {
+                                    busySince = nowMs;
+                                    _agentBusySinceMs[p.Id] = busySince;
+                                }
+                                busyForLabelMs = Math.Max(busyForLabelMs, nowMs - busySince);
+                            }
+                            else if (_agentBusySinceMs.TryGetValue(p.Id, out long busySince))
+                            {
+                                busyForLabelMs = Math.Max(busyForLabelMs, nowMs - busySince);
+                                _agentBusySinceMs.Remove(p.Id);
+                            }
                         }
                         catch { }
                         finally { p.Dispose(); }
@@ -2006,15 +2116,24 @@ namespace OpenPixel.Services
                         else
                         {
                             bool wasWorking = false;
+                            bool priorNeedsInput = false;
                             lock (state.SyncRoot)
                             {
                                 var prevAg = state.Agents.Find(a => a.AgentType.Equals(label, StringComparison.OrdinalIgnoreCase));
                                 wasWorking = prevAg != null && prevAg.Status.Equals("Working", StringComparison.OrdinalIgnoreCase);
+                                priorNeedsInput = prevAg != null && prevAg.NeedsInput;
                             }
-                            bool finishedNow = wasWorking && !processWorking;
+                            // Only a sustained turn counts as "finished". A freshly opened
+                            // CLI at an empty prompt has no work behind it, so it never
+                            // raises a "needs your input" notification.
+                            bool realWorkDone = busyForLabelMs >= AgentMeaningfulWorkMs;
+                            bool finishedNow = wasWorking && !processWorking && realWorkDone &&
+                                               !string.IsNullOrWhiteSpace(chosenStep) &&
+                                               !chosenStep.Equals("Session open (idle)", StringComparison.OrdinalIgnoreCase);
+                            bool needsInputNow = !processWorking && (finishedNow || priorNeedsInput);
                             UpsertAgentSessionInternal(state, label, chosenStep,
-                                processWorking ? "Working" : (finishedNow ? "Needs input" : "Idle"),
-                                -1, false, finishedNow,
+                                processWorking ? "Working" : (needsInputNow ? "Needs input" : "Idle"),
+                                -1, false, needsInputNow,
                                 source: "process", processId: chosenPid, filePath: "", workspace: "Local PC");
                         }
                     }
@@ -2025,7 +2144,7 @@ namespace OpenPixel.Services
                 {
                     if (!activeProcessIds.Contains(pid)) stalePids.Add(pid);
                 }
-                foreach (int pid in stalePids) _agentCpuCache.Remove(pid);
+                foreach (int pid in stalePids) { _agentCpuCache.Remove(pid); _agentBusySinceMs.Remove(pid); }
 
                 // Prune exited processes & stale API sessions
                 lock (state.SyncRoot)
@@ -2113,8 +2232,6 @@ namespace OpenPixel.Services
             return false;
         }
 
-        private static readonly HashSet<string> _notifiedAgentReadyKeys = new(StringComparer.OrdinalIgnoreCase);
-
         public static void UpsertAgentSession(
             GlobalAppState state, string agentType, string step, string status,
             int progress, bool almostDone, bool needsInput)
@@ -2129,12 +2246,10 @@ namespace OpenPixel.Services
             string source, int processId, string filePath, string workspace)
         {
             bool shouldNotifyInput = false;
-            bool shouldNotifyAlmost = false;
             lock (state.SyncRoot)
             {
                 AgentSessionItem existing = state.Agents.Find(a => a.AgentType.Equals(agentType, StringComparison.OrdinalIgnoreCase));
                 bool newlyNeedsInput = needsInput && (existing == null || !existing.NeedsInput);
-                bool newlyAlmostDone = almostDone && (existing == null || !existing.IsAlmostDone);
 
                 if (existing != null)
                 {
@@ -2168,15 +2283,12 @@ namespace OpenPixel.Services
                     });
                 }
 
-                // Remind ONCE per agent session/task, then keep it in notification history without repeating
-                string sessionKey = $"{agentType}|{processId}|{(step ?? "").Trim()}";
-                if (newlyNeedsInput && _notifiedAgentReadyKeys.Add("input:" + sessionKey))
+                // One toast per idle->needs-input transition. A process that is merely
+                // open (an empty chat) is not done, so it stays silent; a finished turn
+                // alerts again on the next turn instead of once per window title.
+                if (newlyNeedsInput)
                 {
                     shouldNotifyInput = true;
-                }
-                else if (newlyAlmostDone && _notifiedAgentReadyKeys.Add("almost:" + sessionKey))
-                {
-                    shouldNotifyAlmost = true;
                 }
             }
 
@@ -2185,12 +2297,6 @@ namespace OpenPixel.Services
                 PushNotification(state, agentType, $"{agentType} needs your input",
                     string.IsNullOrWhiteSpace(step) ? "Waiting for your reply" : step,
                     Color.FromArgb(255, 255, 159, 10), processId: processId, showNotchToast: true);
-            }
-            else if (shouldNotifyAlmost)
-            {
-                PushNotification(state, agentType, $"{agentType} is almost done",
-                    string.IsNullOrWhiteSpace(step) ? "Finishing up" : step,
-                    Color.FromArgb(255, 48, 209, 88), processId: processId, showNotchToast: true);
             }
         }
 
@@ -2348,6 +2454,218 @@ namespace OpenPixel.Services
             }
         }
 
+        // A game in the user's gaming allow list always counts as a game. The defaults
+        // already cover the common titles, including Minecraft's javaw.exe.
+        public static bool IsGameAllowlisted(GlobalAppState state, string appName)
+        {
+            if (string.IsNullOrWhiteSpace(appName)) return false;
+            string exe = Path.GetFileName(appName.Trim());
+            lock (state.SyncRoot)
+            {
+                var rules = state.Settings.GameRulesAllowList;
+                if (rules == null) return false;
+                foreach (string rule in rules)
+                {
+                    if (string.IsNullOrWhiteSpace(rule)) continue;
+                    if (string.Equals(Path.GetFileName(rule.Trim()), exe, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static void ResetPresentFps()
+        {
+            lock (PresentFpsLock)
+            {
+                if (_presentFpsPid == 0 && _presentFpsProcess == IntPtr.Zero) return;
+                if (_presentFpsProcess != IntPtr.Zero)
+                {
+                    try { CloseHandle(_presentFpsProcess); } catch { }
+                    _presentFpsProcess = IntPtr.Zero;
+                }
+                _presentFpsPid = 0;
+                _presentFpsTickMs = 0;
+                _presentFpsLastProgressMs = 0;
+                _presentFpsFrames = 0;
+                _presentFpsValue = 0.0f;
+                _presentFpsAvailable = false;
+                PresentQueryInvalid.Clear();
+            }
+        }
+
+        // Real FPS: the kernel's per-process VidPn-source present count. This advances
+        // for D3D, OpenGL and Vulkan presents even when DWM composition is bypassed by
+        // exclusive fullscreen / independent flip (where DWM's own counters stay at 0).
+        private static bool MeasurePresentFps(int pid, long nowMs, ref float fps, ref bool available)
+        {
+            if (pid <= 0) return false;
+            lock (PresentFpsLock)
+            {
+                if (_presentFpsPid != (uint)pid || _presentFpsProcess == IntPtr.Zero)
+                {
+                    if (_presentFpsProcess != IntPtr.Zero)
+                    {
+                        try { CloseHandle(_presentFpsProcess); } catch { }
+                        _presentFpsProcess = IntPtr.Zero;
+                    }
+                    _presentFpsProcess = OpenProcess(0x0400 /* PROCESS_QUERY_INFORMATION */, false, pid);
+                    if (_presentFpsProcess == IntPtr.Zero) return false;
+                    _presentFpsPid = (uint)pid;
+                    _presentFpsTickMs = 0;
+                    _presentFpsLastProgressMs = 0;
+                    _presentFpsFrames = 0;
+                    _presentFpsValue = 0.0f;
+                    _presentFpsAvailable = false;
+                    PresentQueryInvalid.Clear();
+                }
+
+                var luids = GetAdapterLuids(nowMs);
+                if (luids.Count == 0) return false;
+
+                ulong total = 0;
+                int validSources = 0;
+                foreach (LUID luid in luids)
+                {
+                    for (int source = 0; source < 4; source++)
+                    {
+                        string key = luid.HighPart.ToString("X8") + ":" + luid.LowPart.ToString("X8") + ":" + source;
+                        if (PresentQueryInvalid.Contains(key)) continue;
+                        if (QueryPresentFrames(luid, source, _presentFpsProcess, out uint frames) != 0)
+                        {
+                            PresentQueryInvalid.Add(key);
+                            continue;
+                        }
+                        validSources++;
+                        total += frames;
+                    }
+                }
+                if (validSources == 0) return false;
+
+                if (_presentFpsTickMs == 0)
+                {
+                    _presentFpsTickMs = nowMs;
+                    _presentFpsFrames = total;
+                    fps = _presentFpsValue;
+                    available = _presentFpsAvailable;
+                    return true;
+                }
+
+                double dtSec = (nowMs - _presentFpsTickMs) / 1000.0;
+                if (dtSec >= 0.25)
+                {
+                    ulong delta = total >= _presentFpsFrames ? total - _presentFpsFrames : 0;
+                    _presentFpsFrames = total;
+                    _presentFpsTickMs = nowMs;
+
+                    if (delta > 0)
+                    {
+                        float measured = (float)(delta / dtSec);
+                        if (measured >= 0.5f && measured <= 2000.0f)
+                        {
+                            _presentFpsValue = _presentFpsValue <= 0.0f
+                                ? measured
+                                : _presentFpsValue * 0.6f + measured * 0.4f;
+                            _presentFpsAvailable = true;
+                            _presentFpsLastProgressMs = nowMs;
+                        }
+                    }
+                    else if (_presentFpsLastProgressMs > 0 && nowMs - _presentFpsLastProgressMs > 2000)
+                    {
+                        // A paused/loading game stops presenting: show "--", never a stale number.
+                        _presentFpsAvailable = false;
+                    }
+                }
+
+                fps = _presentFpsValue;
+                available = _presentFpsAvailable;
+                return true;
+            }
+        }
+
+        private static int QueryPresentFrames(LUID luid, int sourceId, IntPtr hProcess, out uint frames)
+        {
+            byte[] buf = PresentStatsBuffer;
+            // D3DKMT_QUERYSTATISTICS is a versioned, partly reserved struct. Writing the
+            // source id at every possible 4-byte offset keeps the query valid wherever
+            // this Windows build keeps QueryProcessVidPnSource.VidPnSourceId, without
+            // depending on a private copy of the struct definition.
+            uint source = (uint)sourceId;
+            for (int off = 20; off + 4 <= buf.Length; off += 4)
+                BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off), source);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0), 8); // D3DKMT_QUERYSTATISTICS_PROCESS_VIDPNSOURCE
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4), luid.LowPart);
+            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(8), luid.HighPart);
+            // hProcess sits at 16 in the natural layout and at 12 in the packed one;
+            // writing both keeps this working across the two ABIs.
+            ulong handle = (ulong)hProcess.ToInt64();
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(12), handle);
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(16), handle);
+            int status = D3DKMTQueryStatistics(buf);
+            // ProcessVidPnSourceInformation.Frame is the first field of the result union.
+            frames = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(24));
+            return status;
+        }
+
+        private static List<LUID> GetAdapterLuids(long nowMs)
+        {
+            if (AdapterLuids.Count > 0 && nowMs - _adapterLuidsTickMs < 60000) return AdapterLuids;
+
+            var found = new List<LUID>();
+            IntPtr factory = IntPtr.Zero;
+            try
+            {
+                Guid iid = new("770aae78-f26f-4dba-a829-253c83d1b387"); // IDXGIFactory1
+                if (CreateDXGIFactory1(ref iid, out factory) == 0 && factory != IntPtr.Zero)
+                {
+                    var enumAdapters = GetComInterfaceDelegate<EnumAdapters1Delegate>(factory, 12);
+                    for (uint i = 0; i < 16; i++)
+                    {
+                        if (enumAdapters(factory, i, out IntPtr adapter) != 0 || adapter == IntPtr.Zero) break;
+                        try
+                        {
+                            IntPtr desc = Marshal.AllocHGlobal(512);
+                            try
+                            {
+                                if (GetComInterfaceDelegate<GetDesc1Delegate>(adapter, 10)(adapter, desc) == 0)
+                                {
+                                    var info = Marshal.PtrToStructure<DXGI_ADAPTER_DESC1>(desc);
+                                    // Skip the Basic Render / software adapter; it never drives a game.
+                                    if ((info.Flags & 2u) == 0) found.Add(info.AdapterLuid);
+                                }
+                            }
+                            finally { Marshal.FreeHGlobal(desc); }
+                        }
+                        finally { ReleaseComPointer(adapter); }
+                    }
+                }
+            }
+            catch { }
+            finally { if (factory != IntPtr.Zero) ReleaseComPointer(factory); }
+
+            if (found.Count > 0)
+            {
+                AdapterLuids.Clear();
+                AdapterLuids.AddRange(found);
+                _adapterLuidsTickMs = nowMs;
+                // A display change can make a previously rejected source valid again.
+                PresentQueryInvalid.Clear();
+            }
+            return AdapterLuids;
+        }
+
+        private static T GetComInterfaceDelegate<T>(IntPtr obj, int vtableIndex) where T : Delegate
+        {
+            IntPtr vtable = Marshal.ReadIntPtr(obj);
+            IntPtr fn = Marshal.ReadIntPtr(vtable, vtableIndex * IntPtr.Size);
+            return Marshal.GetDelegateForFunctionPointer<T>(fn);
+        }
+
+        private static void ReleaseComPointer(IntPtr obj)
+        {
+            try { GetComInterfaceDelegate<ReleaseDelegate>(obj, 2)(obj); } catch { }
+        }
+
         public static void Tick10HzTelemetryAndSensors(GlobalAppState state)
         {
             long nowMs = ConfigManager.GetTickMs();
@@ -2421,10 +2739,10 @@ namespace OpenPixel.Services
                 }
             }
 
-            // 2c. Real DWM FPS
+            // 2c. FPS is measured after fullscreen detection, from the foreground
+            // game's real display presents (see 5c below).
             float fpsVal = state.Telemetry.Fps;
             bool fpsAvail = state.Telemetry.FpsAvailable;
-            MeasureDwmFps(nowMs, ref fpsVal, ref fpsAvail);
 
             // 3. Real RAM, Disk & Battery
             var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
@@ -2491,7 +2809,10 @@ namespace OpenPixel.Services
 
             bool isFullscreen = false;
             bool isForegroundMaximized = false;
+            bool foregroundIsDesktop = false;
+            bool desktopForeground = true;
             string fgExe = "";
+            uint fgPid = 0;
             IntPtr fgWnd = Win32Layered.GetForegroundWindow();
 
             Screen[] allScreens = Screen.AllScreens;
@@ -2510,11 +2831,11 @@ namespace OpenPixel.Services
                 const int DWMWA_CLOAKED = 14;
                 bool isCloaked = DwmGetWindowAttribute(fgWnd, DWMWA_CLOAKED, out int cloakedVal, sizeof(int)) == 0 && cloakedVal != 0;
 
-                Win32Layered.GetWindowThreadProcessId(fgWnd, out uint pid);
-                bool isOwnProcess = pid == (uint)Environment.ProcessId;
+                Win32Layered.GetWindowThreadProcessId(fgWnd, out fgPid);
+                bool isOwnProcess = fgPid == (uint)Environment.ProcessId;
                 try
                 {
-                    using var proc = Process.GetProcessById((int)pid);
+                    using var proc = Process.GetProcessById((int)fgPid);
                     fgExe = proc.ProcessName + ".exe";
                 }
                 catch { }
@@ -2522,6 +2843,8 @@ namespace OpenPixel.Services
                 var clsSb = new StringBuilder(64);
                 Win32Layered.GetClassNameW(fgWnd, clsSb, clsSb.Capacity);
                 string fgClass = clsSb.ToString();
+                foregroundIsDesktop = fgClass == "Progman" || fgClass == "WorkerW";
+                desktopForeground = foregroundIsDesktop;
 
                 bool isDesktopOrShellClass =
                     fgClass == "Progman" ||
@@ -2588,13 +2911,17 @@ namespace OpenPixel.Services
                         }
                         catch { }
 
-                        const int GWL_STYLE = -16;
-                        const long WS_CAPTION = 0x00C00000L;
-                        long style = Win32Layered.GetWindowLongPtr(fgWnd, GWL_STYLE).ToInt64();
-                        bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
                         bool zoomed = IsZoomed(fgWnd);
 
-                        if (qunsFullscreen || (coversFullMonitor && (!zoomed || !hasCaption)))
+                        // Fullscreen alone is NOT a game: ChatGPT, browsers, chat, media
+                        // players and editors also run borderless/fullscreen (or cover an
+                        // auto-hidden taskbar). Only a known game, or a genuinely borderless
+                        // window that is not merely a maximized desktop app, may be treated
+                        // as a game and engage the FPS strip.
+                        bool knownGame = IsGameAllowlisted(state, fgExe);
+                        bool knownNonGame = !knownGame && IsKnownNonGameDesktopApp(fgExe);
+                        bool fullscreenShape = qunsFullscreen || (coversFullMonitor && !zoomed);
+                        if (!knownNonGame && (knownGame ? (qunsFullscreen || coversFullMonitor) : fullscreenShape))
                         {
                             isFullscreen = true;
                         }
@@ -2603,6 +2930,61 @@ namespace OpenPixel.Services
                         isForegroundMaximized = zoomed && touchesNotchTop;
                     }
                 }
+            }
+
+            // 5b. Fullscreen latch: opening the Start menu, search, a flyout or any other
+            // window above a running fullscreen app must NOT un-idle the notch. Only the
+            // desktop (home screen), closing/minimising the app, or a genuinely different
+            // fullscreen app ends the slim strip.
+            if (isFullscreen)
+            {
+                _fullscreenLatchHwnd = fgWnd;
+            }
+            else if (_fullscreenLatchHwnd != IntPtr.Zero)
+            {
+                bool latchStillFullscreen = false;
+                try
+                {
+                    if (Win32Layered.IsWindow(_fullscreenLatchHwnd) &&
+                        Win32Layered.IsWindowVisible(_fullscreenLatchHwnd) &&
+                        !IsIconic(_fullscreenLatchHwnd) &&
+                        Win32Layered.GetWindowRect(_fullscreenLatchHwnd, out var lrc))
+                    {
+                        Rectangle lsb = Screen.FromHandle(_fullscreenLatchHwnd).Bounds;
+                        latchStillFullscreen =
+                            lrc.left <= lsb.Left + 4 && lrc.top <= lsb.Top + 4 &&
+                            lrc.right >= lsb.Right - 4 && lrc.bottom >= lsb.Bottom - 4;
+                    }
+                }
+                catch { latchStillFullscreen = false; }
+
+                if (foregroundIsDesktop || !latchStillFullscreen)
+                {
+                    _fullscreenLatchHwnd = IntPtr.Zero;
+                }
+                else
+                {
+                    isFullscreen = true;
+                }
+            }
+
+            // 5c. Real FPS from the foreground game's display presents. The latch window
+            // keeps the game as the measurement target while the Start menu is above it.
+            if (isFullscreen)
+            {
+                IntPtr gameWnd = _fullscreenLatchHwnd != IntPtr.Zero ? _fullscreenLatchHwnd : fgWnd;
+                if (gameWnd != IntPtr.Zero) Win32Layered.GetWindowThreadProcessId(gameWnd, out fgPid);
+
+                bool measured = false;
+                try { measured = MeasurePresentFps((int)fgPid, nowMs, ref fpsVal, ref fpsAvail); }
+                catch { measured = false; }
+                if (!measured) MeasureDwmFps(nowMs, ref fpsVal, ref fpsAvail);
+            }
+            else
+            {
+                ResetPresentFps();
+                fpsVal = 0.0f;
+                fpsAvail = false;
             }
 
             // 6. Privacy Sensor Dots (Win32 NonPackaged + UWP Packaged across Mic, Camera, Screen Capture)
@@ -2639,6 +3021,7 @@ namespace OpenPixel.Services
 
                 state.IsFullscreenGameActive = isFullscreen;
                 state.IsForegroundMaximized = isForegroundMaximized;
+                state.IsDesktopForeground = desktopForeground;
                 state.IsGameCursorShowing = cursorShowing;
                 state.ActiveFullscreenApp = fgExe;
 
@@ -3667,7 +4050,7 @@ namespace OpenPixel.Services
             try
             {
                 string logPath = ConfigManager.GetDiagnosticLogPath();
-                string report = $"OpenPixel 0.5.126 Diagnostic Report\nGenerated: {DateTime.Now:O}\n" +
+                string report = $"OpenPixel {AutoUpdater.CurrentVersion} Diagnostic Report\nGenerated: {DateTime.Now:O}\n" +
                                 $"OS: {Environment.OSVersion}\nTheme: {state.Settings.Theme}\n" +
                                 $"Blur: {state.Settings.GlassBlurRadius}px\nDrawWithProcessor: {state.Settings.DrawWithProcessor}\n" +
                                 $"GPU Available: {state.Telemetry.GpuPercentAvailable} ({state.Telemetry.GpuPercent:F1}%)\n" +
@@ -3901,6 +4284,34 @@ namespace OpenPixel.Services
             public ulong cBuffersEmpty;
         }
         [DllImport("dwmapi.dll")] private static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, ref DWM_TIMING_INFO pTimingInfo);
+
+        // Display-present FPS (D3DKMT per-process VidPn source statistics)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LUID { public uint LowPart; public int HighPart; }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DXGI_ADAPTER_DESC1
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+            public uint VendorId;
+            public uint DeviceId;
+            public uint SubSysId;
+            public uint Revision;
+            public UIntPtr DedicatedVideoMemory;
+            public UIntPtr DedicatedSystemMemory;
+            public UIntPtr SharedSystemMemory;
+            public LUID AdapterLuid;
+            public uint Flags;
+        }
+
+        private delegate int EnumAdapters1Delegate(IntPtr self, uint index, out IntPtr adapter);
+        private delegate int GetDesc1Delegate(IntPtr self, IntPtr desc);
+        private delegate uint ReleaseDelegate(IntPtr self);
+
+        [DllImport("dxgi.dll")] private static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
+        [DllImport("gdi32.dll")] private static extern int D3DKMTQueryStatistics([In, Out] byte[] data);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr handle);
 
         // Power & Quiet Hours WNF
         [DllImport("powrprof.dll")] private static extern uint PowerGetEffectiveOverlayScheme(out Guid EffectiveOverlayPolicyGuid);

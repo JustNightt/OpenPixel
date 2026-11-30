@@ -14,7 +14,7 @@ namespace OpenPixel.Services
 {
     /// <summary>
     /// Zero-dependency GitHub Releases auto-updater for Windows (OpenPixel.exe).
-    /// Checks https://api.github.com/repos/JustNightt/NotchPixel-New/releases/latest
+    /// Checks https://api.github.com/repos/JustNightt/OpenPixel/releases/latest
     /// in the background, downloads the latest Windows .zip or .exe asset, and
     /// atomically swaps + relaunches OpenPixel without the user ever downloading a new EXE.
     /// </summary>
@@ -22,7 +22,9 @@ namespace OpenPixel.Services
     {
         public const string RepoOwner = "JustNightt";
         public const string RepoName = "OpenPixel";
-        public const string CurrentVersion = "0.5.137";
+        // Generated from version.txt by OpenPixel.csproj. AssemblyInfo, the tray,
+        // the Settings About pane and the Android build all use this same number.
+        public const string CurrentVersion = OpenPixel.Core.AppVersion.Value;
 
         private static readonly string LatestReleaseApi =
             $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
@@ -37,6 +39,36 @@ namespace OpenPixel.Services
         public static string AvailableVersion => _stagedTag;
         public static bool HasStagedUpdate => !string.IsNullOrEmpty(_stagedPath) && File.Exists(_stagedPath);
 
+        // The apply script writes this marker only after the new files are copied.
+        // The restarted app reads it once and shows "Update installed".
+        private static string UpdateMarkerPath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "OpenPixel", "last_update.txt");
+
+        public static void ShowInstalledUpdateNotice(GlobalAppState state)
+        {
+            try
+            {
+                string marker = UpdateMarkerPath;
+                if (!File.Exists(marker)) return;
+                string tag = (File.ReadAllText(marker) ?? "").Trim();
+                try { File.Delete(marker); } catch { }
+                if (state == null || string.IsNullOrWhiteSpace(tag)) return;
+
+                lock (state.SyncRoot)
+                {
+                    state.ToastPopupType = TopPopupType.Notice;
+                    state.ToastTitle = "Update installed";
+                    state.ToastSubtitle = $"OpenPixel {tag} is now running";
+                    state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
+                    state.ToastIsReminder = false;
+                    state.ToastActive = true;
+                    state.ToastExpireMs = ConfigManager.GetTickMs() + 8000;
+                }
+            }
+            catch { }
+        }
+
         private static HttpClient CreateHttpClient()
         {
             var handler = new HttpClientHandler { AllowAutoRedirect = true };
@@ -47,7 +79,8 @@ namespace OpenPixel.Services
         }
 
         /// <summary>
-        /// Starts background auto-update checks (6s after startup, then every 6 hours).
+        /// Starts background auto-update checks (6s after startup, then every 10 minutes)
+        /// so a published release reaches everyone who is currently running the app.
         /// </summary>
         public static void StartBackgroundLoop(GlobalAppState state, Action notifyUiWake, Action requestGracefulExit)
         {
@@ -63,7 +96,7 @@ namespace OpenPixel.Services
                     }
                     catch { }
 
-                    try { await Task.Delay(TimeSpan.FromHours(6)).ConfigureAwait(false); } catch { break; }
+                    try { await Task.Delay(TimeSpan.FromMinutes(10)).ConfigureAwait(false); } catch { break; }
                 }
             });
         }
@@ -159,18 +192,18 @@ namespace OpenPixel.Services
                 _stagedPath = targetPath;
                 _stagedIsZip = isZip;
 
-                // Show a clean toast in the notch announcing the automatic update
+                // Tell the user before the app closes itself to swap the files.
                 if (state != null)
                 {
                     lock (state.SyncRoot)
                     {
                         state.ToastPopupType = TopPopupType.Notice;
-                        state.ToastTitle = $"Updating to {tag}";
-                        state.ToastSubtitle = "Restarting OpenPixel automatically...";
+                        state.ToastTitle = "Installing update";
+                        state.ToastSubtitle = $"OpenPixel {tag} · restarting automatically";
                         state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
                         state.ToastIsReminder = false;
                         state.ToastActive = true;
-                        state.ToastExpireMs = Environment.TickCount64 + 4500;
+                        state.ToastExpireMs = Environment.TickCount64 + 8000;
                     }
                     notifyUiWake?.Invoke();
                 }
@@ -215,22 +248,36 @@ namespace OpenPixel.Services
                 string escStage = _stagedPath.Replace("'", "''");
                 string escAppDir = appDir.Replace("'", "''");
                 string escExe = exePath.Replace("'", "''");
+                string escTag = (_stagedTag ?? "").Replace("'", "''");
+                string escMarker = UpdateMarkerPath.Replace("'", "''");
 
+                // Only write the "installed" marker after every file copied cleanly.
+                // Whatever happens, the app is relaunched without the user running it.
+                sb.AppendLine("$ok = $false");
+                sb.AppendLine("try {");
+                sb.AppendLine("  $ErrorActionPreference = 'Stop'");
                 if (_stagedIsZip)
                 {
                     string extractDir = Path.Combine(stageDir, "extracted").Replace("'", "''");
-                    sb.AppendLine($"if (Test-Path '{extractDir}') {{ Remove-Item '{extractDir}' -Recurse -Force }}");
-                    sb.AppendLine($"Expand-Archive -Path '{escStage}' -DestinationPath '{extractDir}' -Force");
+                    sb.AppendLine($"  if (Test-Path '{extractDir}') {{ Remove-Item '{extractDir}' -Recurse -Force }}");
+                    sb.AppendLine($"  Expand-Archive -Path '{escStage}' -DestinationPath '{extractDir}' -Force");
                     // Handle ZIPs that either have files at root or inside one top-level folder
-                    sb.AppendLine($"$srcRoot = '{extractDir}'");
-                    sb.AppendLine("$entries = @(Get-ChildItem -Path $srcRoot)");
-                    sb.AppendLine("if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $srcRoot = $entries[0].FullName }");
-                    sb.AppendLine($"Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{escAppDir}' -Recurse -Force");
+                    sb.AppendLine($"  $srcRoot = '{extractDir}'");
+                    sb.AppendLine("  $entries = @(Get-ChildItem -Path $srcRoot)");
+                    sb.AppendLine("  if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $srcRoot = $entries[0].FullName }");
+                    sb.AppendLine($"  Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{escAppDir}' -Recurse -Force");
                 }
                 else
                 {
-                    sb.AppendLine($"Copy-Item -Path '{escStage}' -Destination '{escExe}' -Force");
+                    sb.AppendLine($"  Copy-Item -Path '{escStage}' -Destination '{escExe}' -Force");
                 }
+                sb.AppendLine($"  $ok = Test-Path (Join-Path '{escAppDir}' 'OpenPixel.exe')");
+                sb.AppendLine("} catch { $ok = $false }");
+                sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+                sb.AppendLine("if ($ok) {");
+                sb.AppendLine($"  New-Item -ItemType Directory -Force -Path (Split-Path '{escMarker}') | Out-Null");
+                sb.AppendLine($"  Set-Content -Path '{escMarker}' -Value '{escTag}' -Encoding UTF8");
+                sb.AppendLine("}");
 
                 sb.AppendLine($"Start-Process -FilePath '{escExe}' -WorkingDirectory '{escAppDir}'");
                 sb.AppendLine($"Remove-Item -Path '{stageDir.Replace("'", "''")}' -Recurse -Force");
