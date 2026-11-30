@@ -106,7 +106,23 @@ namespace OpenPixel.UI
             return ForShortcut(shortcutPath);
         }
 
-        private static readonly Dictionary<string, Bitmap> AppNameCache = new(StringComparer.OrdinalIgnoreCase);
+        // Friendly notification sender names (coding agents, shells) mapped to the
+        // process/executable names that actually own their icons.
+        private static readonly Dictionary<string, string[]> AppNameAliases = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Claude Code"] = new[] { "claude", "claude-code" },
+            ["Claude"] = new[] { "claude" },
+            ["Codex"] = new[] { "codex", "openai-codex" },
+            ["Free Buff"] = new[] { "freebuff", "free-buff", "buff" },
+            ["Freebuff"] = new[] { "freebuff", "free-buff", "buff" },
+            ["Antigravity"] = new[] { "antigravity" },
+            ["Hermes"] = new[] { "hermes" }
+        };
+
+        // A miss is cached briefly and retried: caching it forever meant an agent
+        // that started after the first notification never got its real icon.
+        private static readonly Dictionary<string, (Bitmap Icon, long CheckedMs)> AppNameCache = new(StringComparer.OrdinalIgnoreCase);
+        private const long AppNameMissRetryMs = 15000;
 
         public static Bitmap ForAppName(string appName, int processId = 0)
         {
@@ -118,15 +134,23 @@ namespace OpenPixel.UI
             if (string.IsNullOrWhiteSpace(appName)) return null;
 
             string key = appName.Trim();
+            long now = Environment.TickCount64;
             lock (Sync)
             {
-                if (AppNameCache.TryGetValue(key, out Bitmap cached)) return cached;
+                if (AppNameCache.TryGetValue(key, out var cached))
+                {
+                    if (cached.Icon != null) return cached.Icon;
+                    if (now - cached.CheckedMs < AppNameMissRetryMs) return null;
+                }
             }
 
-            Bitmap found = null;
-            string norm = key.Replace(" ", "").ToLowerInvariant();
+            var names = new List<string> { key };
+            if (AppNameAliases.TryGetValue(key, out string[] aliases)) names.AddRange(aliases);
 
-            // 1. Check running processes matching the sender app name
+            Bitmap found = null;
+
+            // 1. Check running processes matching the sender app name (or an alias such
+            //    as "Claude Code" -> claude.exe, "Free Buff" -> freebuff.exe)
             try
             {
                 foreach (Process p in Process.GetProcesses())
@@ -135,15 +159,25 @@ namespace OpenPixel.UI
                     {
                         string pn = (p.ProcessName ?? "").Replace(" ", "").ToLowerInvariant();
                         string wt = (p.MainWindowTitle ?? "").Replace(" ", "").ToLowerInvariant();
-                        if (pn == norm || pn.Contains(norm) || norm.Contains(pn) && pn.Length >= 4 ||
-                            (!string.IsNullOrEmpty(wt) && wt.Contains(norm) && norm.Length >= 4))
+                        bool matches = false;
+                        foreach (string candidate in names)
                         {
-                            string exe = p.MainModule?.FileName;
-                            if (!string.IsNullOrEmpty(exe))
+                            string norm = candidate.Replace(" ", "").ToLowerInvariant();
+                            if (norm.Length < 2) continue;
+                            if (pn == norm || pn.Contains(norm) || (norm.Contains(pn) && pn.Length >= 4) ||
+                                (!string.IsNullOrEmpty(wt) && wt.Contains(norm) && norm.Length >= 4))
                             {
-                                found = ForShortcut(exe);
-                                if (found != null) break;
+                                matches = true;
+                                break;
                             }
+                        }
+                        if (!matches) continue;
+
+                        string exe = p.MainModule?.FileName;
+                        if (!string.IsNullOrEmpty(exe))
+                        {
+                            found = ForShortcut(exe);
+                            if (found != null) break;
                         }
                     }
                     catch { }
@@ -153,7 +187,7 @@ namespace OpenPixel.UI
             catch { }
 
             // 2. Fallback: search Start Menu shortcuts for the app name
-            if (found == null && norm.Length >= 3)
+            if (found == null)
             {
                 string[] roots =
                 {
@@ -168,11 +202,19 @@ namespace OpenPixel.UI
                         foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
                         {
                             string fname = Path.GetFileNameWithoutExtension(lnk).Replace(" ", "").ToLowerInvariant();
-                            if (fname.Contains(norm) || (norm.Contains(fname) && fname.Length >= 4))
+                            bool matches = false;
+                            foreach (string candidate in names)
                             {
-                                found = ForShortcut(lnk);
-                                if (found != null) break;
+                                string norm = candidate.Replace(" ", "").ToLowerInvariant();
+                                if (norm.Length >= 3 && (fname.Contains(norm) || (norm.Contains(fname) && fname.Length >= 4)))
+                                {
+                                    matches = true;
+                                    break;
+                                }
                             }
+                            if (!matches) continue;
+                            found = ForShortcut(lnk);
+                            if (found != null) break;
                         }
                     }
                     catch { }
@@ -182,7 +224,7 @@ namespace OpenPixel.UI
 
             lock (Sync)
             {
-                AppNameCache[key] = found;
+                AppNameCache[key] = (found, now);
             }
             return found;
         }

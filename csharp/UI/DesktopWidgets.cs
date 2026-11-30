@@ -24,7 +24,9 @@ namespace OpenPixel.UI
     public sealed class DesktopWidgetForm : Form
     {
         private readonly GlobalAppState _state;
-        private readonly LiquidGlassRenderer _renderer = new();
+        private readonly LiquidGlassRenderer _renderer;
+        private readonly bool _ownsRenderer = true;
+        private readonly bool _previewOnly;
         public WidgetType WidgetType { get; }
         public int StyleMode { get; set; } = 0; // 0 glass, 1 dark, 2 light, 3 text only
         public Color CustomAccent { get; set; } = Color.FromArgb(255, 239, 237, 232);
@@ -70,10 +72,23 @@ namespace OpenPixel.UI
             public bool HasPercent;
         }
 
-        public DesktopWidgetForm(GlobalAppState state, WidgetType type, int x, int y)
+        public DesktopWidgetForm(GlobalAppState state, WidgetType type, int x, int y,
+            bool previewOnly = false, LiquidGlassRenderer previewTarget = null)
         {
             _state = state;
+            _previewOnly = previewOnly;
             WidgetType = type;
+            // Settings previews share the Settings surface directly: no hidden
+            // renderer and no per-frame swap. The host owns that renderer.
+            if (previewOnly && previewTarget != null)
+            {
+                _renderer = previewTarget;
+                _ownsRenderer = false;
+            }
+            else
+            {
+                _renderer = new LiquidGlassRenderer();
+            }
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -83,7 +98,7 @@ namespace OpenPixel.UI
             if (type == WidgetType.DayClock || type == WidgetType.AnalogClock || type == WidgetType.PlainWeather)
                 StyleMode = 3; // Float directly on wallpaper matching OpenPixel Day Clock/Analog/Plain Weather
             CustomAccent = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
-            UpdateStockWidget();
+            if (!previewOnly) UpdateStockWidget();
         }
 
         private static int BaseWidth(WidgetType t) => t switch
@@ -135,13 +150,14 @@ namespace OpenPixel.UI
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (_previewOnly) return;
             WindowsSystemHooks.RegisterOwnedWindow(Handle);
             TryAttachToDesktopLayer();
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            WindowsSystemHooks.UnregisterOwnedWindow(Handle);
+            if (!_previewOnly) WindowsSystemHooks.UnregisterOwnedWindow(Handle);
             base.OnHandleDestroyed(e);
         }
 
@@ -228,7 +244,7 @@ namespace OpenPixel.UI
 
         private void PositionWindow()
         {
-            if (IsDisposed || !IsHandleCreated) return;
+            if (_previewOnly || IsDisposed || !IsHandleCreated) return;
             Point at = PresentPoint();
             Win32Layered.SetWindowPos(Handle, new IntPtr(1), at.X, at.Y, Width, Height, 0x0010 | 0x0001);
         }
@@ -242,6 +258,102 @@ namespace OpenPixel.UI
         }
 
         public bool SavePreview(string path) => _renderer.SaveSurfacePng(path);
+
+        // Draws the real desktop-widget content (the same routines RenderNow uses)
+        // into another renderer, scaled into a selection-card preview rectangle.
+        // One instance can draw every widget type, so Settings keeps a single
+        // guarded preview renderer instead of one hidden form per card.
+        //
+        // Any exception is contained here and reported as false: a broken widget
+        // preview must never abort the Settings frame.
+        public bool DrawPreviewTo(WidgetType type, RectangleF dest)
+        {
+            if (IsDisposed || _renderer?.G == null || dest.Width <= 4 || dest.Height <= 4) return false;
+
+            int baseW = BaseWidth(type), baseH = BaseHeight(type);
+            if (Width != baseW || Height != baseH)
+            {
+                Width = baseW;
+                Height = baseH;
+            }
+
+            Graphics g = null;
+            GraphicsState saved = null;
+            try
+            {
+                g = _renderer.G;
+                saved = g.Save();
+
+                float k = Math.Min(dest.Width / baseW, dest.Height / baseH);
+                float drawW = baseW * k, drawH = baseH * k;
+                float dx = dest.X + (dest.Width - drawW) * 0.5f;
+                float dy = dest.Y + (dest.Height - drawH) * 0.5f;
+
+                // The selection cards are always dark, so a light app theme would draw
+                // dark ink on a dark card. Preview against the shared dark widget palette.
+                ThemeSpec theme = ThemeSpec.Get(_state.Settings.Theme);
+                if (theme.IsLight) theme = ThemeSpec.Get(SurfaceTheme.Black);
+
+                Color pickerCol = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
+                bool hasCustomWidgetColor = pickerCol.A >= 30 && pickerCol.ToArgb() != Color.White.ToArgb();
+                Color ink = hasCustomWidgetColor || type == WidgetType.DayClock ? pickerCol : theme.TextPrimary;
+                Color muted = theme.TextMuted;
+                Color faint = theme.TextFaint;
+                Color accent = hasCustomWidgetColor
+                    ? pickerCol
+                    : (_state.Settings.AccentColorArgb != 0 ? Color.FromArgb(_state.Settings.AccentColorArgb) : theme.Accent);
+
+                g.TranslateTransform(dx, dy);
+                g.ScaleTransform(k, k);
+
+                var card = new RectangleF(1, 1, baseW - 2, baseH - 2);
+                using GraphicsPath clip = RoundedPath(card, 18.0f);
+                // Intersect, never replace: the Settings scroll viewport clip must
+                // survive so a scrolled card cannot paint above the widget pane.
+                g.SetClip(clip, CombineMode.Intersect);
+
+                // The pinned widget's dark glass card, at the same proportions as the
+                // window the user sees on the desktop.
+                _renderer.FillRoundedRect(card, 18.0f, Color.FromArgb(246, 17, 17, 20));
+                using (var sheen = new LinearGradientBrush(
+                    new RectangleF(card.X, card.Y, card.Width, card.Height * 0.55f),
+                    Color.FromArgb(24, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90.0f))
+                {
+                    g.FillRectangle(sheen, card);
+                }
+                using (var rim = new Pen(Color.FromArgb(60, 255, 255, 255), 1.3f))
+                    g.DrawPath(rim, clip);
+
+                DateTime now = DateTime.Now;
+                switch (type)
+                {
+                    case WidgetType.DayClock: DrawDayClock(now, ink, muted, faint); break;
+                    case WidgetType.AnalogClock: DrawAnalogClock(now, ink, muted, accent); break;
+                    case WidgetType.Clock: DrawClock(now, ink, muted); break;
+                    case WidgetType.WorldClock: DrawWorldClock(now, ink, muted); break;
+                    case WidgetType.MinimalWeather:
+                    case WidgetType.PlainWeather: DrawWeather(now, ink, muted); break;
+                    case WidgetType.Calendar: DrawCalendar(now, ink, muted, faint, accent); break;
+                    case WidgetType.TodoList: DrawTodo(ink, muted, faint, accent); break;
+                    case WidgetType.Photos: DrawPhotos(ink, muted, accent); break;
+                    case WidgetType.Batteries: DrawBatteries(ink, muted, faint, accent); break;
+                    case WidgetType.FocusTimer: DrawFocusTimer(ink, muted, accent); break;
+                    case WidgetType.PcStats: DrawPcStats(ink, muted, faint); break;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (saved != null && g != null)
+                {
+                    try { g.Restore(saved); } catch { }
+                }
+            }
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct WINDOWPOS
@@ -827,7 +939,8 @@ namespace OpenPixel.UI
                     Graphics g = _renderer.G;
                     using var path = RoundedPath(area, 14);
                     Region old = g.Clip;
-                    g.SetClip(path, CombineMode.Replace);
+                    // Keep the host clip (preview card + Settings scroll pane).
+                    g.SetClip(path, CombineMode.Intersect);
                     // Cover-fit so portrait photos do not letterbox inside the tile.
                     float scale = Math.Max(area.Width / _photo.Width, area.Height / _photo.Height);
                     float w = _photo.Width * scale;
@@ -1538,7 +1651,7 @@ namespace OpenPixel.UI
                 // Close() destroys the handle first; reading Handle here would
                 // recreate it on a disposed form.
                 try { if (IsHandleCreated) DesktopLayer.Detach(Handle); } catch { }
-                _renderer.Dispose();
+                if (_ownsRenderer) _renderer.Dispose();
                 _photo?.Dispose();
                 _photo = null;
             }

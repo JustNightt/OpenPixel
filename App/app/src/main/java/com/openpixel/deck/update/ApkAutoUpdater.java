@@ -27,7 +27,7 @@ import java.net.URL;
 
 /**
  * Direct GitHub Releases in-app auto-updater for Android (zero Google Play Store dependency).
- * Checks https://api.github.com/repos/JustNightt/NotchPixel-New/releases/latest,
+ * Checks https://api.github.com/repos/JustNightt/OpenPixel/releases/latest,
  * automatically downloads the newer main.apk in the background, and installs it in-place
  * via Android's native PackageInstaller.Session API while preserving all paired PC secrets.
  */

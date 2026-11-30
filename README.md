@@ -12,16 +12,16 @@
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white" />
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" />
   <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
-  <a href="https://github.com/JustNightt/OpenPixel"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
+  <a href="https://github.com/JustNightt/OpenPixel"><img alt="Star on GitHub" src="https://img.shields.io/badge/Star%20on%20GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
 </p>
 
 <p align="center">
-  Windows app <code>v0.5.137</code> &nbsp;·&nbsp; Android deck <code>v0.5.137</code>
+  Windows app <code>v0.5.138</code> &nbsp;·&nbsp; Android deck <code>v0.5.138</code>
 </p>
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in C# / .NET 10, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
 
-> **Automatic Updates Built-In (`v0.5.137+`):** Both the Windows app and Android app (`main.apk`) automatically check GitHub Releases and update in-place—after installing this release, you will not need to manually download future updates.
+> **Automatic Updates Built-In (`v0.5.138+`):** Install the Windows setup or Android APK **once**. Both apps check GitHub Releases and update themselves in place from then on—there is no need to manually download future installers or APKs.
 
 ## Contents
 
@@ -30,6 +30,7 @@
 - [Windows Desktop Features](#windows-desktop-features)
 - [Android Companion App](#android-companion-app)
 - [Installation](#installation)
+- [Support the Project](#support-the-project)
 
 ---
 
@@ -87,15 +88,23 @@
 
 ## Installation
 
-### Windows (`OpenPixel-v0.5.137-win-x64.zip`)
+### Windows (`OpenPixel-Setup-v0.5.138.exe`)
 
-1. Download **`OpenPixel-v0.5.137-win-x64.zip`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) and extract it.
-2. Run **`OpenPixel.exe`** (or **`Install-OpenPixel.bat`**) — OpenPixel automatically registers itself in your **Start Menu** and **Windows Installed Apps** so you can launch it anytime or remove it cleanly with the built-in **OpenPixel Uninstaller**.
+1. Download **`OpenPixel-Setup-v0.5.138.exe`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) and run it. The single setup file contains the self-contained **.NET 10** runtime and every dependency—no separate runtime or DLLs are needed.
+2. OpenPixel installs per-user, creates your **Start Menu** shortcuts and **Windows Installed Apps** entry, then opens. Future releases install automatically in the background.
 
 ### Android (`main.apk`)
 
 1. Download and install **`main.apk`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) (Android 9.0+ / API 28+).
-2. Open **PC Deck** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network.
+2. Open **PC Deck** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network. Future releases update in place through the app.
+
+---
+
+## Support the Project
+
+OpenPixel is free and local-first: no accounts, no cloud servers and no feature gates. If it is useful to you, you can [star OpenPixel on GitHub](https://github.com/JustNightt/OpenPixel). Starring is optional and never unlocks or locks anything.
+
+The source is available for inspection and private personal use under the repository's [LICENSE](LICENSE). OpenPixel is **source-available, not open-source software**. Compiled DLLs, EXEs, APKs, and ZIPs are excluded from Git and distributed through Releases.
 
 ---
 

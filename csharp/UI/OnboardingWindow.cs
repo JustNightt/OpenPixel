@@ -66,7 +66,7 @@ namespace OpenPixel.UI
             get
             {
                 Version v = typeof(OnboardingWindow).Assembly.GetName().Version;
-                return v != null ? v.ToString(4) : "0.5.126.0";
+                return v != null ? v.ToString(4) : OpenPixel.Services.AutoUpdater.CurrentVersion + ".0";
             }
         }
 

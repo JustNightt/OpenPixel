@@ -125,8 +125,12 @@ namespace OpenPixel.UI
             }
 
             float pillBaseW = normalPillW + (174.0f - normalPillW) * slimT;
-            float pillW = pillBaseW * (s.PillSizePercent / 100.0f);
-            float normalPillH = DipMetrics.PillH * (s.PillSizePercent / 100.0f);
+            // A notch-shaped pill gets a little more body than the floating island so
+            // it reads as a deliberate notch rather than a thin strip. This only
+            // affects the resting/collapsed shape: openT blends to the same card.
+            float notchGrow = 1.0f + 0.07f * notchT;
+            float pillW = pillBaseW * (s.PillSizePercent / 100.0f) * notchGrow;
+            float normalPillH = DipMetrics.PillH * (s.PillSizePercent / 100.0f) * notchGrow;
             if (state.ToastActive && state.ToastIsReminder && !state.IslandOpen)
             {
                 normalPillH = 46.0f * (s.PillSizePercent / 100.0f);
@@ -533,7 +537,8 @@ namespace OpenPixel.UI
                 s.GameOverlayMasterEnabled && s.GameOverlayMode == GameOverlayMode.SlimStrip)
             {
                 string line = "";
-                if (s.GameStripShowFps) line += $"FPS {(int)state.Telemetry.Fps}   ";
+                if (s.GameStripShowFps)
+                    line += state.Telemetry.FpsAvailable ? $"FPS {(int)state.Telemetry.Fps}   " : "FPS --   ";
                 if (s.GameStripShowCpu)
                 {
                     line += $"CPU {(int)state.Telemetry.CpuPercent}%";
@@ -923,6 +928,48 @@ namespace OpenPixel.UI
             }
         }
 
+        // Coding-agent CLIs usually run inside Windows Terminal or as an npm shim, so the
+        // shell often has no icon to hand back. Draw their own mark instead of a plain bell.
+        private static bool TryDrawAgentBadge(LiquidGlassRenderer r, string appName, RectangleF rect)
+        {
+            string key = (appName ?? "").Trim().ToLowerInvariant();
+            if (key.Length == 0) return false;
+            float cx = rect.X + rect.Width * 0.5f;
+            float cy = rect.Y + rect.Height * 0.5f;
+
+            if (key.Contains("claude"))
+            {
+                r.FillRoundedRect(rect, 10.0f, Color.FromArgb(255, 217, 119, 87));
+                for (int i = 0; i < 4; ++i)
+                {
+                    float a = i * MathF.PI / 4.0f;
+                    float dx = MathF.Cos(a) * 9.6f;
+                    float dy = MathF.Sin(a) * 9.6f;
+                    r.DrawLine(cx - dx, cy - dy, cx + dx, cy + dy, Color.FromArgb(255, 255, 246, 241), 2.0f);
+                }
+                return true;
+            }
+
+            if (key.Contains("codex"))
+            {
+                r.FillRoundedRect(rect, 10.0f, Color.FromArgb(255, 16, 17, 20));
+                Color ink = Color.FromArgb(255, 244, 244, 246);
+                float x = rect.X + 10.5f;
+                float y = rect.Y + 12.0f;
+                r.DrawLine(x, y, x + 7.0f, y + 7.0f, ink, 2.0f);
+                r.DrawLine(x + 7.0f, y + 7.0f, x, y + 14.0f, ink, 2.0f);
+                r.DrawLine(x + 10.0f, y + 14.0f, x + 19.0f, y + 14.0f, ink, 2.0f);
+                return true;
+            }
+
+            if (key.Contains("freebuff") || key.Contains("free buff") || key.Contains("free-buff"))
+            {
+                return BrandLogo.Draw(r.G, new RectangleF(rect.X + 4.0f, rect.Y + 4.0f, rect.Width - 8.0f, rect.Height - 8.0f));
+            }
+
+            return false;
+        }
+
         private static void RenderActiveTabBody(
             LiquidGlassRenderer r, GlobalAppState state,
             float left, float top, float width, float height,
@@ -977,13 +1024,33 @@ namespace OpenPixel.UI
                         r.FillRoundedRect(covRect, 14.0f * s.CornerRadiusScale, Color.FromArgb((int)(255 * dim), 0, 0, 0));
                     r.Opacity = savedCovOp;
 
-                    // the source badge: music glyph on the album's strong tint, ringed in the card colour
+                    // Source badge: the playing app's real icon (Spotify, YouTube,
+                    // Media Player, etc.), ringed in the card colour. Falls back to
+                    // the music glyph when the source has no resolvable icon.
                     Color strong = state.Media.HasSession ? state.Media.DominantColor : theme.Accent;
                     float bs = 1.0f - 0.15f * (1.0f - playT), bw = 24.0f * bs;
                     float bx = L + 96.0f + 7.0f * bs - bw, by = top + 106.0f + 7.0f * bs - bw;
                     r.FillRoundedRect(new RectangleF(bx - 2.5f, by - 2.5f, bw + 5.0f, bw + 5.0f), 8.0f * bs + 2.5f, theme.Fill);
-                    r.FillRoundedRect(new RectangleF(bx, by, bw, bw), 8.0f * bs, strong);
-                    r.DrawLucideIcon("music", bx + bw * 0.5f, by + bw * 0.5f, 14.0f * bs, ThemeSpec.AdaptiveInkForBackground(strong));
+                    Bitmap sourceIcon = state.Media.HasSession ? state.Media.SourceAppIcon : null;
+                    bool drewSourceIcon = false;
+                    if (sourceIcon != null)
+                    {
+                        r.FillRoundedRect(new RectangleF(bx, by, bw, bw), 8.0f * bs, Color.FromArgb(248, 255, 255, 255));
+                        try
+                        {
+                            float iconPad = 2.5f * bs;
+                            r.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            r.G.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            r.G.DrawImage(sourceIcon, bx + iconPad, by + iconPad, bw - iconPad * 2.0f, bw - iconPad * 2.0f);
+                            drewSourceIcon = true;
+                        }
+                        catch { }
+                    }
+                    if (!drewSourceIcon)
+                    {
+                        r.FillRoundedRect(new RectangleF(bx, by, bw, bw), 8.0f * bs, strong);
+                        r.DrawLucideIcon("music", bx + bw * 0.5f, by + bw * 0.5f, 14.0f * bs, ThemeSpec.AdaptiveInkForBackground(strong));
+                    }
 
                     // title (600 16, gliding marquee when long) and artist (400 13, crisp contrast)
                     ComputeSwapShift(state, timeSec, out float swShift, out float swFade);
@@ -1362,7 +1429,7 @@ namespace OpenPixel.UI
                                 r.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
                                 try { r.G.DrawImage(appIcon, iconRect.X + 4.0f, iconRect.Y + 4.0f, 30.0f, 30.0f); } catch { }
                             }
-                            else
+                            else if (!TryDrawAgentBadge(r, n.AppName, iconRect))
                             {
                                 r.FillRoundedRect(iconRect, 10.0f, n.AccentColor);
                                 r.DrawLucideIcon("bell", iconRect.X + 19.0f, iconRect.Y + 19.0f, 17.0f,
@@ -2694,24 +2761,23 @@ namespace OpenPixel.UI
                 r.DrawRoundedRect(t, 14.0f, theme.IsLight ? Color.FromArgb(26, 12, 12, 14) : Color.FromArgb(28, 255, 255, 255), 1.0f);
             }
 
+            WidgetType mappedType = widgetId switch
+            {
+                "dayclock" => WidgetType.DayClock,
+                "calendar" => WidgetType.Calendar,
+                "focus" => WidgetType.FocusTimer,
+                "weather" => WidgetType.MinimalWeather,
+                "stats" => WidgetType.PcStats,
+                "clock" => WidgetType.WorldClock,
+                "todo" => WidgetType.TodoList,
+                "photos" => WidgetType.Photos,
+                "batteries" => WidgetType.Batteries,
+                _ => WidgetType.DayClock
+            };
+
             // Clicking any island widget tile pins/unpins it on the desktop (registered before inner buttons so controls still win)
             if (onToggleDesktopWidget != null)
-            {
-                WidgetType mappedType = widgetId switch
-                {
-                    "dayclock" => WidgetType.DayClock,
-                    "calendar" => WidgetType.Calendar,
-                    "focus" => WidgetType.FocusTimer,
-                    "weather" => WidgetType.MinimalWeather,
-                    "stats" => WidgetType.PcStats,
-                    "clock" => WidgetType.WorldClock,
-                    "todo" => WidgetType.TodoList,
-                    "photos" => WidgetType.Photos,
-                    "batteries" => WidgetType.Batteries,
-                    _ => WidgetType.DayClock
-                };
                 r.AddHitRegion($"island-wtile-{widgetId}", t, () => onToggleDesktopWidget(mappedType));
-            }
 
             switch (widgetId)
             {
@@ -3029,6 +3095,11 @@ namespace OpenPixel.UI
             float hover = EaseHover(state, "music-bar", r.IsHovered(barBox, state.PointerDipX, state.PointerDipY));
             Color strong = state.Media.HasSession ? state.Media.DominantColor : theme.Accent;
             Color paper = theme.TextPrimary;
+            // The album-colour backdrop is painted from the track's own artwork, so a
+            // tinted bar can vanish into it on some covers. Use the light ink already
+            // used for the rest of the music card whenever that backdrop is behind it.
+            if (state.Settings.CardBackground == CardBackgroundMode.AlbumColours && state.Media.HasSession)
+                strong = Color.FromArgb(255, 248, 247, 244);
             Color white15 = Color.FromArgb(38, 255, 255, 255);
 
             switch (state.Settings.ProgressBar)
