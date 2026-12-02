@@ -93,6 +93,15 @@ namespace OpenPixel.UI
         private bool _rendering = false;
         private bool _repaintQueued = false;
 
+        // Cached composited window backdrop (glass blur + scrim + sheen + borders)
+        // so scrolling and hover animations blit in <0.5ms instead of re-blurring/re-blending the full window.
+        private Bitmap _bgCacheBitmap;
+        private Rectangle _bgCacheBounds = Rectangle.Empty;
+        private SurfaceTheme _bgCacheTheme = (SurfaceTheme)(-1);
+        private float _bgCacheBlur = -1.0f;
+        private float _bgCacheScale = -1.0f;
+        private long _bgCacheMs = 0;
+
         // Animated state
         private float _navY = 0.0f;
         private float _navTargetY = 0.0f;
@@ -166,7 +175,7 @@ namespace OpenPixel.UI
             _onOpenOnboarding = onOpenOnboarding;
             Text = $"OpenPixel {AutoUpdater.CurrentVersion} Settings";
             FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = true;
+            ShowInTaskbar = false;
             try { Icon = BrandLogo.WindowIcon() ?? System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? ""); } catch { }
             TopMost = false;
             KeyPreview = true;
@@ -386,9 +395,14 @@ namespace OpenPixel.UI
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            float delta = e.Delta > 0 ? -60.0f : 60.0f;
+            float delta = -(e.Delta / 120.0f) * 72.0f;
             if (_state.Settings.ReverseScrolling) delta = -delta;
             _scrollTarget = Math.Clamp(_scrollTarget + delta, 0.0f, Math.Max(0.0f, _maxScroll));
+            if (!_animTimer.Enabled)
+            {
+                _lastAnimMs = Environment.TickCount64;
+                _animTimer.Start();
+            }
         }
 
         private void NotifyChanged()
@@ -465,7 +479,7 @@ namespace OpenPixel.UI
         // Animation clock
         // --------------------------------------------------------------------
         private static float Approach(float value, float target, float dt, float rate)
-            => value + (target - value) * Math.Min(1.0f, dt * rate);
+            => value + (target - value) * (1.0f - MathF.Exp(-rate * dt));
 
         private static bool EaseMap(Dictionary<string, float> values, Dictionary<string, float> targets, float dt, float rate)
         {
@@ -695,70 +709,79 @@ namespace OpenPixel.UI
                     ? Color.FromArgb(145, 255, 158, 207)
                     : (theme.IsLight ? Color.FromArgb(255, 210, 210, 214) : Color.FromArgb(255, 34, 34, 38));
                 bool useBlurBg = !_swallowing && (s.Theme == SurfaceTheme.LiquidGlass || s.Theme == SurfaceTheme.CandyGlass || s.Theme == SurfaceTheme.Acrylic);
-                bool drewSettingsBlur = false;
-                if (useBlurBg)
+                bool activelyScrolling = MathF.Abs(_scrollShown - _scrollTarget) > 0.4f || _draggingTitlebar || _draggingWheel || _draggingValBar;
+                float effectiveBlur = MathF.Max(16.0f, s.GlassBlurRadius);
+                long bgNow = Environment.TickCount64;
+                bool bgCacheValid = !_swallowing &&
+                                    _bgCacheBitmap != null &&
+                                    _bgCacheBitmap.Width == Width &&
+                                    _bgCacheBitmap.Height == Height &&
+                                    (_draggingTitlebar || _bgCacheBounds == Bounds) &&
+                                    _bgCacheTheme == s.Theme &&
+                                    MathF.Abs(_bgCacheBlur - effectiveBlur) < 0.25f &&
+                                    MathF.Abs(_bgCacheScale - _uiScale) < 0.001f &&
+                                    (!useBlurBg || activelyScrolling || (bgNow - _bgCacheMs < 1800));
+
+                if (bgCacheValid)
                 {
-                    using var gp = CreateRoundedPath(frame, 12);
-                    Region prevC = _renderer.G.Clip;
-                    _renderer.G.SetClip(gp, CombineMode.Replace);
-                    // Use the same shader glass as the island and phone-pairing card so
-                    // Settings reads as a real blurred panel, not a flat tinted sheet.
-                    // Dense settings content needs a slightly stronger scrim than the
-                    // notch, but the desktop stays visibly blurred through it.
-                    drewSettingsBlur = _renderer.RenderLiquidGlassBackdrop(
-                        Bounds, 0, 0, LW, LH,
-                        MathF.Max(18.0f, s.GlassBlurRadius), s.Theme,
-                        cornerRadiusPx: 12.0f * _uiScale,
-                        cornerSheen: 0.0f,
-                        reuseWithoutCaptureMs: 150.0f,
-                        minRefreshIntervalMs: 150.0f);
+                    var prevState = _renderer.G.Save();
+                    _renderer.G.ResetTransform();
+                    _renderer.G.CompositingMode = CompositingMode.SourceCopy;
+                    _renderer.G.DrawImageUnscaled(_bgCacheBitmap, 0, 0);
+                    _renderer.G.Restore(prevState);
+                }
+                else
+                {
+                    bool drewSettingsBlur = false;
+                    if (useBlurBg)
+                    {
+                        using var gp = CreateRoundedPath(frame, 12);
+                        Region prevC = _renderer.G.Clip;
+                        _renderer.G.SetClip(gp, CombineMode.Replace);
+                        Color blurTint = s.Theme == SurfaceTheme.CandyGlass
+                            ? Color.FromArgb(165, 36, 12, 32)
+                            : (s.Theme == SurfaceTheme.Acrylic ? Color.FromArgb(185, 16, 16, 20) : Color.FromArgb(178, 12, 12, 15));
+                        drewSettingsBlur = _renderer.RenderBlurBackdrop(
+                            Bounds, 0, 0, LW, LH,
+                            effectiveBlur, blurTint);
+                        _renderer.G.Clip = prevC;
+                    }
+                    if (!drewSettingsBlur)
+                    {
+                        _renderer.FillRoundedRect(frame, 12, winFill);
+                        if (s.Theme == SurfaceTheme.CandyGlass)
+                        {
+                            using var candyGlow = new LinearGradientBrush(frame,
+                                Color.FromArgb(46, 225, 85, 165), Color.FromArgb(16, 120, 45, 155), LinearGradientMode.ForwardDiagonal);
+                            using var gp = CreateRoundedPath(frame, 12);
+                            _renderer.G.FillPath(candyGlow, gp);
+                        }
+                    }
                     if (drewSettingsBlur)
                     {
-                        Color scrim = s.Theme == SurfaceTheme.CandyGlass
-                            ? Color.FromArgb(158, 40, 12, 34)
-                            : (s.Theme == SurfaceTheme.Acrylic ? Color.FromArgb(182, 15, 15, 19) : Color.FromArgb(172, 10, 11, 14));
-                        _renderer.FillRoundedRect(frame, 12, scrim);
+                        _renderer.DrawRoundedRect(
+                            new RectangleF(frame.X + 1, frame.Y + 1, frame.Width - 2, frame.Height - 2), 11,
+                            Color.FromArgb(24, 255, 255, 255), 1.0f);
                     }
-                    _renderer.G.Clip = prevC;
-                }
-                if (!drewSettingsBlur)
-                {
-                    _renderer.FillRoundedRect(frame, 12, winFill);
-                    if (s.Theme == SurfaceTheme.CandyGlass)
+                    _renderer.DrawRoundedRect(frame, 12, outerEdge, 1.0f);
+
+                    if (!_swallowing && Width > 4 && Height > 4)
                     {
-                        using var candyGlow = new LinearGradientBrush(frame,
-                            Color.FromArgb(46, 225, 85, 165), Color.FromArgb(16, 120, 45, 155), LinearGradientMode.ForwardDiagonal);
-                        using var gp = CreateRoundedPath(frame, 12);
-                        _renderer.G.FillPath(candyGlow, gp);
-                    }
-                }
-                if (drewSettingsBlur)
-                {
-                    // Depth on the frosted panel: a soft top highlight falling into a
-                    // gentle bottom shade reads as glass instead of a flat dark sheet,
-                    // and the inner hairline gives the edge the same lit rim the island has.
-                    using (var sheen = new LinearGradientBrush(
-                        new RectangleF(frame.X, frame.Y, frame.Width, frame.Height),
-                        Color.Transparent, Color.Transparent, 90.0f))
-                    {
-                        sheen.InterpolationColors = new ColorBlend(3)
+                        if (_bgCacheBitmap == null || _bgCacheBitmap.Width != Width || _bgCacheBitmap.Height != Height)
                         {
-                            Colors = new[]
-                            {
-                                Color.FromArgb(30, 255, 255, 255),
-                                Color.FromArgb(0, 255, 255, 255),
-                                Color.FromArgb(40, 0, 0, 0)
-                            },
-                            Positions = new[] { 0.0f, 0.42f, 1.0f }
-                        };
-                        using var sheenPath = CreateRoundedPath(frame, 12);
-                        _renderer.G.FillPath(sheen, sheenPath);
+                            _bgCacheBitmap?.Dispose();
+                            _bgCacheBitmap = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                        }
+                        if (_renderer.CopySurfaceTo(_bgCacheBitmap))
+                        {
+                            _bgCacheBounds = Bounds;
+                            _bgCacheTheme = s.Theme;
+                            _bgCacheBlur = effectiveBlur;
+                            _bgCacheScale = _uiScale;
+                            _bgCacheMs = bgNow;
+                        }
                     }
-                    _renderer.DrawRoundedRect(
-                        new RectangleF(frame.X + 1, frame.Y + 1, frame.Width - 2, frame.Height - 2), 11,
-                        Color.FromArgb(26, 255, 255, 255), 1.0f);
                 }
-                _renderer.DrawRoundedRect(frame, 12, outerEdge, 1.0f);
 
                 // Top chrome bar: brand mark badge + bold OpenPixel + mono version + close X
                 DrawTopBarBadge(new RectangleF(18, 12, 22, 22));
@@ -772,40 +795,36 @@ namespace OpenPixel.UI
                 DrawCloseGlyph(closeBtn, Mix(Color.FromArgb(255, 158, 158, 164), Color.White, closeHover));
                 _renderer.AddHitRegion("settings-close", closeBtn, DismissWithSwallow);
 
-                // Rounded pill search field at the top of the left rail
+                // Rounded pill search field at the top of the left rail (clean standard caret, no pulsing cursor animation)
                 RectangleF searchBox = SearchFieldRect;
                 bool searchHover = _renderer.IsHovered(searchBox, _mouseX, _mouseY);
-                float searchGlow = GetHover("search", searchHover || !string.IsNullOrEmpty(_state.SettingsSearchQuery));
-                float focusGlow = GetHover("searchfocus", _searchFocused);
-                long searchNow = Environment.TickCount64;
-                float focusPulse = _searchFocused ? (0.5f + 0.5f * MathF.Sin(searchNow * 0.006f)) : 0.0f;
-                if (focusGlow > 0.01f)
-                {
-                    var glowRect = RectangleF.Inflate(searchBox, 2.5f, 2.5f);
-                    using var glowPath = CreateRoundedPath(glowRect, 18.5f);
-                    using var glowBrush = new SolidBrush(Color.FromArgb(
-                        (int)(38 * focusGlow * (0.65f + 0.35f * focusPulse)), theme.Accent));
-                    _renderer.G.FillPath(glowBrush, glowPath);
-                }
-                _renderer.FillRoundedRect(searchBox, 16, Mix(
-                    Color.FromArgb(255, 16, 16, 18), Color.FromArgb(255, 23, 23, 27), focusGlow));
-                float focusBorder = Math.Max(searchGlow, focusGlow * (0.65f + 0.35f * focusPulse));
+                bool hasQuery = !string.IsNullOrEmpty(_state.SettingsSearchQuery);
+                _renderer.FillRoundedRect(searchBox, 16, _searchFocused
+                    ? Color.FromArgb(255, 22, 22, 26)
+                    : Color.FromArgb(255, 16, 16, 18));
                 _renderer.DrawRoundedRect(searchBox, 16,
-                    Mix(Color.FromArgb(255, 42, 42, 46), theme.Accent, focusBorder),
-                    focusGlow > 0.01f ? 1.3f : 1.0f);
+                    _searchFocused ? theme.Accent : (searchHover ? Color.FromArgb(255, 68, 68, 74) : Color.FromArgb(255, 42, 42, 46)),
+                    _searchFocused ? 1.2f : 1.0f);
                 _renderer.DrawLucideIcon("search", searchBox.X + 16, searchBox.Y + 16, 11.0f,
-                    Mix(Color.FromArgb(255, 130, 130, 136), theme.TextPrimary, focusGlow), 1.4f);
-                _renderer.DrawTextStr(string.IsNullOrEmpty(_state.SettingsSearchQuery) ? "Search settings" : _state.SettingsSearchQuery,
+                    _searchFocused ? theme.TextPrimary : Color.FromArgb(255, 130, 130, 136), 1.4f);
+                string dispSearch = hasQuery ? _state.SettingsSearchQuery : "Search settings";
+                _renderer.DrawTextStr(dispSearch,
                     new RectangleF(searchBox.X + 30, searchBox.Y, searchBox.Width - 38, searchBox.Height),
-                    10.2f, false, string.IsNullOrEmpty(_state.SettingsSearchQuery)
-                        ? Mix(Color.FromArgb(255, 130, 130, 136), theme.TextPrimary, focusGlow * 0.55f)
-                        : Color.FromArgb(255, 240, 240, 242));
+                    10.2f, false, hasQuery
+                        ? Color.FromArgb(255, 240, 240, 242)
+                        : Color.FromArgb(255, 130, 130, 136));
                 if (_searchFocused)
                 {
-                    float caretBlink = 0.22f + 0.78f * (0.5f + 0.5f * MathF.Sin(searchNow * 0.008f));
+                    float caretX = searchBox.X + 31.0f;
+                    if (hasQuery)
+                    {
+                        using var f = UiFonts.Get(10.2f * _renderer.TextScaleMultiplier, false, false);
+                        float tw = _renderer.G.MeasureString(_state.SettingsSearchQuery, f, 200, StringFormat.GenericTypographic).Width;
+                        caretX = Math.Min(searchBox.Right - 10.0f, searchBox.X + 31.0f + tw + 1.0f);
+                    }
                     _renderer.FillRoundedRect(
-                        new RectangleF(searchBox.Right - 11.0f, searchBox.Y + 9.0f, 1.8f, 14.0f), 0.9f,
-                        Color.FromArgb((int)(215 * caretBlink), theme.TextPrimary));
+                        new RectangleF(caretX, searchBox.Y + 9.0f, 1.2f, 14.0f), 0.6f,
+                        Color.FromArgb(220, theme.TextPrimary));
                 }
                 _renderer.AddHitRegion("settings-search-focus", searchBox, () =>
                 {
@@ -1145,6 +1164,117 @@ namespace OpenPixel.UI
                                 if (IsHandleCreated) WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
                                 NotifyChanged();
                             });
+
+                        py += 8.0f;
+                        Section("NOTCH MODULES (REORDER & TOGGLE)", paneX, ref py, contentTheme);
+                        var modLookup = new Dictionary<PanelId, (string Name, string Sub)>
+                        {
+                            [PanelId.Music]         = ("Music",         "Now playing controls, album art & synced lyrics"),
+                            [PanelId.Web]           = ("Web",           "Quick web search & shortcuts"),
+                            [PanelId.Notifications] = ("Notifications", "Windows notifications & coding agent alerts"),
+                            [PanelId.Chat]          = ("Chat",          "Live stream chat feed"),
+                            [PanelId.Shelf]         = ("Shelf",         "Drag-and-drop file tray & recent captures"),
+                            [PanelId.Clipboard]     = ("Clipboard",     "Clipboard history & pinned snippets"),
+                            [PanelId.Widgets]       = ("Widgets",       "Clock, calendar, weather, timer & stats"),
+                            [PanelId.Controls]      = ("Controls",      "Audio, brightness & system toggles"),
+                            [PanelId.Launcher]      = ("Launcher",      "Pinned apps & quick launch grid"),
+                            [PanelId.PhoneDeck]     = ("Phone Deck",    "QR pairing & phone companion"),
+                            [PanelId.Calls]         = ("Mic",           "Microphone mute, level meter & calls"),
+                            [PanelId.Terminal]      = ("Terminal",      "Expanded inline command shell (off by default)"),
+                            [PanelId.GitHub]        = ("GitHub",        "Full-year contribution graph & year switcher (off by default)"),
+                            [PanelId.AiChat]        = ("AI Assistant",  "Direct local AI chat (off by default)"),
+                            [PanelId.AiUsage]       = ("AI Usage",      "Token & usage monitor for installed AI tools (off by default)"),
+                            [PanelId.Discord]       = ("Discord",       "Discord voice & call status (off by default)"),
+                            [PanelId.Wallpapers]    = ("Wallpapers",    "Quick wallpaper controls & desktop picker (off by default)")
+                        };
+
+                        // Build display order: enabled modules in their exact user order first, then disabled modules
+                        s.PanelOrder ??= new List<PanelId>(AppSettings.DefaultPanelOrder);
+                        var orderedPids = new List<PanelId>();
+                        foreach (var pid in s.PanelOrder)
+                            if (modLookup.ContainsKey(pid) && !orderedPids.Contains(pid)) orderedPids.Add(pid);
+                        foreach (var pid in AppSettings.AllConfigurablePanels)
+                            if (modLookup.ContainsKey(pid) && !orderedPids.Contains(pid)) orderedPids.Add(pid);
+
+                        for (int mi = 0; mi < orderedPids.Count; mi++)
+                        {
+                            PanelId capPid = orderedPids[mi];
+                            var info = modLookup[capPid];
+                            int orderPos = s.PanelOrder.IndexOf(capPid);
+                            bool on = orderPos >= 0;
+                            float rowH = 52.0f;
+
+                            if (IsRowVisible(py, rowH + 8.0f))
+                            {
+                                var rowRect = new RectangleF(paneX, py, paneW, rowH);
+                                float hover = GetHover($"ftog-mod-{capPid}", _renderer.IsHovered(rowRect, _mouseX, _mouseY));
+                                float rightPad = on ? 126.0f : 74.0f;
+                                _renderer.DrawTextStr(info.Name, new RectangleF(paneX, py + 6, paneW - rightPad, 20), 11.2f, true, Color.FromArgb(255, 245, 245, 247));
+                                _renderer.DrawTextStr(info.Sub, new RectangleF(paneX, py + 28, paneW - rightPad, 18), 9.3f, false, Color.FromArgb(255, 152, 152, 158));
+
+                                if (on)
+                                {
+                                    // Up / Down reorder buttons for enabled modules
+                                    var upBtn = new RectangleF(paneX + paneW - 114.0f, py + 13.0f, 26.0f, 24.0f);
+                                    var dnBtn = new RectangleF(paneX + paneW - 84.0f, py + 13.0f, 26.0f, 24.0f);
+                                    bool canUp = orderPos > 0;
+                                    bool canDn = orderPos < s.PanelOrder.Count - 1;
+                                    _renderer.FillRoundedRect(upBtn, 6, Color.FromArgb(canUp ? 28 : 12, 255, 255, 255));
+                                    _renderer.DrawTextStr("↑", upBtn, 10.5f, true, Color.FromArgb(canUp ? 235 : 80, 255, 255, 255), hAlign: StringAlignment.Center);
+                                    _renderer.FillRoundedRect(dnBtn, 6, Color.FromArgb(canDn ? 28 : 12, 255, 255, 255));
+                                    _renderer.DrawTextStr("↓", dnBtn, 10.5f, true, Color.FromArgb(canDn ? 235 : 80, 255, 255, 255), hAlign: StringAlignment.Center);
+                                    if (ControlVisible(upBtn) && canUp)
+                                    {
+                                        int pos = orderPos;
+                                        _renderer.AddHitRegion($"mod-up-{capPid}", upBtn, () =>
+                                        {
+                                            (s.PanelOrder[pos - 1], s.PanelOrder[pos]) = (s.PanelOrder[pos], s.PanelOrder[pos - 1]);
+                                            NotifyChanged();
+                                        });
+                                    }
+                                    if (ControlVisible(dnBtn) && canDn)
+                                    {
+                                        int pos = orderPos;
+                                        _renderer.AddHitRegion($"mod-dn-{capPid}", dnBtn, () =>
+                                        {
+                                            (s.PanelOrder[pos + 1], s.PanelOrder[pos]) = (s.PanelOrder[pos], s.PanelOrder[pos + 1]);
+                                            NotifyChanged();
+                                        });
+                                    }
+                                }
+
+                                const float swW = 46.0f, swH = 26.0f;
+                                var swRect = new RectangleF(paneX + paneW - swW, py + 12.0f, swW, swH);
+                                DrawSwitch(swRect.X, swRect.Y, swW, swH, GetToggle($"mod-{capPid}", on), hover, contentTheme, true);
+                                if (ControlVisible(swRect))
+                                {
+                                    _renderer.AddHitRegion($"mod-tog-{capPid}", swRect, () =>
+                                    {
+                                        if (s.PanelOrder.Contains(capPid))
+                                        {
+                                            s.PanelOrder.RemoveAll(p => p == capPid);
+                                            if (_state.ActivePanel == capPid && s.PanelOrder.Count > 0)
+                                                _state.SelectPanel(s.PanelOrder[0]);
+                                        }
+                                        else
+                                        {
+                                            s.PanelOrder.Add(capPid);
+                                        }
+                                        _toggleTarget[$"mod-{capPid}"] = s.PanelOrder.Contains(capPid) ? 1.0f : 0.0f;
+                                        NotifyChanged();
+                                    });
+                                }
+                                _renderer.DrawLine(paneX, py + rowH, paneX + paneW, py + rowH, Color.FromArgb(255, 30, 30, 32), 1.0f);
+                            }
+                            py += rowH + 8.0f;
+                        }
+                        SmallButton("Reset modules to defaults", paneX, py + 4.0f, 200.0f, contentTheme, () =>
+                        {
+                            s.PanelOrder = new List<PanelId>(AppSettings.DefaultPanelOrder);
+                            if (!s.PanelOrder.Contains(_state.ActivePanel)) _state.SelectPanel(PanelId.Music);
+                            NotifyChanged();
+                        });
+                        py += 44.0f;
                         break;
                     }
 
@@ -1395,6 +1525,29 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Wallpaper:
                     {
+                        Section("DESKTOP WALLPAPER PICKER", paneX, ref py, contentTheme);
+                        if (IsRowVisible(py, 68.0f))
+                        {
+                            string wpKey = string.IsNullOrWhiteSpace(s.HotkeyWallpaperPicker) ? "Ctrl+Alt+W" : s.HotkeyWallpaperPicker;
+                            _renderer.DrawTextStr("Interactive home screen picker", new RectangleF(paneX, py + 4, paneW - 290, 20), 11.4f, true, contentTheme.TextPrimary);
+                            _renderer.DrawTextStr($"Transparent Matuwall-style floating carousel · Shortcut: {wpKey} (←/→ browse, Enter apply, Esc close)",
+                                new RectangleF(paneX, py + 24, paneW - 290, 32), 9.2f, false, contentTheme.TextMuted, noWrap: false);
+                            AccentButton("Open picker", paneX + paneW - 282, py + 12, 96, contentTheme, IslandMainForm.ToggleWallpaperPicker);
+                            SmallButton("Hotkey", paneX + paneW - 180, py + 13, 86, contentTheme, () =>
+                            {
+                                string next = TextPromptForm.Ask("Wallpaper picker shortcut",
+                                    "Global hotkey (e.g. Ctrl+Alt+W, Alt+W, F9):", wpKey);
+                                if (!string.IsNullOrWhiteSpace(next))
+                                {
+                                    s.HotkeyWallpaperPicker = next.Trim();
+                                    IslandMainForm.ReRegisterGlobalHotkeys();
+                                    NotifyChanged();
+                                }
+                            });
+                            SmallButton("Folder", paneX + paneW - 88, py + 13, 84, contentTheme, () => FeatureActions.PickWallpaperFolder(_state));
+                        }
+                        py += 70.0f;
+
                         Section("LIVE WALLPAPER", paneX, ref py, contentTheme);
                         FlatToggleRow(
                             "Play a live wallpaper",
@@ -1689,6 +1842,56 @@ namespace OpenPixel.UI
                             py += 46.0f;
                         }
                         py += 8.0f;
+
+                        Section("RADIAL FILE CONVERTER", paneX, ref py, contentTheme);
+                        FlatToggleRow(
+                            "Enable radial file converter",
+                            "Select a file in Windows File Explorer and hold your shortcut to open the GTA-style conversion wheel.",
+                            paneX, ref py, paneW, s.RadialConverterEnabled, "radial-conv", contentTheme, 56.0f, true, () =>
+                            {
+                                s.RadialConverterEnabled = !s.RadialConverterEnabled;
+                                NotifyChanged();
+                            });
+                        string radialKey = string.IsNullOrWhiteSpace(s.HotkeyRadialConverter) ? "Fn" : s.HotkeyRadialConverter;
+                        if (IsRowVisible(py, 58.0f))
+                        {
+                            _renderer.DrawTextStr("Hold shortcut key", new RectangleF(paneX, py + 4, paneW - 220, 20), 11.2f, true, contentTheme.TextPrimary);
+                            _renderer.DrawTextStr($"Current: {radialKey} (Fn also accepts Alt+Q on laptops where Fn is hardware-locked)",
+                                new RectangleF(paneX, py + 24, paneW - 220, 28), 9.2f, false, contentTheme.TextMuted, noWrap: false);
+                            SmallButton("Change key", paneX + paneW - 210, py + 10, 98, contentTheme, () =>
+                            {
+                                string next = TextPromptForm.Ask("Radial converter shortcut",
+                                    "Hold key or shortcut (e.g. Fn, Alt+Q, F8, Ctrl+Alt+C):", radialKey);
+                                if (!string.IsNullOrWhiteSpace(next))
+                                {
+                                    s.HotkeyRadialConverter = next.Trim();
+                                    NotifyChanged();
+                                }
+                            });
+                            SmallButton("Test wheel", paneX + paneW - 104, py + 10, 100, contentTheme, () =>
+                            {
+                                IslandMainForm.ShowRadialConverterDemo();
+                            });
+                        }
+                        py += 60.0f;
+                        FlatSliderRow("Image output quality", "Used for JPG, JPEG, and WEBP conversions.",
+                            $"{s.FileConversionQuality}%", paneX, ref py, paneW,
+                            (Math.Clamp(s.FileConversionQuality, 40, 100) - 40.0f) / 60.0f, "conv-qual", contentTheme,
+                            n => { s.FileConversionQuality = Math.Clamp((int)MathF.Round(40 + n * 60), 40, 100); NotifyChanged(); });
+                        if (IsRowVisible(py, 44.0f))
+                        {
+                            string outDir = string.IsNullOrWhiteSpace(s.FileConversionOutputFolder) ? "Same folder as source file" : s.FileConversionOutputFolder;
+                            string ffmpegStatus = string.IsNullOrEmpty(FileConversionService.FindFfmpeg()) ? "FFmpeg: not found (video needs winget install Gyan.FFmpeg)" : "FFmpeg: ready for video conversions";
+                            _renderer.DrawTextStr("Output: " + outDir, new RectangleF(paneX, py + 2, paneW - 190, 18), 9.4f, false, contentTheme.TextPrimary);
+                            _renderer.DrawTextStr(ffmpegStatus, new RectangleF(paneX, py + 21, paneW - 190, 16), 8.6f, false, contentTheme.TextMuted);
+                            SmallButton("Folder", paneX + paneW - 178, py + 5, 84, contentTheme, () => FeatureActions.PickConversionOutput(_state));
+                            SmallButton("Reset", paneX + paneW - 88, py + 5, 84, contentTheme, () =>
+                            {
+                                s.FileConversionOutputFolder = "";
+                                NotifyChanged();
+                            });
+                        }
+                        py += 48.0f;
 
                         Section("TASKBAR & WALLPAPER", paneX, ref py, contentTheme);
                         ToggleCard("OpenPixel bottom taskbar", "Start, pinned apps, tray icons and clock", paneX, ref py, paneW,
@@ -2133,18 +2336,28 @@ namespace OpenPixel.UI
         // --------------------------------------------------------------------
         // Controls
         // --------------------------------------------------------------------
+        private bool IsRowVisible(float top, float height)
+            => top + height >= _viewTop - 6.0f && top <= _viewBottom + 6.0f;
+
         private void Section(string title, float x, ref float y, ThemeSpec theme)
         {
-            _renderer.DrawTextStr(title, new RectangleF(x, y, 360, 14), 8.2f, false, Color.FromArgb(255, 118, 118, 124), mono: true);
-            y += 18.0f;
-            _renderer.DrawLine(x, y, x + (LogicalWidth - ContentLeft - 32.0f), y, Color.FromArgb(255, 30, 30, 32), 1.0f);
-            y += 10.0f;
+            if (IsRowVisible(y, 28.0f))
+            {
+                _renderer.DrawTextStr(title, new RectangleF(x, y, 360, 14), 8.2f, false, Color.FromArgb(255, 118, 118, 124), mono: true);
+                _renderer.DrawLine(x, y + 18.0f, x + (LogicalWidth - ContentLeft - 32.0f), y + 18.0f, Color.FromArgb(255, 30, 30, 32), 1.0f);
+            }
+            y += 28.0f;
         }
 
         private void FlatToggleRow(
             string title, string sub, float x, ref float y, float w,
             bool value, string key, ThemeSpec theme, float rowH, bool enabled, Action onToggle)
         {
+            if (!IsRowVisible(y, rowH + 8.0f))
+            {
+                y += rowH + 8.0f;
+                return;
+            }
             var row = new RectangleF(x, y, w, rowH);
             float hover = enabled ? GetHover($"ftog-{key}", _renderer.IsHovered(row, _mouseX, _mouseY)) : 0.0f;
             if (!enabled)
@@ -2184,6 +2397,11 @@ namespace OpenPixel.UI
         {
             bool hasSub = !string.IsNullOrEmpty(sub);
             float rowH = hasSub ? 66.0f : 44.0f;
+            if (!IsRowVisible(y, rowH + 8.0f))
+            {
+                y += rowH + 8.0f;
+                return;
+            }
             float leftW = hasSub ? w * 0.48f : 150.0f;
 
             _renderer.DrawTextStr(title, new RectangleF(x, y + (hasSub ? 6 : 10), leftW, 20), 11.2f, true, Color.FromArgb(255, 245, 245, 247));
@@ -2731,16 +2949,20 @@ namespace OpenPixel.UI
         private void Card(float y, float h, float x, float w, Color bg, Color border)
         {
             // Flat borderless section layout matching OpenPixel Settings (step_160_shot_1)
-            if (h <= 2.0f) return;
+            if (h <= 2.0f || !IsRowVisible(y + h, 2.0f)) return;
             _renderer.DrawLine(x, y + h, x + w, y + h, Color.FromArgb(24, 255, 255, 255), 1.0f);
         }
 
         private void Hairline(float x, float y, float w, Color color, ThemeSpec theme)
-            => _renderer.DrawLine(x, y, x + w, y, color, 1.0f);
+        {
+            if (!IsRowVisible(y, 2.0f)) return;
+            _renderer.DrawLine(x, y, x + w, y, color, 1.0f);
+        }
 
         private void ToggleCard(string title, string sub, float x, ref float y, float w, bool value, string key,
             Color bg, Color border, ThemeSpec theme, Action onToggle)
         {
+            if (!IsRowVisible(y, 60.0f)) { y += 60.0f; return; }
             var card = new RectangleF(x, y, w, 56);
             float hover = GetHover($"tcard-{key}", _renderer.IsHovered(card, _mouseX, _mouseY));
             if (hover > 0.01f)
@@ -2763,6 +2985,7 @@ namespace OpenPixel.UI
         private void ToggleRow(string title, string sub, float x, ref float y, float w, bool value, string key,
             ThemeSpec theme, Action onToggle)
         {
+            if (!IsRowVisible(y, ToggleRowH)) { y += ToggleRowH; return; }
             var row = new RectangleF(x, y, w, 44);
             float hover = GetHover($"trow-{key}", _renderer.IsHovered(row, _mouseX, _mouseY));
             if (hover > 0.01f)
@@ -2814,6 +3037,7 @@ namespace OpenPixel.UI
         private void Slider(string label, string value, float x, ref float y, float w, float norm01, string key,
             ThemeSpec theme, Action<float> onSlide)
         {
+            if (!IsRowVisible(y, SliderH)) { y += SliderH; return; }
             var row = new RectangleF(x, y, w, SliderH);
             float hover = GetHover($"sld-{key}", _renderer.IsHovered(row, _mouseX, _mouseY));
             _renderer.DrawTextStr(label, new RectangleF(x, y + 2, 170, 22), 11.5f, true, theme.TextPrimary);
@@ -2853,6 +3077,7 @@ namespace OpenPixel.UI
         private void Segmented(string label, string sub, float x, ref float y, float w, string[] items, int activeIdx, string key,
             ThemeSpec theme, Action<int> onSelect)
         {
+            if (!IsRowVisible(y, SegH)) { y += SegH; return; }
             _renderer.DrawTextStr(label, new RectangleF(x, y + 2, 160, 20), 11.5f, true, theme.TextPrimary);
             _renderer.DrawTextStr(sub, new RectangleF(x, y + 20, 180, 14), 9.0f, false, theme.TextFaint);
             float segL = x + 186.0f;
@@ -2899,6 +3124,7 @@ namespace OpenPixel.UI
 
         private void AccentButton(string label, float x, float y, float w, ThemeSpec theme, Action onClick)
         {
+            if (!IsRowVisible(y, 32.0f)) return;
             var rect = new RectangleF(x, y, w, 32);
             float hover = GetHover($"btn-{label}", _renderer.IsHovered(rect, _mouseX, _mouseY));
             _renderer.FillRoundedRect(rect, 9, Mix(theme.Accent, Color.White, hover * 0.35f));
@@ -2908,6 +3134,7 @@ namespace OpenPixel.UI
 
         private void SmallButton(string label, float x, float y, float w, ThemeSpec theme, Action onClick)
         {
+            if (!IsRowVisible(y, 30.0f)) return;
             var rect = new RectangleF(x, y, w, 30);
             float hover = GetHover($"btn-{label}", _renderer.IsHovered(rect, _mouseX, _mouseY));
             _renderer.FillRoundedRect(rect, 8, Color.FromArgb((int)(22 + 14 * hover), 255, 255, 255));
@@ -3039,10 +3266,16 @@ namespace OpenPixel.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            bool wasDraggingTitle = _draggingTitlebar;
             _draggingTitlebar = false;
             _draggingWheel = false;
             _draggingValBar = false;
             Capture = false;
+            if (wasDraggingTitle)
+            {
+                _bgCacheBounds = Rectangle.Empty;
+                RequestRender();
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -3053,9 +3286,11 @@ namespace OpenPixel.UI
                 _saveTimer.Dispose();
                 _animTimer.Dispose();
                 _wheelBitmap?.Dispose();
+                _bgCacheBitmap?.Dispose();
                 try { _widgetPreviewForm?.Dispose(); } catch { }
                 _widgetPreviewForm = null;
                 _wheelBitmap = null;
+                _bgCacheBitmap = null;
                 _renderer.Dispose();
             }
             base.Dispose(disposing);

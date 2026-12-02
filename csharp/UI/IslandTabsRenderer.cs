@@ -17,7 +17,7 @@ namespace OpenPixel.UI
     // - Includes built-in Calendar in the Island view (0.5.92)
     // - Includes Free Buff coding agent integration & zero-placeholder empty states
     // ========================================================================
-    public static class IslandTabsRenderer
+    public static partial class IslandTabsRenderer
     {
         private static long _lastCapturesScanMs;
         private static List<string> _recentCaptures = new();
@@ -81,6 +81,17 @@ namespace OpenPixel.UI
         {
             var s = state.Settings;
 
+            // Reliably auto-hide over ANY fullscreen app (fullscreen browsers/YouTube/VLC/presentations)
+            if (state.IsAnyFullscreenApp && !state.IsFullscreenGameActive && !state.IslandOpen && !state.ToastActive)
+            {
+                outLeft = (canvasW - 10.0f) * 0.5f;
+                outTop = -100.0f;
+                outW = 0.0f;
+                outH = 0.0f;
+                outRadius = 0.0f;
+                return;
+            }
+
             // Disableable Game Overlay Mode Handling
             if (state.IsFullscreenGameActive && !state.IslandOpen && !state.ToastActive)
             {
@@ -124,7 +135,7 @@ namespace OpenPixel.UI
                 normalPillW = 276.0f;
             }
 
-            float pillBaseW = normalPillW + (174.0f - normalPillW) * slimT;
+            float pillBaseW = normalPillW + (154.0f - normalPillW) * slimT;
             // A notch-shaped pill gets a little more body than the floating island so
             // it reads as a deliberate notch rather than a thin strip. This only
             // affects the resting/collapsed shape: openT blends to the same card.
@@ -135,7 +146,7 @@ namespace OpenPixel.UI
             {
                 normalPillH = 46.0f * (s.PillSizePercent / 100.0f);
             }
-            float pillH = normalPillH + (10.0f - normalPillH) * slimT;
+            float pillH = normalPillH + (5.5f - normalPillH) * slimT;
 
             // If ActivePanel was mutated directly outside SelectPanel (e.g. drag-drop,
             // snapshots, or tests) while PanelSpring is settled at 100, sync ShownPanel.
@@ -146,8 +157,13 @@ namespace OpenPixel.UI
 
             // The hero demo keeps one 400 DIP card for every tab, and resizes height
             // smoothly via SPRING.close once the outgoing panel fades out and ShownPanel swaps.
-            float targetCardW = DipMetrics.CardW;
             PanelId shownPanel = state.ShownPanel;
+            float targetCardW = shownPanel switch
+            {
+                PanelId.Terminal => DipMetrics.CardWTerminal,
+                PanelId.GitHub => DipMetrics.CardWGitHub,
+                _ => DipMetrics.CardW
+            };
             float targetCardH = ThemeSpec.GetExpandedHeight(shownPanel);
             if (shownPanel == PanelId.Music && state.ShowLyricsInIsland)
             {
@@ -245,6 +261,17 @@ namespace OpenPixel.UI
                         s.GlassBlurRadius, s.Theme, radius * r.DpiScale, flare * r.DpiScale,
                         reuseWithoutCaptureMs: glassRefreshMs,
                         minRefreshIntervalMs: glassRefreshMs);
+                    if (drewGlass)
+                    {
+                        // Adaptive Apple-style Liquid Glass legibility scrim: stays clear on dark
+                        // backgrounds and smoothly darkens over white/bright windows so Terminal,
+                        // GitHub, Music, and every notch tab remain effortlessly readable.
+                        int minScrim = state.IslandOpen ? 42 : 22;
+                        int maxScrim = state.IslandOpen ? 186 : 158;
+                        r.ApplyAdaptiveGlassLegibilityScrim(
+                            new RectangleF(left - 20, top - 20, width + 40, height + 40),
+                            1.0f, s.Theme, minScrim, maxScrim);
+                    }
                 }
 
                 if (!drewGlass)
@@ -369,23 +396,15 @@ namespace OpenPixel.UI
             if (state.Settings.ReduceMotion) { offsetX = 0.0f; scale = 1.0f; fade = 1.0f; return; }
             float t = timeSec - state.SwapAtSec;
             int dir = state.SwapDir >= 0 ? 1 : -1;
-            if (t >= 0.0f && t < 0.14f)
+            // Single-step smooth slide + crossfade (no double-flip or vanish-reappear)
+            if (t >= 0.0f && t < 0.24f)
             {
-                float u = t / 0.14f;
-                float easeIn = u * u * u;
-                offsetX = -dir * 18.0f * easeIn;
-                scale = 1.0f - 0.12f * easeIn;
-                fade = 1.0f - easeIn;
-                return;
-            }
-            if (t >= 0.14f && t < 0.42f)
-            {
-                float u = (t - 0.14f) / 0.28f;
+                float u = t / 0.24f;
                 float inv = 1.0f - u;
-                float easeOut = 1.0f - inv * inv * inv; // Smooth cubic swoosh, zero double-flip/bounce
-                offsetX = dir * 20.0f * (1.0f - easeOut);
-                scale = 0.90f + 0.10f * easeOut;
-                fade = easeOut;
+                float easeOut = 1.0f - inv * inv * inv;
+                offsetX = dir * 12.0f * (1.0f - easeOut);
+                scale = 0.94f + 0.06f * easeOut;
+                fade = 0.25f + 0.75f * easeOut;
                 return;
             }
             offsetX = 0.0f;
@@ -424,6 +443,21 @@ namespace OpenPixel.UI
             float t = timeSec - kickSec;
             if (t < 0.0f || t > 0.45f) return 0.0f;
             return t < 0.06f ? (t / 0.06f) : MathF.Exp(-(t - 0.06f) / 0.09f) * MathF.Cos((t - 0.06f) * 18.0f);
+        }
+
+        private static bool IsLocalMediaFile(MediaSessionState media)
+        {
+            if (media == null || !media.HasSession) return false;
+            string t = (media.Title ?? "").Trim().ToLowerInvariant();
+            if (t.EndsWith(".mp3") || t.EndsWith(".mp4") || t.EndsWith(".mkv") || t.EndsWith(".wav") ||
+                t.EndsWith(".flac") || t.EndsWith(".m4a") || t.EndsWith(".aac") || t.EndsWith(".ogg") ||
+                t.EndsWith(".avi") || t.EndsWith(".mov") || t.EndsWith(".webm") || t.EndsWith(".wmv"))
+                return true;
+            string app = (media.SourceAppId ?? "").ToLowerInvariant();
+            if ((app.Contains("vlc") || app.Contains("zunevideo") || app.Contains("wmplayer") || app.Contains("mpv")) &&
+                string.IsNullOrWhiteSpace(media.Artist))
+                return true;
+            return false;
         }
 
         private static Color AlbumArtistTint(Color dom, Color fallback)
@@ -844,16 +878,19 @@ namespace OpenPixel.UI
             LiquidGlassRenderer r, GlobalAppState state,
             float cardLeft, float cardTop, float cardWidth, ThemeSpec theme, Action onOpenSettings)
         {
-            string[] icons = { "music", "globe", "bell", "message-circle", "folder", "clipboard", "layout-grid", "sliders-horizontal", "grip-horizontal", "headphones", "smartphone" };
+            string[] icons = { "music", "globe", "bell", "message-circle", "folder", "clipboard", "layout-grid", "sliders-horizontal", "grip-horizontal", "headphones", "smartphone", "terminal", "github", "chatgpt", "cpu", "gamepad", "file-text", "image" };
             var order = state.Settings.PanelOrder;
-            int count = order.Count;
-            const float spacing = 21.0f;
+            int actualCount = order?.Count ?? 0;
+            int count = Math.Max(1, actualCount);
+            // The tab row has to stay inside a card the user can shrink to 70%.
+            float spacing = Math.Clamp((cardWidth - 34.0f) / count, 15.5f, 21.0f);
             float tabStart = cardWidth * 0.5f - (count * spacing + 10.0f) * 0.5f;
             float tabY = cardTop + 13.0f;
             float gearX = cardLeft + tabStart + count * spacing + 10.0f;
+            bool showMicDot = state.Sensors.MicActive && tabStart > 28.0f;
 
             // Top-left green (or red if muted) active mic indicator circle with hover source label
-            if (state.Sensors.MicActive)
+            if (showMicDot)
             {
                 Color micDotCol = state.GlobalMicMuted ? Color.FromArgb(255, 255, 69, 58) : Color.FromArgb(255, 48, 209, 88);
                 var micDotRect = new RectangleF(cardLeft + 12.0f, tabY - 7.0f, 14.0f, 14.0f);
@@ -871,7 +908,7 @@ namespace OpenPixel.UI
                 }
             }
 
-            for (int i = 0; i < count; ++i)
+            for (int i = 0; i < actualCount; ++i)
             {
                 PanelId pid = order[i];
                 float cx = cardLeft + tabStart + i * spacing;
@@ -881,7 +918,7 @@ namespace OpenPixel.UI
                 Color iconCol = isActive
                     ? theme.TextPrimary
                     : Color.FromArgb(102, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B);
-                r.DrawLucideIcon(icons[idx], cx, tabY, 15.0f, iconCol, 1.75f);
+                r.DrawLucideIcon(icons[idx], cx, tabY, spacing < 18.0f ? 13.0f : 15.0f, iconCol, 1.75f);
 
                 if (isActive)
                 {
@@ -1035,10 +1072,10 @@ namespace OpenPixel.UI
                     bool drewSourceIcon = false;
                     if (sourceIcon != null)
                     {
-                        r.FillRoundedRect(new RectangleF(bx, by, bw, bw), 8.0f * bs, Color.FromArgb(248, 255, 255, 255));
+                        // Transparent badge blending cleanly into the dark notch (no solid white box)
                         try
                         {
-                            float iconPad = 2.5f * bs;
+                            float iconPad = 1.5f * bs;
                             r.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             r.G.PixelOffsetMode = PixelOffsetMode.HighQuality;
                             r.G.DrawImage(sourceIcon, bx + iconPad, by + iconPad, bw - iconPad * 2.0f, bw - iconPad * 2.0f);
@@ -1140,8 +1177,12 @@ namespace OpenPixel.UI
                     double remain = Math.Max(0.0, state.Media.DurationSec - state.Media.PositionSec);
                     r.DrawTextStr("-" + FormatTimeSec(remain), new RectangleF(L + width - 70.0f, top + 139.0f - 10.0f, 48.0f, 18), 11.2f, false, timeCol, mono: true, hAlign: StringAlignment.Far);
 
-                    // volume + Loop button (for Spotify, YouTube, and any active media) centered under progress bar
-                    float vx = L + width * 0.5f - 84.0f;
+                    // volume + Loop + Lyrics + Palette cleanly laid out in the bottom control bar
+                    // (completely below the top tab bar so nothing ever overlaps Settings gear or tabs!)
+                    bool isLocalMedia = IsLocalMediaFile(state.Media);
+                    if (isLocalMedia && state.ShowLyricsInIsland) state.ShowLyricsInIsland = false;
+
+                    float vx = L + 74.0f;
                     var muteBtn = new RectangleF(vx - 3.0f, top + 128.0f, 24.0f, 22.0f);
                     float muteHov = EaseHover(state, "m-mute", r.IsHovered(muteBtn, state.PointerDipX, state.PointerDipY));
                     bool muted = state.MasterOutputMuted;
@@ -1149,17 +1190,17 @@ namespace OpenPixel.UI
                     r.DrawLucideIcon(level <= 0.001f ? "volume-x" : level > 0.5f ? "volume-2" : "volume1",
                         vx + 9.0f, top + 139.0f, 15.0f,
                         Color.FromArgb((int)((0.78f + 0.22f * muteHov) * 255), musicInk.R, musicInk.G, musicInk.B));
-                    var volTrack = new RectangleF(vx + 24.0f, top + 130.0f, 84.0f, 18.0f);
+                    var volTrack = new RectangleF(vx + 24.0f, top + 130.0f, 76.0f, 18.0f);
                     float vk = EaseHover(state, "m-vol", r.IsHovered(volTrack, state.PointerDipX, state.PointerDipY));
                     float vh = 3.2f + 3.0f * vk;
-                    r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, 84.0f, vh), vh * 0.5f,
+                    r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, 76.0f, vh), vh * 0.5f,
                         Color.FromArgb(62, musicInk.R, musicInk.G, musicInk.B));
                     if (level > 0.0f)
-                        r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, Math.Max(vh, 84.0f * level), vh), vh * 0.5f, musicInk);
+                        r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, Math.Max(vh, 76.0f * level), vh), vh * 0.5f, musicInk);
                     r.AddHitRegion("m-vol", volTrack, null, normX => WindowsSystemHooks.SetMasterVolume(state, normX * 100.0f, showPopup: false));
                     r.AddHitRegion("m-mute", muteBtn, () => WindowsSystemHooks.ToggleMasterOutputMute(state, showPopup: false));
 
-                    // Loop track pill button (works on Spotify, YouTube, YouTube Music, and all sessions)
+                    // Loop track pill button
                     var loopBtn = new RectangleF(volTrack.Right + 10.0f, top + 128.0f, 52.0f, 22.0f);
                     float loopHov = EaseHover(state, "m-loop", r.IsHovered(loopBtn, state.PointerDipX, state.PointerDipY));
                     bool loopOn = state.MediaLoopEnabled;
@@ -1170,44 +1211,39 @@ namespace OpenPixel.UI
                     r.DrawTextStr(loopOn ? "\u21BB On" : "\u21BB Loop", loopBtn, 10.0f, true, loopTxtCol, hAlign: StringAlignment.Center);
                     r.AddHitRegion("m-loop", loopBtn, () => state.MediaLoopEnabled = !state.MediaLoopEnabled);
 
-                    // palette button in the top-right corner: album colors behind the card, on or off
+                    // Palette button (album gradient toggle) positioned in the bottom control row, clear of the tab bar
                     bool albumBg = s.CardBackground == CardBackgroundMode.AlbumColours;
-                    float palX = left + width - 34.0f;
-                    var palBtn = new RectangleF(palX, top + 7.0f, 24.0f, 24.0f);
+                    float palX = loopBtn.Right + 8.0f;
+                    var palBtn = new RectangleF(palX, top + 127.0f, 24.0f, 24.0f);
                     float palHov = EaseHover(state, "m-pal", r.IsHovered(palBtn, state.PointerDipX, state.PointerDipY));
                     if (albumBg)
                     {
-                        r.FillRoundedRect(palBtn, 8.0f, Color.FromArgb((int)((0.12f + 0.1f * palHov) * 255), 255, 255, 255));
+                        r.FillRoundedRect(palBtn, 8.0f, Color.FromArgb((int)((0.16f + 0.1f * palHov) * 255), 255, 255, 255));
                     }
                     else
                     {
                         if (palHov > 0.003f)
-                            r.FillRoundedRect(palBtn, 8.0f, Color.FromArgb((int)(0.12f * palHov * 255), 255, 255, 255));
-                        using var palPen = new Pen(Color.FromArgb((int)(0.165f * 255), theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
-                        r.G.DrawPath(palPen, RoundedRectPath(new RectangleF(palX + 0.5f, top + 7.5f, 23.0f, 23.0f), 7.5f));
+                            r.FillRoundedRect(palBtn, 8.0f, Color.FromArgb((int)(0.14f * palHov * 255), 255, 255, 255));
+                        using var palPen = new Pen(Color.FromArgb((int)(0.18f * 255), musicInk.R, musicInk.G, musicInk.B), 1.0f);
+                        r.G.DrawPath(palPen, RoundedRectPath(new RectangleF(palX + 0.5f, palBtn.Y + 0.5f, 23.0f, 23.0f), 7.5f));
                     }
-                    r.DrawLucideIcon("palette", palX + 12.0f, top + 19.0f, 15.0f,
-                        albumBg ? theme.TextPrimary
-                                : Color.FromArgb(128, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
-                    Color dotCol = albumBg ? strong : Color.FromArgb(64, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B);
-                    using (var dotBrush = new SolidBrush(dotCol))
-                    {
-                        foreach (var d in new[] { new PointF(13.5f, 6.5f), new PointF(17.5f, 10.5f), new PointF(8.5f, 7.5f), new PointF(6.5f, 12.5f) })
-                            r.G.FillEllipse(dotBrush, palX + 12.0f + (d.X - 12.0f) * 0.625f - 1.06f,
-                                top + 19.0f + (d.Y - 12.0f) * 0.625f - 1.06f, 2.12f, 2.12f);
-                    }
+                    r.DrawLucideIcon("palette", palX + 12.0f, palBtn.Y + 12.0f, 14.0f,
+                        albumBg ? musicInk : Color.FromArgb(148, musicInk.R, musicInk.G, musicInk.B));
                     r.AddHitRegion("m-pal", palBtn, () =>
                     {
                         s.CardBackground = albumBg ? CardBackgroundMode.Plain : CardBackgroundMode.AlbumColours;
                         ConfigManager.SaveAtomic(state);
                     });
 
-                    // lyrics button tucked neatly left of palette, well clear of the top tab bar's Settings gear
-                    var lyrBtn = new RectangleF(palX - 30.0f, top + 7.0f, 24.0f, 24.0f);
-                    r.FillRoundedRect(lyrBtn, 8.0f, state.ShowLyricsInIsland ? theme.Accent : Color.FromArgb(26, 255, 255, 255));
-                    r.DrawLucideIcon("message-circle", lyrBtn.X + 12.0f, lyrBtn.Y + 12.0f, 13.0f,
-                        state.ShowLyricsInIsland ? ThemeSpec.AdaptiveInkForBackground(theme.Accent) : theme.TextPrimary);
-                    r.AddHitRegion("music-lyrics", lyrBtn, () => state.ShowLyricsInIsland = !state.ShowLyricsInIsland);
+                    // Lyrics button (hidden completely when playing local .mp3/.mp4 files)
+                    if (!isLocalMedia)
+                    {
+                        var lyrBtn = new RectangleF(palBtn.Right + 6.0f, top + 127.0f, 24.0f, 24.0f);
+                        r.FillRoundedRect(lyrBtn, 8.0f, state.ShowLyricsInIsland ? theme.Accent : Color.FromArgb(28, musicInk.R, musicInk.G, musicInk.B));
+                        r.DrawLucideIcon("message-circle", lyrBtn.X + 12.0f, lyrBtn.Y + 12.0f, 13.0f,
+                            state.ShowLyricsInIsland ? ThemeSpec.AdaptiveInkForBackground(theme.Accent) : musicInk);
+                        r.AddHitRegion("music-lyrics", lyrBtn, () => state.ShowLyricsInIsland = !state.ShowLyricsInIsland);
+                    }
 
                     if (state.ShowLyricsInIsland)
                     {
@@ -2538,6 +2574,27 @@ namespace OpenPixel.UI
                     r.AddHitRegion("calls-cam", camBtn, () => { try { Process.Start(new ProcessStartInfo("microsoft.windows.camera:") { UseShellExecute = true }); } catch { } });
                     break;
                 }
+                case PanelId.Terminal:
+                    RenderTerminalPanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
+                case PanelId.GitHub:
+                    RenderGitHubPanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
+                case PanelId.AiChat:
+                    RenderAiChatPanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
+                case PanelId.AiUsage:
+                    RenderAiUsagePanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
+                case PanelId.Discord:
+                    RenderDiscordPanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
+                case PanelId.Files:
+                    RenderFilesPanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
+                case PanelId.Wallpapers:
+                    RenderWallpapersPanel(r, state, bodyLeft, bodyTop, bodyW, theme, timeSec);
+                    break;
             }
         }
 

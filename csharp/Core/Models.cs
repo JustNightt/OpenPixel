@@ -11,6 +11,8 @@ namespace OpenPixel.Core
         public const float PillH = 40.0f;
         public const float RecPillW = 292.0f;
         public const float CardW = 456.0f;
+        public const float CardWTerminal = 640.0f;
+        public const float CardWGitHub = 680.0f;
         public const float FlareR = 12.0f;
         public const float TopOffsetIsland = 6.0f;
         public const float TopOffsetNotch = 0.0f;
@@ -25,6 +27,13 @@ namespace OpenPixel.Core
         public const float HControls = 238.0f;
         public const float HNotifications = 262.0f;
         public const float HWeb = 248.0f;
+        public const float HTerminal = 390.0f;
+        public const float HGitHub = 296.0f;
+        public const float HAiChat = 344.0f;
+        public const float HAiUsage = 308.0f;
+        public const float HDiscord = 268.0f;
+        public const float HFiles = 300.0f;
+        public const float HWallpapers = 300.0f;
     }
 
     public enum IslandShape { Island = 0, Notch = 1 }
@@ -83,7 +92,14 @@ namespace OpenPixel.Core
         Controls = 7,
         Launcher = 8,
         Calls = 9,
-        PhoneDeck = 10
+        PhoneDeck = 10,
+        Terminal = 11,
+        GitHub = 12,
+        AiChat = 13,
+        AiUsage = 14,
+        Discord = 15,
+        Files = 16,
+        Wallpapers = 17
     }
 
     public enum ClipboardCategory
@@ -392,6 +408,13 @@ namespace OpenPixel.Core
             PanelId.Launcher => DipMetrics.HLauncher,
             PanelId.Calls => DipMetrics.HCalls,
             PanelId.PhoneDeck => 218.0f,
+            PanelId.Terminal => DipMetrics.HTerminal,
+            PanelId.GitHub => DipMetrics.HGitHub,
+            PanelId.AiChat => DipMetrics.HAiChat,
+            PanelId.AiUsage => DipMetrics.HAiUsage,
+            PanelId.Discord => DipMetrics.HDiscord,
+            PanelId.Files => DipMetrics.HFiles,
+            PanelId.Wallpapers => DipMetrics.HWallpapers,
             _ => DipMetrics.HMusic
         };
     }

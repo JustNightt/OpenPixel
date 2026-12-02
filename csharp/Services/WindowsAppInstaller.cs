@@ -222,6 +222,7 @@ namespace OpenPixel.Services
 
             // 3. Remove Windows Installed Apps / Uninstall registry entry
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, throwOnMissingSubKey: false); } catch { }
+            ShellIntegration.RemoveConverterVerb();
 
             // 4. Remove Start Menu shortcuts
             try { if (File.Exists(StartMenuShortcutPath)) File.Delete(StartMenuShortcutPath); } catch { }

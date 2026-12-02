@@ -54,6 +54,40 @@
   <img src="Images/showcase-widgets.jpg" alt="OpenPixel Liquid Glass Widgets and Custom Date" width="100%" />
 </p>
 
+### Built-In Developer & Productivity Modules
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Expanded Glass Terminal</strong><br />
+      <img src="Images/showcase-terminal.png" alt="OpenPixel Expanded Glass Terminal" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Full-Year GitHub Contributions &amp; Year Switcher</strong><br />
+      <img src="Images/showcase-github.png" alt="OpenPixel Full-Year GitHub Contributions" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Local AI Assistant</strong><br />
+      <img src="Images/showcase-ai-chat.png" alt="OpenPixel Local AI Assistant" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Local AI Usage &amp; Token Monitor</strong><br />
+      <img src="Images/showcase-ai-usage.png" alt="OpenPixel AI Usage Monitor" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### GTA-Style Radial File Converter
+
+<p align="center">
+  <img src="Images/showcase-radial-converter.png" alt="OpenPixel Radial File Converter Wheel" width="380" />
+</p>
+<p align="center">
+  <sub>Select any file in Windows File Explorer and hold <code>Alt+Q</code> (customizable in Settings) to convert images, videos, audio, data/text files, PDFs, or archives right at your cursor.</sub>
+</p>
+
 ---
 
 ## Highlights
@@ -67,10 +101,15 @@
 
 ## Windows Desktop Features
 
-- **Liquid Glass & 11 Surface Themes**: `LiquidGlass`, `CandyGlass`, `Acrylic`, `Black`, `PureBlack`, `Graphite`, `PureWhite`, `Rose`, `Lavender`, `Peach`, and `Sakura`, with curved-bezel optical refraction and instant zero-cooldown rendering.
-- **Dynamic Notch & Media Controls**: Real Windows SMTC integration, blurred album-color resting wash, 6-strip distorted hover backdrop, high-contrast playback controls, Spotify/YouTube `↻ Loop`, smooth directional cover swoosh, and synced LRCLIB lyrics.
+- **Adaptive Liquid Glass & 11 Surface Themes**: `LiquidGlass`, `CandyGlass`, `Acrylic`, `Black`, `PureBlack`, `Graphite`, `PureWhite`, `Rose`, `Lavender`, `Peach`, and `Sakura`, with curved-bezel optical refraction and Apple-style real-time backdrop luminance adaptation so text stays razor-sharp over both dark wallpapers and bright white windows.
+- **Customizable & Reorderable Notch Modules**: Toggle and reorder any module in **Settings → Island**, with automatic fullscreen hiding and a sleek idle strip over active apps.
+- **Dynamic Notch & Media Controls**: Real Windows SMTC integration, transparent media app badges, blurred album-color resting wash, 6-strip distorted hover backdrop, Spotify/YouTube `↻ Loop`, single-step cover transitions, and synced LRCLIB lyrics.
+- **Expanded Terminal & Full-Year GitHub Graph**: Dynamic wide notch expansion for inline PowerShell/CMD sessions and a full 53-week GitHub contribution graph with a `‹ YYYY ›` year switcher.
+- **Local AI Assistant & Token Monitor**: Auto-detects installed local AI tools (`Claude`, `ChatGPT/Codex`, `Gemini`, `Freebuff`, `Ollama`), runs CLIs headlessly in the notch (or connects via Credential Manager API keys), and tracks local token usage across models with a scrollable breakdown.
+- **GTA-Style Radial File Converter**: Hold `Alt+Q` (customizable) over any selected file in Windows File Explorer to summon a theme-matched radial conversion wheel supporting Images (`.png`, `.jpg`, `.jpeg`, `.ico`, `.webp`, `.bmp`), Videos (`.mp4`, `.mkv`, `.webm`, `.mov`, `.gif`, `.mp3`), Audio (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`), Data/Text (`.json`, `.txt`, `.md`, `.csv`, `.tsv`, `.xml`, `.yaml`, `.html`), PDFs, and `.zip` extraction.
+- **Interactive Desktop Wallpaper Picker**: Press `Ctrl+Alt+W` (customizable) for a transparent Matuwall-inspired floating thumbnail carousel directly over your desktop with arrow/wheel browsing, `Apply`, `Random`, and `Fit` controls.
 - **Optical Liquid Glass Desktop Widgets**: Pin **World Clock**, **Focus Timer**, **System Stats**, **Weather**, **Today**, **To-Do**, **Photos**, **Batteries**, and **Custom Date** (`Anurati` + `Quicksand`) with resize handles, direct wallpaper sampling, and `+` snap guides.
-- **Flush Bottom-Docked Taskbar Notch**: Matches your active notch theme (including Liquid Glass) with 60fps hover transitions, window previews, system tray, and searchable All-Apps Start Menu.
+- **macOS-Style Custom Bottom Taskbar**: Matches your active notch theme with Gaussian dock magnification, whole-dock hover lift, clean UWP/system app icons without shortcut arrows, automatic native taskbar hiding, and a detached watchdog that restores your original Windows taskbar if OpenPixel is ended in Task Manager.
 - **Clipboard, File Shelf & Tools**: Categorized clipboard history (`All`, `Text`, `Images`, `Snippets`), two-way drag-and-drop File Shelf, inline notch Reminders, color picker, screenshot tools, and MP4 screen recording.
 
 ---
