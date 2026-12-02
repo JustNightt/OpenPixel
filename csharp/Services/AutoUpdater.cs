@@ -272,21 +272,24 @@ namespace OpenPixel.Services
                 var sb = new StringBuilder();
                 sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
                 sb.AppendLine($"$targetPid = {pid}");
-                sb.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
-                sb.AppendLine("  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
-                sb.AppendLine("  Start-Sleep -Milliseconds 250");
-                sb.AppendLine("}");
-                sb.AppendLine("Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue");
-                sb.AppendLine("Start-Sleep -Milliseconds 350");
-
                 string escStage = _stagedPath.Replace("'", "''");
                 string escAppDir = appDir.Replace("'", "''");
                 string escExe = exePath.Replace("'", "''");
                 string escTag = (_stagedTag ?? "").Replace("'", "''");
                 string escMarker = UpdateMarkerPath.Replace("'", "''");
+                string targetExe = Path.Combine(appDir, "OpenPixel.exe").Replace("'", "''");
+
+                sb.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
+                sb.AppendLine("  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
+                sb.AppendLine("  Start-Sleep -Milliseconds 250");
+                sb.AppendLine("}");
+                // Kill main process AND any sibling OpenPixel process (e.g. --watchdog) running from the same folder
+                sb.AppendLine("Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine($"Get-Process -Name 'OpenPixel*' -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{escAppDir}', [StringComparison]::OrdinalIgnoreCase) }} | Stop-Process -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine("Start-Sleep -Milliseconds 450");
 
                 // Only write the "installed" marker after every file copied cleanly.
-                // Whatever happens, the app is relaunched without the user running it.
+                // Always relaunch OpenPixel.exe (never a stale versioned filename like OpenPixel-v0.5.139.exe).
                 sb.AppendLine("$ok = $false");
                 sb.AppendLine("try {");
                 sb.AppendLine("  $ErrorActionPreference = 'Stop'");
@@ -295,27 +298,37 @@ namespace OpenPixel.Services
                     string extractDir = Path.Combine(stageDir, "extracted").Replace("'", "''");
                     sb.AppendLine($"  if (Test-Path '{extractDir}') {{ Remove-Item '{extractDir}' -Recurse -Force }}");
                     sb.AppendLine($"  Expand-Archive -Path '{escStage}' -DestinationPath '{extractDir}' -Force");
-                    // Handle ZIPs that either have files at root or inside one top-level folder
                     sb.AppendLine($"  $srcRoot = '{extractDir}'");
                     sb.AppendLine("  $entries = @(Get-ChildItem -Path $srcRoot)");
                     sb.AppendLine("  if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $srcRoot = $entries[0].FullName }");
-                    // If the update package is a single-file EXE (no OpenPixel.dll), remove any stale OpenPixel.dll from older multi-file installs so .NET doesn't load the old DLL!
                     sb.AppendLine($"  if (-not (Test-Path (Join-Path $srcRoot 'OpenPixel.dll'))) {{ Remove-Item (Join-Path '{escAppDir}' 'OpenPixel.dll') -Force -ErrorAction SilentlyContinue }}");
-                    sb.AppendLine($"  Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{escAppDir}' -Recurse -Force");
+                    sb.AppendLine("  for ($try = 0; $try -lt 5; $try++) {");
+                    sb.AppendLine("    try {");
+                    sb.AppendLine($"      Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{escAppDir}' -Recurse -Force");
+                    sb.AppendLine("      $ok = $true; break");
+                    sb.AppendLine("    } catch { Start-Sleep -Milliseconds 400 }");
+                    sb.AppendLine("  }");
+                    sb.AppendLine($"  $ok = $ok -and (Test-Path '{targetExe}')");
                 }
                 else
                 {
-                    sb.AppendLine($"  Copy-Item -Path '{escStage}' -Destination '{escExe}' -Force");
+                    sb.AppendLine("  for ($try = 0; $try -lt 5; $try++) {");
+                    sb.AppendLine("    try {");
+                    sb.AppendLine($"      Copy-Item -Path '{escStage}' -Destination '{targetExe}' -Force");
+                    sb.AppendLine("      $ok = $true; break");
+                    sb.AppendLine("    } catch { Start-Sleep -Milliseconds 400 }");
+                    sb.AppendLine("  }");
+                    sb.AppendLine($"  $ok = $ok -and (Test-Path '{targetExe}')");
                 }
-                sb.AppendLine($"  $ok = Test-Path (Join-Path '{escAppDir}' 'OpenPixel.exe')");
                 sb.AppendLine("} catch { $ok = $false }");
                 sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
                 sb.AppendLine("if ($ok) {");
                 sb.AppendLine($"  New-Item -ItemType Directory -Force -Path (Split-Path '{escMarker}') | Out-Null");
                 sb.AppendLine($"  Set-Content -Path '{escMarker}' -Value '{escTag}' -Encoding UTF8");
+                sb.AppendLine($"  Start-Process -FilePath '{targetExe}' -WorkingDirectory '{escAppDir}'");
+                sb.AppendLine("} else {");
+                sb.AppendLine($"  Start-Process -FilePath '{escExe}' -WorkingDirectory '{escAppDir}'");
                 sb.AppendLine("}");
-
-                sb.AppendLine($"Start-Process -FilePath '{escExe}' -WorkingDirectory '{escAppDir}'");
                 sb.AppendLine($"Remove-Item -Path '{stageDir.Replace("'", "''")}' -Recurse -Force");
 
                 File.WriteAllText(scriptPath, sb.ToString(), Encoding.UTF8);
