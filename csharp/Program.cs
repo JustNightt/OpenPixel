@@ -23,6 +23,9 @@ namespace OpenPixel
         private readonly LiquidGlassRenderer _renderer = new();
         private SettingsWindow _settingsWindow;
         private OnboardingWindow _onboardingWindow;
+        private RadialFileConverterForm _radialConverter;
+        private RadialConverterHook _radialHook;
+        private DesktopWallpaperPickerForm _wallpaperPicker;
         private readonly bool _forceOnboarding;
         private NotifyIcon _trayIcon;
 
@@ -59,6 +62,8 @@ namespace OpenPixel
         private const int HK_SCREENSHOT   = 1005; // Ctrl+Alt+S (/support Section 9)
         private const int HK_COLOR_PICKER = 1006; // Ctrl+Alt+C (/support Section 9)
         private const int HK_PHOTO_MODE   = 1007; // Ctrl+Alt+P (Screenshot Mode bypass for Snipping Tool)
+        private const int HK_WALLPAPER_PK = 1008; // Ctrl+Alt+W (Desktop Wallpaper Picker)
+        private const int HK_RADIAL_SECRET = 1009;
         private const int HK_SLOT_BASE    = 1011; // Ctrl+Alt+1..6
 
         public IslandMainForm(bool forceOnboarding = false)
@@ -102,6 +107,7 @@ namespace OpenPixel
 
             // Register OpenPixel in Windows Start Menu & Installed Apps on launch so user can open it anytime
             WindowsAppInstaller.EnsureRegisteredAsWindowsApp();
+            ShellIntegration.EnsureConverterVerb();
 
             // Seamless GitHub Releases auto-updater: downloads & swaps OpenPixel.exe automatically
             AutoUpdater.StartBackgroundLoop(
@@ -228,6 +234,8 @@ namespace OpenPixel
                 ConfigManager.FlushPersistentCollectionsIfChanged(_state);
                 MaybeShowDailyStarReminder();
 
+                try { WallpaperService.Tick(_state); } catch { }
+
                 subStart = Stopwatch.GetTimestamp();
                 AuxiliaryWindows.RefreshAllDesktopWidgets(_state);
                 WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
@@ -248,8 +256,13 @@ namespace OpenPixel
             };
             _oneHzTimer.Start();
 
+            _radialConverter = new RadialFileConverterForm(_state);
+            _radialHook = new RadialConverterHook(_state, this, _radialConverter);
+            _wallpaperPicker = new DesktopWallpaperPickerForm(_state);
+
             var trayMenu = new ContextMenuStrip();
             trayMenu.Items.Add($"OpenPixel {AutoUpdater.CurrentVersion} Settings", null, (_, _) => _settingsWindow.ToggleVisibility());
+            trayMenu.Items.Add("Desktop Wallpaper Picker (Ctrl+Alt+W)", null, (_, _) => _wallpaperPicker.TogglePicker());
             trayMenu.Items.Add("Welcome setup", null, (_, _) => _onboardingWindow.ShowFromStart());
             trayMenu.Items.Add("Star OpenPixel on GitHub", null, (_, _) => OpenGitHubPage());
             trayMenu.Items.Add("Pin Desktop Day Clock", null, (_, _) => AuxiliaryWindows.ToggleDesktopWidget(_state, WidgetType.DayClock));
@@ -270,7 +283,11 @@ namespace OpenPixel
             };
             _trayIcon.MouseClick += (_, e) =>
             {
-                if (e.Button == MouseButtons.Left) _settingsWindow.ToggleVisibility();
+                if (e.Button == MouseButtons.Left)
+                {
+                    if (_state.IslandOpen) CollapseIslandNow();
+                    else OpenIslandNow();
+                }
             };
         }
 
@@ -393,7 +410,7 @@ namespace OpenPixel
 
         private void RegisterConfiguredHotkeys()
         {
-            for (int id = HK_OPEN_ISLAND; id <= HK_PHOTO_MODE; ++id)
+            for (int id = HK_OPEN_ISLAND; id <= HK_RADIAL_SECRET; ++id)
                 Win32Layered.UnregisterHotKey(Handle, id);
             var s = _state.Settings;
             void Reg(int id, string spec, uint fallbackMods, uint fallbackVk)
@@ -410,6 +427,8 @@ namespace OpenPixel
             Reg(HK_SCREENSHOT,   s.HotkeyScreenshot,  0x4003, (uint)Keys.S);
             Reg(HK_COLOR_PICKER, s.HotkeyColorPicker, 0x4003, (uint)Keys.C);
             Win32Layered.RegisterHotKey(Handle, HK_PHOTO_MODE, 0x4003, (uint)Keys.P);
+            Reg(HK_WALLPAPER_PK, s.HotkeyWallpaperPicker, 0x4003, (uint)Keys.W);
+            Win32Layered.RegisterHotKey(Handle, HK_RADIAL_SECRET, 0x4003, (uint)Keys.Space);
         }
 
         public void PositionOnTargetMonitor()
@@ -419,10 +438,12 @@ namespace OpenPixel
             Rectangle mon = screens.Length > 0 ? screens[idx].Bounds : new Rectangle(0, 0, 1920, 1080);
 
             float scale = Math.Clamp(_state.Settings.OpenSizePercent / 100.0f, 0.7f, 1.8f);
-            float maxCardW = Math.Max(DipMetrics.CardW + 24.0f, DipMetrics.CardW);
-            float maxCardH = Math.Max(DipMetrics.HNotifications, DipMetrics.HMusic + 82.0f);
-            int w = Math.Max(520, (int)MathF.Ceiling(maxCardW * scale) + 80);
-            int h = Math.Max(300, (int)MathF.Ceiling(maxCardH * scale) + 64);
+            float maxCardW = Math.Max(DipMetrics.CardW + 24.0f, Math.Max(DipMetrics.CardWTerminal, DipMetrics.CardWGitHub));
+            float maxCardH = Math.Max(
+                Math.Max(DipMetrics.HNotifications, DipMetrics.HMusic + 82.0f),
+                Math.Max(DipMetrics.HAiChat, Math.Max(DipMetrics.HTerminal, DipMetrics.HGitHub)));
+            int w = Math.Min(mon.Width, Math.Max(520, (int)MathF.Ceiling(maxCardW * scale) + 80));
+            int h = Math.Min(mon.Height, Math.Max(300, (int)MathF.Ceiling(maxCardH * scale) + 64));
             int x = mon.Left + (mon.Width - w) / 2;
             int y = mon.Top;
             if (_state.Settings.Edge == EdgePlacement.LeftEdge) x = mon.Left;
@@ -430,6 +451,53 @@ namespace OpenPixel
 
             var target = new Rectangle(x, y, w, h);
             if (Bounds != target) Bounds = target;
+        }
+
+        public static void ShowConverterForPath(string path)
+        {
+            IslandMainForm form = _instance;
+            if (form == null || form.IsDisposed) return;
+            try
+            {
+                if (form.IsHandleCreated)
+                    form.BeginInvoke(new Action(() => form.ShowConverterOnUi(path)));
+                else
+                    form.ShowConverterOnUi(path);
+            }
+            catch { }
+        }
+
+        public static void ShowRadialConverterDemo()
+        {
+            IslandMainForm form = _instance;
+            if (form == null || form.IsDisposed) return;
+            try
+            {
+                if (form.IsHandleCreated)
+                    form.BeginInvoke(new Action(() => form._radialConverter?.ShowForFile("sample.png", demoPreview: true)));
+            }
+            catch { }
+        }
+
+        public static void ToggleWallpaperPicker()
+        {
+            IslandMainForm form = _instance;
+            if (form == null || form.IsDisposed) return;
+            try
+            {
+                if (form.IsHandleCreated)
+                    form.BeginInvoke(new Action(() => form._wallpaperPicker?.TogglePicker()));
+            }
+            catch { }
+        }
+
+        private void ShowConverterOnUi(string path)
+        {
+            FeatureActions.SetConversionSource(_state, path);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                _radialConverter?.ShowForFile(path);
+            }
         }
 
         public void OpenIslandNow()
@@ -835,6 +903,18 @@ namespace OpenPixel
                     WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
                     RenderIslandNow();
                 }
+                else if (id == HK_WALLPAPER_PK)
+                {
+                    _wallpaperPicker?.TogglePicker();
+                }
+                else if (id == HK_RADIAL_SECRET)
+                {
+                    if (_radialConverter != null)
+                    {
+                        if (_radialConverter.IsWheelActive) _radialConverter.CancelAndClose();
+                        else _radialConverter.ShowForFile("sample.png", demoPreview: true);
+                    }
+                }
                 else if (id >= HK_SLOT_BASE && id < HK_SLOT_BASE + 6)
                 {
                     WindowsSystemHooks.ExecuteLauncherSlot(_state, id - HK_SLOT_BASE);
@@ -875,6 +955,12 @@ namespace OpenPixel
             {
                 if (drgevent?.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
                 {
+                    if (_state.ActivePanel == PanelId.Files)
+                    {
+                        FeatureActions.SetConversionSource(_state, files[0]);
+                        OpenIslandNow();
+                        return;
+                    }
                     WindowsSystemHooks.AddFilesToShelf(_state, files);
                     lock (_state.SyncRoot) _state.ActivePanel = PanelId.Shelf;
                     OpenIslandNow();
@@ -1004,6 +1090,48 @@ namespace OpenPixel
                     return true;
                 }
             }
+            if (_state.IslandOpen && _state.InlineInputActive)
+            {
+                if (keyData == Keys.Escape)
+                {
+                    _state.InlineInputActive = false;
+                    _state.InlineInputText = "";
+                    _state.InlineInputKind = NotchInputKind.None;
+                    RenderIslandNow();
+                    return true;
+                }
+                if (keyData == Keys.Back || keyData == Keys.Delete)
+                {
+                    if (_state.InlineInputText.Length > 0)
+                        _state.InlineInputText = _state.InlineInputText.Substring(0, _state.InlineInputText.Length - 1);
+                    _state.InlineInputFocusMs = ConfigManager.GetTickMs();
+                    ScheduleInputRender();
+                    return true;
+                }
+                if (keyData == Keys.Enter)
+                {
+                    FeatureActions.SubmitInlineInput(_state);
+                    ScheduleInputRender();
+                    return true;
+                }
+                if (keyData == (Keys.Control | Keys.V))
+                {
+                    try
+                    {
+                        if (Clipboard.ContainsText())
+                        {
+                            string paste = Clipboard.GetText();
+                            int limit = _state.InlineInputKind == NotchInputKind.AiChat ? 4000 : 800;
+                            if (paste.Length > limit) paste = paste.Substring(0, limit);
+                            _state.InlineInputText = (_state.InlineInputText + paste).Substring(0, Math.Min(limit, _state.InlineInputText.Length + paste.Length));
+                            _state.InlineInputFocusMs = ConfigManager.GetTickMs();
+                            ScheduleInputRender();
+                        }
+                    }
+                    catch { }
+                    return true;
+                }
+            }
             if (keyData == (Keys.Control | Keys.C) && _state.IslandOpen && _state.ActivePanel == PanelId.Shelf && _state.ShelfFiles.Count > 0)
             {
                 if (WindowsSystemHooks.CopyShelfSelectionToClipboard(_state))
@@ -1025,15 +1153,45 @@ namespace OpenPixel
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        private bool _inputRenderScheduled;
+
+        private void ScheduleInputRender()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (_inputRenderScheduled) return;
+            _inputRenderScheduled = true;
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    _inputRenderScheduled = false;
+                    if (!IsDisposed) RenderIslandNow();
+                }));
+            }
+            catch { _inputRenderScheduled = false; }
+        }
+
         protected override void OnKeyPress(KeyPressEventArgs e)
         {
             base.OnKeyPress(e);
+            if (_state.IslandOpen && _state.InlineInputActive && !char.IsControl(e.KeyChar))
+            {
+                int limit = _state.InlineInputKind == NotchInputKind.AiChat ? 4000 : 800;
+                if (_state.InlineInputText.Length < limit)
+                {
+                    _state.InlineInputText += e.KeyChar;
+                    _state.InlineInputFocusMs = ConfigManager.GetTickMs();
+                    ScheduleInputRender();
+                }
+                e.Handled = true;
+                return;
+            }
             if (_state.IslandOpen && _state.ReminderComposerOpen && !char.IsControl(e.KeyChar))
             {
                 if ((_state.ReminderDraftTitle?.Length ?? 0) < 64)
                 {
                     _state.ReminderDraftTitle = (_state.ReminderDraftTitle ?? "") + e.KeyChar;
-                    RenderIslandNow();
+                    ScheduleInputRender();
                 }
                 e.Handled = true;
             }
@@ -1062,11 +1220,13 @@ namespace OpenPixel
             {
                 try
                 {
-                    if (_renderer.DispatchClick(e.X, e.Y) && _state.ActivePanel == PanelId.Music)
+                    bool hitScrub = _state.ActivePanel == PanelId.Music &&
+                                    string.Equals(_renderer.HoverId(e.X, e.Y), "music-scrub", StringComparison.Ordinal);
+                    if (_renderer.DispatchClick(e.X, e.Y) && hitScrub)
                         _pendingMusicSeek = true;
                 }
                 catch { /* island actions must never crash the host */ }
-                if (_state.ReminderComposerOpen)
+                if (_state.ReminderComposerOpen || _state.InlineInputActive)
                 {
                     try { Win32Layered.SetForegroundWindow(Handle); Activate(); Focus(); } catch { }
                 }
@@ -1074,6 +1234,35 @@ namespace OpenPixel
                 StartAnimTimer();
                 StepSpringsAndRender();
             }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (_state.IslandOpen)
+            {
+                if (_state.ActivePanel == PanelId.AiChat)
+                {
+                    _state.AiChatScroll = Math.Clamp(_state.AiChatScroll + (e.Delta > 0 ? 2 : -2), 0,
+                        Math.Max(0, _state.AiChatMessages.Count - 1));
+                    RenderIslandNow();
+                    return;
+                }
+                if (_state.ActivePanel == PanelId.Terminal)
+                {
+                    _state.TerminalScroll = Math.Clamp(_state.TerminalScroll + (e.Delta > 0 ? 3 : -3), 0,
+                        Math.Max(0, _state.TerminalLines.Count - 1));
+                    RenderIslandNow();
+                    return;
+                }
+                if (_state.ActivePanel == PanelId.AiUsage)
+                {
+                    int maxScroll = Math.Max(0, _state.AiUsage.Models.Count - 4);
+                    _state.AiUsageScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
+                    RenderIslandNow();
+                    return;
+                }
+            }
+            base.OnMouseWheel(e);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -1215,8 +1404,16 @@ namespace OpenPixel
             Win32Layered.UnregisterHotKey(Handle, HK_HIDE_ISLAND);
             Win32Layered.UnregisterHotKey(Handle, HK_SCREENSHOT);
             Win32Layered.UnregisterHotKey(Handle, HK_COLOR_PICKER);
+            Win32Layered.UnregisterHotKey(Handle, HK_PHOTO_MODE);
+            Win32Layered.UnregisterHotKey(Handle, HK_WALLPAPER_PK);
+            Win32Layered.UnregisterHotKey(Handle, HK_RADIAL_SECRET);
             for (int i = 0; i < 6; ++i) Win32Layered.UnregisterHotKey(Handle, HK_SLOT_BASE + i);
 
+            _radialHook?.Dispose();
+            _radialConverter?.Close();
+            _radialConverter?.Dispose();
+            _wallpaperPicker?.Close();
+            _wallpaperPicker?.Dispose();
             WindowsSystemHooks.Shutdown(_state);
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
@@ -1240,7 +1437,7 @@ namespace OpenPixel
         private static extern void DragFinish(IntPtr hDrop);
     }
 
-    internal static class Program
+    internal static partial class Program
     {
         // Runs the real island + live desktop widget for N seconds and reports the
         // measured idle CPU (percent of one core) and memory, instead of guessing.
@@ -1680,11 +1877,17 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             };
 
             bool forceOnboarding = false;
+            string startupConvertPath = null;
             for (int i = 0; i < args.Length; ++i)
             {
                 if (args[i] == "--onboarding")
                 {
                     forceOnboarding = true;
+                    continue;
+                }
+                if (args[i] == "--convert" && i + 1 < args.Length)
+                {
+                    startupConvertPath = args[++i];
                     continue;
                 }
                 if (args[i] == "--watchdog" && i + 1 < args.Length && int.TryParse(args[i + 1], out int parentPid))
@@ -1701,6 +1904,23 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 if (args[i] == "--self-test")
                 {
                     return RunAutomatedSelfTests();
+                }
+                if (args[i] == "--tools-test")
+                {
+                    return RunToolsSelfTests();
+                }
+                if (args[i] == "--tools-snapshots")
+                {
+                    string toolsDir = i + 1 < args.Length ? args[i + 1] : Path.Combine(Path.GetTempPath(), "openpixel-tools-snapshots");
+                    return RunToolsSnapshots(toolsDir);
+                }
+                if (args[i] == "--github-live")
+                {
+                    return RunGitHubLive(i + 1 < args.Length ? args[i + 1] : "");
+                }
+                if (args[i] == "--free-ai-test")
+                {
+                    return RunFreeAiTest(i + 1 < args.Length ? args[i + 1] : "");
                 }
                 if (args[i] == "--web-test")
                 {
@@ -1833,19 +2053,35 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             ConfigManager.Load(state);
             ConfigManager.ApplyLaunchAtStartup(state.Settings.LaunchAtStartup);
             WindowsSystemHooks.Initialize(state);
+
+            // Explorer's Shift-only "Convert with OpenPixel" verb hands us a file.
+            // Try the already-running island before opening our own loopback port,
+            // otherwise we would forward the request to ourselves.
+            if (!string.IsNullOrWhiteSpace(startupConvertPath) &&
+                TryForwardCliLoopbackCommand("/convert?path=" + Uri.EscapeDataString(startupConvertPath)))
+            {
+                return 0;
+            }
+
             LocalNetworkServers.Start(state);
 
             // The updater's apply script leaves this marker only after a clean copy.
             AutoUpdater.ShowInstalledUpdateNotice(state);
 
-            Application.Run(new IslandMainForm(forceOnboarding));
+            var mainForm = new IslandMainForm(forceOnboarding);
+            if (!string.IsNullOrWhiteSpace(startupConvertPath))
+            {
+                string convertPath = startupConvertPath;
+                mainForm.Shown += (_, __) => IslandMainForm.ShowConverterForPath(convertPath);
+            }
+            Application.Run(mainForm);
 
             LocalNetworkServers.Stop();
             ConfigManager.SaveAtomic(state);
             return 0;
         }
 
-        private static void ForwardCliLoopbackCommand(string relativePathAndQuery)
+        private static bool TryForwardCliLoopbackCommand(string relativePathAndQuery)
         {
             var state = GlobalAppState.Instance;
             ConfigManager.Load(state);
@@ -1854,10 +2090,16 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             {
                 using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
                 using var resp = http.GetAsync($"http://127.0.0.1:{port}{relativePathAndQuery}").GetAwaiter().GetResult();
-                if (resp.IsSuccessStatusCode) return;
+                if (resp.IsSuccessStatusCode) return true;
             }
             catch { }
-            LocalNetworkServers.HandleLoopbackRequest(state, relativePathAndQuery, out _);
+            return false;
+        }
+
+        private static void ForwardCliLoopbackCommand(string relativePathAndQuery)
+        {
+            if (TryForwardCliLoopbackCommand(relativePathAndQuery)) return;
+            LocalNetworkServers.HandleLoopbackRequest(GlobalAppState.Instance, relativePathAndQuery, out _);
         }
 
         private static void LogRecoveredException(Exception ex)

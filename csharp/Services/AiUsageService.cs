@@ -1,0 +1,455 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading.Tasks;
+using OpenPixel.Core;
+
+namespace OpenPixel.Services
+{
+    // Reads local Claude Code and Codex CLI session logs. No account token is
+    // scraped; this is the same token accounting the CLIs already write to disk.
+    public static class AiUsageService
+    {
+        private static readonly object ScanGate = new();
+        private static bool _scanning;
+        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+
+        public static void EnsureFresh(GlobalAppState state, bool force = false)
+        {
+            if (state == null) return;
+            long now = ConfigManager.GetTickMs();
+            if (!force && state.AiUsage.Scanned && now - state.AiUsage.ScannedAtMs < 60000) return;
+            if (_scanning) return;
+            _scanning = true;
+            state.AiUsage.Loading = true;
+            WindowsSystemHooks.RequestUiWake();
+
+            _ = Task.Run(async () =>
+            {
+                var snapshot = new AiUsageSnapshot();
+                try
+                {
+                    await ScanAsync(state, snapshot).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    snapshot.Error = ex.Message;
+                }
+                finally
+                {
+                    snapshot.Loading = false;
+                    snapshot.Scanned = true;
+                    snapshot.ScannedAtMs = ConfigManager.GetTickMs();
+                    lock (state.SyncRoot)
+                    {
+                        state.AiUsage.Loading = false;
+                        state.AiUsage.Scanned = true;
+                        state.AiUsage.ScannedAtMs = snapshot.ScannedAtMs;
+                        state.AiUsage.TodayInput = snapshot.TodayInput;
+                        state.AiUsage.TodayOutput = snapshot.TodayOutput;
+                        state.AiUsage.WeekInput = snapshot.WeekInput;
+                        state.AiUsage.WeekOutput = snapshot.WeekOutput;
+                        state.AiUsage.TodayCostUsd = snapshot.TodayCostUsd;
+                        state.AiUsage.WeekCostUsd = snapshot.WeekCostUsd;
+                        state.AiUsage.Error = snapshot.Error;
+                        state.AiUsage.OpenRouterBalance = snapshot.OpenRouterBalance;
+                        state.AiUsage.DetectedTools.Clear();
+                        state.AiUsage.DetectedTools.AddRange(snapshot.DetectedTools);
+                        state.AiUsage.Models.Clear();
+                        state.AiUsage.Models.AddRange(snapshot.Models);
+                    }
+                    _scanning = false;
+                    WindowsSystemHooks.RequestUiWake();
+                }
+            });
+        }
+
+        private static async Task ScanAsync(GlobalAppState state, AiUsageSnapshot snapshot)
+        {
+            DateTimeOffset now = DateTimeOffset.Now;
+            DateTimeOffset cutoff = now.AddDays(-8);
+            var models = new Dictionary<string, (long In, long Out, double Cost)>(StringComparer.OrdinalIgnoreCase);
+
+            var installed = AiChatService.DetectInstalledApps(force: true);
+            foreach (var app in installed)
+                snapshot.DetectedTools.Add(app.Name);
+
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+            // 1. Claude (projects & sessions)
+            await ScanFolderAsync(Path.Combine(userProfile, ".claude"),
+                cutoff, now, isCodex: false, snapshot, models).ConfigureAwait(false);
+            // 2. Codex / ChatGPT
+            await ScanFolderAsync(Path.Combine(userProfile, ".codex", "sessions"),
+                cutoff, now, isCodex: true, snapshot, models).ConfigureAwait(false);
+            // 3. Antigravity / Gemini (transcript.jsonl with top-level input_tokens/output_tokens/cache_read_tokens)
+            await ScanAntigravityAndGeminiAsync(Path.Combine(userProfile, ".gemini"), cutoff, now, snapshot, models).ConfigureAwait(false);
+            // 4. Freebuff (local logs if present)
+            await ScanGenericUsageFolderAsync(Path.Combine(userProfile, ".freebuff"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+            await ScanGenericUsageFolderAsync(Path.Combine(userProfile, ".config", "freebuff-desktop"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+            await ScanGenericUsageFolderAsync(Path.Combine(userProfile, ".config", "manicode"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+            await ScanGenericUsageFolderAsync(Path.Combine(appData, "Freebuff"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+            await ScanGenericUsageFolderAsync(Path.Combine(localAppData, "Freebuff"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+
+            // Sort by total tokens descending so all actively used models (including Antigravity Neon) show up
+            foreach (var pair in models.OrderByDescending(p => p.Value.In + p.Value.Out).ThenByDescending(p => p.Value.Cost))
+            {
+                snapshot.Models.Add(new AiUsageModelRow
+                {
+                    Model = pair.Key,
+                    InputTokens = pair.Value.In,
+                    OutputTokens = pair.Value.Out,
+                    CostUsd = pair.Value.Cost
+                });
+                if (snapshot.Models.Count >= 25) break;
+            }
+
+            await TryOpenRouterBalanceAsync(state, snapshot).ConfigureAwait(false);
+        }
+
+        private static async Task ScanAntigravityAndGeminiAsync(
+            string geminiRoot, DateTimeOffset cutoff, DateTimeOffset now,
+            AiUsageSnapshot snapshot, Dictionary<string, (long In, long Out, double Cost)> models)
+        {
+            if (!Directory.Exists(geminiRoot)) return;
+            var files = new List<string>();
+            try
+            {
+                string brainDir = Path.Combine(geminiRoot, "antigravity", "brain");
+                if (Directory.Exists(brainDir))
+                {
+                    foreach (string convDir in Directory.EnumerateDirectories(brainDir))
+                    {
+                        string compactLog = Path.Combine(convDir, ".system_generated", "logs", "transcript.jsonl");
+                        if (File.Exists(compactLog))
+                        {
+                            try
+                            {
+                                if (File.GetLastWriteTimeUtc(compactLog) >= cutoff.UtcDateTime)
+                                    files.Add(compactLog);
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            foreach (string file in files)
+            {
+                try
+                {
+                    DateTimeOffset fileTs = new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero);
+                    using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var reader = new StreamReader(fs);
+                    string line;
+                    while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
+                    {
+                        if (line.Length == 0 || line.Length > 500000) continue;
+                        if (!line.Contains("\"input_tokens\"", StringComparison.Ordinal) &&
+                            !line.Contains("\"output_tokens\"", StringComparison.Ordinal)) continue;
+                        try
+                        {
+                            using JsonDocument doc = JsonDocument.Parse(line);
+                            JsonElement root = doc.RootElement;
+                            long iTok = ReadLong(root, "input_tokens");
+                            long oTok = ReadLong(root, "output_tokens");
+                            long cRead = ReadLong(root, "cache_read_tokens");
+                            if (iTok <= 0 && oTok <= 0 && cRead <= 0) continue;
+
+                            string model = "Antigravity";
+                            if (root.TryGetProperty("model", out JsonElement mEl) && mEl.ValueKind == JsonValueKind.String)
+                            {
+                                string mStr = (mEl.GetString() ?? "").Trim();
+                                if (mStr.Length > 0) model = "Antigravity · " + mStr;
+                            }
+                            DateTimeOffset ts = fileTs;
+                            if (root.TryGetProperty("created_at", out JsonElement tEl) && tEl.ValueKind == JsonValueKind.String &&
+                                DateTimeOffset.TryParse(tEl.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset parsedTs))
+                            {
+                                ts = parsedTs;
+                            }
+                            AddUsage(snapshot, models, model, iTok, oTok, 0, cRead, ts, now);
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static async Task ScanGenericUsageFolderAsync(
+            string folder, string defaultLabel, DateTimeOffset cutoff, DateTimeOffset now,
+            AiUsageSnapshot snapshot, Dictionary<string, (long In, long Out, double Cost)> models)
+        {
+            if (!Directory.Exists(folder)) return;
+            var files = new List<string>();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(folder, "*.jsonl", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime) continue;
+                        files.Add(file);
+                        if (files.Count >= 400) break;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            foreach (string file in files)
+            {
+                try
+                {
+                    DateTimeOffset fileTs = new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero);
+                    using var reader = new StreamReader(file);
+                    string line;
+                    while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
+                    {
+                        if (line.Length == 0 || line.Length > 250000) continue;
+                        if (!line.Contains("token", StringComparison.OrdinalIgnoreCase) &&
+                            !line.Contains("usage", StringComparison.OrdinalIgnoreCase)) continue;
+                        try
+                        {
+                            using JsonDocument doc = JsonDocument.Parse(line);
+                            JsonElement root = doc.RootElement;
+                            if (TryParseClaudeUsage(root, out string cm, out long ci, out long co, out long cc, out long cr, out DateTimeOffset cts))
+                            {
+                                AddUsage(snapshot, models, string.IsNullOrWhiteSpace(cm) ? defaultLabel : cm, ci, co, cc, cr, cts, now);
+                                continue;
+                            }
+                            if (root.TryGetProperty("usageMetadata", out JsonElement um) && um.ValueKind == JsonValueKind.Object)
+                            {
+                                long iTok = ReadLong(um, "promptTokenCount");
+                                long oTok = ReadLong(um, "candidatesTokenCount");
+                                if (iTok > 0 || oTok > 0)
+                                    AddUsage(snapshot, models, defaultLabel, iTok, oTok, 0, 0, fileTs, now);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static async Task ScanFolderAsync(
+            string folder, DateTimeOffset cutoff, DateTimeOffset now, bool isCodex,
+            AiUsageSnapshot snapshot, Dictionary<string, (long In, long Out, double Cost)> models)
+        {
+            if (!Directory.Exists(folder)) return;
+            var files = new List<string>();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(folder, "*.jsonl", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime) continue;
+                        files.Add(file);
+                        if (files.Count >= 4000) break;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            foreach (string file in files)
+            {
+                string currentModel = isCodex ? "Codex" : "Claude Code";
+                try
+                {
+                    using var reader = new StreamReader(file);
+                    string line;
+                    while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
+                    {
+                        if (line.Length == 0 || line.Length > 250000) continue;
+                        bool maybe = isCodex
+                            ? line.Contains("\"token_count\"", StringComparison.Ordinal)
+                            : line.Contains("\"usage\"", StringComparison.Ordinal);
+                        if (!maybe) continue;
+
+                        using JsonDocument doc = JsonDocument.Parse(line);
+                        JsonElement root = doc.RootElement;
+                        if (isCodex)
+                        {
+                            TryTrackCodexModel(root, ref currentModel);
+                            if (!TryParseCodexUsage(root, currentModel, out string model, out long input, out long output, out DateTimeOffset ts))
+                                continue;
+                            AddUsage(snapshot, models, model, input, output, 0, 0, ts, now);
+                        }
+                        else
+                        {
+                            if (!TryParseClaudeUsage(root, out string model, out long input, out long output,
+                                    out long cacheCreate, out long cacheRead, out DateTimeOffset ts))
+                                continue;
+                            AddUsage(snapshot, models, model, input, output, cacheCreate, cacheRead, ts, now);
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static void TryTrackCodexModel(JsonElement root, ref string currentModel)
+        {
+            try
+            {
+                if (root.TryGetProperty("payload", out JsonElement payload))
+                {
+                    if (payload.TryGetProperty("model", out JsonElement m) && m.ValueKind == JsonValueKind.String)
+                        currentModel = m.GetString() ?? currentModel;
+                    if (payload.TryGetProperty("info", out JsonElement info) &&
+                        info.TryGetProperty("model", out JsonElement im) && im.ValueKind == JsonValueKind.String)
+                        currentModel = im.GetString() ?? currentModel;
+                }
+                if (root.TryGetProperty("model", out JsonElement rm) && rm.ValueKind == JsonValueKind.String)
+                    currentModel = rm.GetString() ?? currentModel;
+            }
+            catch { }
+        }
+
+        public static bool TryParseClaudeUsage(
+            JsonElement root, out string model, out long input, out long output,
+            out long cacheCreate, out long cacheRead, out DateTimeOffset timestamp)
+        {
+            model = "Claude";
+            input = output = cacheCreate = cacheRead = 0;
+            timestamp = DateTimeOffset.Now;
+            try
+            {
+                if (root.TryGetProperty("message", out JsonElement message) &&
+                    message.TryGetProperty("usage", out JsonElement usage))
+                {
+                    if (message.TryGetProperty("model", out JsonElement modelEl) && modelEl.ValueKind == JsonValueKind.String)
+                        model = modelEl.GetString() ?? model;
+                    input = ReadLong(usage, "input_tokens");
+                    output = ReadLong(usage, "output_tokens");
+                    cacheCreate = ReadLong(usage, "cache_creation_input_tokens");
+                    cacheRead = ReadLong(usage, "cache_read_input_tokens");
+                    if (input + output + cacheCreate + cacheRead == 0) return false;
+                }
+                else
+                {
+                    return false;
+                }
+
+                if (root.TryGetProperty("timestamp", out JsonElement ts) && ts.ValueKind == JsonValueKind.String)
+                    DateTimeOffset.TryParse(ts.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out timestamp);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TryParseCodexUsage(
+            JsonElement root, string fallbackModel, out string model, out long input, out long output, out DateTimeOffset timestamp)
+        {
+            model = fallbackModel;
+            input = output = 0;
+            timestamp = DateTimeOffset.Now;
+            try
+            {
+                if (!root.TryGetProperty("payload", out JsonElement payload)) return false;
+                if (!payload.TryGetProperty("type", out JsonElement type) || type.GetString() != "token_count") return false;
+                if (!payload.TryGetProperty("info", out JsonElement info)) return false;
+                if (!info.TryGetProperty("last_token_usage", out JsonElement usage)) return false;
+
+                input = ReadLong(usage, "input_tokens") + ReadLong(usage, "cached_input_tokens");
+                output = ReadLong(usage, "output_tokens") + ReadLong(usage, "reasoning_output_tokens");
+                if (input + output == 0) return false;
+
+                if (root.TryGetProperty("timestamp", out JsonElement ts) && ts.ValueKind == JsonValueKind.String)
+                    DateTimeOffset.TryParse(ts.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out timestamp);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void AddUsage(
+            AiUsageSnapshot snapshot,
+            Dictionary<string, (long In, long Out, double Cost)> models,
+            string model, long input, long output, long cacheCreate, long cacheRead,
+            DateTimeOffset timestamp, DateTimeOffset now)
+        {
+            if (timestamp < now.AddDays(-8)) return;
+            var price = PriceFor(model);
+            double cost = (input * price.In + output * price.Out +
+                           cacheCreate * price.In * 1.25 + cacheRead * price.In * 0.10) / 1_000_000.0;
+
+            bool today = timestamp.LocalDateTime.Date == now.LocalDateTime.Date;
+            bool week = timestamp >= now.AddDays(-7);
+
+            long totalIn = input + cacheCreate + cacheRead;
+            if (today)
+            {
+                snapshot.TodayInput += totalIn;
+                snapshot.TodayOutput += output;
+                snapshot.TodayCostUsd += cost;
+            }
+            if (week)
+            {
+                snapshot.WeekInput += totalIn;
+                snapshot.WeekOutput += output;
+                snapshot.WeekCostUsd += cost;
+                if (!models.TryGetValue(model, out var row)) row = (0, 0, 0);
+                models[model] = (row.In + totalIn, row.Out + output, row.Cost + cost);
+            }
+        }
+
+        private static long ReadLong(JsonElement obj, string name)
+        {
+            if (!obj.TryGetProperty(name, out JsonElement value)) return 0;
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long n)) return n;
+            if (value.ValueKind == JsonValueKind.String && long.TryParse(value.GetString(), out long s)) return s;
+            return 0;
+        }
+
+        public static (double In, double Out) PriceFor(string model)
+        {
+            string m = (model ?? "").ToLowerInvariant();
+            if (m.Contains("opus")) return (15.0, 75.0);
+            if (m.Contains("sonnet")) return (3.0, 15.0);
+            if (m.Contains("haiku")) return (0.80, 4.0);
+            if (m.Contains("gpt-5")) return (1.25, 10.0);
+            if (m.Contains("gpt-4o-mini")) return (0.15, 0.60);
+            if (m.Contains("gpt-4o")) return (2.50, 10.0);
+            if (m.Contains("o4-mini")) return (1.10, 4.40);
+            if (m.Contains("o3")) return (2.00, 8.00);
+            return (0.0, 0.0);
+        }
+
+        private static async Task TryOpenRouterBalanceAsync(GlobalAppState state, AiUsageSnapshot snapshot)
+        {
+            try
+            {
+                string key = CredentialStore.Read(FeatureCredentialTargets.AiApiKey("OpenRouter"));
+                if (string.IsNullOrWhiteSpace(key)) return;
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/credits");
+                req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+                using var res = await Http.SendAsync(req).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) return;
+                string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                using JsonDocument doc = JsonDocument.Parse(body);
+                if (!doc.RootElement.TryGetProperty("data", out JsonElement data)) return;
+                double total = data.TryGetProperty("total_credits", out JsonElement tc) ? tc.GetDouble() : 0;
+                double used = data.TryGetProperty("total_usage", out JsonElement tu) ? tu.GetDouble() : 0;
+                snapshot.OpenRouterBalance = "$" + Math.Max(0, total - used).ToString("0.00", CultureInfo.InvariantCulture) + " left";
+            }
+            catch { }
+        }
+    }
+}

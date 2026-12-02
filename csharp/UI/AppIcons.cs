@@ -71,6 +71,16 @@ namespace OpenPixel.UI
             return bitmap;
         }
 
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+        private delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
         public static Bitmap ForWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return null;
@@ -81,16 +91,119 @@ namespace OpenPixel.UI
                 if (icon == IntPtr.Zero) icon = SendMessageW(hwnd, WM_GETICON, new IntPtr(ICON_SMALL2), IntPtr.Zero);
                 if (icon == IntPtr.Zero) icon = SendMessageW(hwnd, WM_GETICON, new IntPtr(ICON_SMALL), IntPtr.Zero);
                 if (icon == IntPtr.Zero) icon = GetClassLongPtrW(hwnd, GCLP_HICONSM);
-                if (icon == IntPtr.Zero) return null;
+                if (icon != IntPtr.Zero)
+                {
+                    using Icon managed = Icon.FromHandle(icon);
+                    using Bitmap raw = managed.ToBitmap();
+                    return Normalise(raw);
+                }
 
-                using Icon managed = Icon.FromHandle(icon);
-                using Bitmap raw = managed.ToBitmap();
-                return Normalise(raw);
+                // UWP / ApplicationFrameHost fallback (Windows Settings, Calculator, Store, Photos, etc.)
+                return TryExtractUwpWindowIcon(hwnd);
             }
             catch
             {
                 return null;
             }
+        }
+
+        private static readonly Dictionary<IntPtr, Bitmap> UwpHwndCache = new();
+
+        private static Bitmap TryExtractUwpWindowIcon(IntPtr hwnd)
+        {
+            lock (Sync)
+            {
+                if (UwpHwndCache.TryGetValue(hwnd, out Bitmap cached)) return cached;
+            }
+
+            try
+            {
+                GetWindowThreadProcessId(hwnd, out uint hostPid);
+                uint targetPid = hostPid;
+
+                // For ApplicationFrameHost, find the real UWP CoreWindow child process
+                EnumChildWindows(hwnd, (child, _) =>
+                {
+                    var cls = new System.Text.StringBuilder(64);
+                    GetClassNameW(child, cls, cls.Capacity);
+                    if (cls.ToString().Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+                    {
+                        GetWindowThreadProcessId(child, out uint cpid);
+                        if (cpid != 0 && cpid != hostPid)
+                        {
+                            targetPid = cpid;
+                            return false;
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+
+                string exePath = null;
+                try
+                {
+                    using var p = Process.GetProcessById((int)targetPid);
+                    exePath = p.MainModule?.FileName;
+                }
+                catch { }
+
+                Bitmap bmp = null;
+                if (!string.IsNullOrEmpty(exePath))
+                {
+                    bmp = TryExtractAppxLogo(Path.GetDirectoryName(exePath));
+                    if (bmp == null) bmp = ExtractFromShell(exePath);
+                }
+
+                if (bmp != null)
+                {
+                    lock (Sync)
+                    {
+                        if (UwpHwndCache.Count > 64) UwpHwndCache.Clear();
+                        UwpHwndCache[hwnd] = bmp;
+                    }
+                }
+                return bmp;
+            }
+            catch { return null; }
+        }
+
+        private static Bitmap TryExtractAppxLogo(string appDir)
+        {
+            if (string.IsNullOrEmpty(appDir) || !Directory.Exists(appDir)) return null;
+            try
+            {
+                string manifest = Path.Combine(appDir, "AppxManifest.xml");
+                if (!File.Exists(manifest)) return null;
+                string xml = File.ReadAllText(manifest);
+                var m = System.Text.RegularExpressions.Regex.Match(xml, @"(?:Square44x44Logo|Square150x150Logo|Logo)\s*=\s*""([^""]+)""");
+                if (!m.Success) return null;
+                string rel = m.Groups[1].Value.Replace('/', '\\');
+                string basePath = Path.Combine(appDir, rel);
+                string dir = Path.GetDirectoryName(basePath);
+                string stem = Path.GetFileNameWithoutExtension(basePath);
+                string ext = Path.GetExtension(basePath);
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+
+                // Pick best dark-background friendly / high-res scale variant
+                string best = File.Exists(basePath) ? basePath : null;
+                foreach (string f in Directory.EnumerateFiles(dir, stem + "*" + ext))
+                {
+                    string name = Path.GetFileName(f);
+                    if (name.Contains("contrast-black", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("altform-unplated", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("targetsize-48", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("scale-200", StringComparison.OrdinalIgnoreCase))
+                    {
+                        best = f;
+                        break;
+                    }
+                    if (best == null) best = f;
+                }
+                if (string.IsNullOrEmpty(best) || !File.Exists(best)) return null;
+                using var img = Image.FromFile(best);
+                using var raw = new Bitmap(img);
+                return Normalise(raw);
+            }
+            catch { return null; }
         }
 
         // Resolves the executable behind a .lnk through the shell, then takes
@@ -244,13 +357,42 @@ namespace OpenPixel.UI
             }
         }
 
+        private static string ResolveShortcutTargetForIcon(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                return path;
+            try
+            {
+                Type t = Type.GetTypeFromProgID("WScript.Shell");
+                if (t == null) return path;
+                dynamic shell = Activator.CreateInstance(t);
+                try
+                {
+                    dynamic sc = shell.CreateShortcut(path);
+                    string target = (string)sc.TargetPath;
+                    if (!string.IsNullOrWhiteSpace(target) && File.Exists(target))
+                        return target;
+                }
+                finally { try { Marshal.ReleaseComObject(shell); } catch { } }
+            }
+            catch { }
+            return path;
+        }
+
         private static Bitmap ExtractFromShell(string path)
         {
             try
             {
+                // Resolve .lnk shortcuts to their target .exe so Windows never bakes blue shortcut arrows onto icons
+                string resolved = ResolveShortcutTargetForIcon(path);
+                if (resolved.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    Bitmap appx = TryExtractAppxLogo(Path.GetDirectoryName(resolved));
+                    if (appx != null) return appx;
+                }
                 var info = new SHFILEINFO();
                 uint flags = SHGFI_ICON | SHGFI_LARGEICON;
-                IntPtr result = SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), flags);
+                IntPtr result = SHGetFileInfoW(resolved, 0, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), flags);
                 if (result == IntPtr.Zero || info.hIcon == IntPtr.Zero)
                 {
                     flags = SHGFI_ICON | SHGFI_SMALLICON;

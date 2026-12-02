@@ -470,6 +470,17 @@ namespace OpenPixel.Services
                 return Uri.UnescapeDataString(q.Substring(idx, end - idx).Replace('+', ' '));
             }
 
+            if (q.Contains("/convert", StringComparison.OrdinalIgnoreCase))
+            {
+                string path = Extract("path");
+                bool valid = !string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path);
+                if (valid) IslandMainForm.ShowConverterForPath(path);
+                outJson = valid
+                    ? "{\"ok\":true,\"endpoint\":\"convert\"}"
+                    : "{\"ok\":false,\"endpoint\":\"convert\",\"error\":\"file-not-found\"}";
+                return true;
+            }
+
             if (q.Contains("/notify", StringComparison.OrdinalIgnoreCase))
             {
                 string title = Extract("title");

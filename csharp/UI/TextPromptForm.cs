@@ -11,14 +11,15 @@ namespace OpenPixel.UI
         private readonly TextBox _input;
         private string _result;
 
-        private TextPromptForm(string title, string description, string initial)
+        private TextPromptForm(string title, string description, string initial, bool secret = false)
         {
             Text = title;
             FormBorderStyle = FormBorderStyle.FixedDialog;
-            StartPosition = FormStartPosition.CenterParent;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
             MaximizeBox = false;
             MinimizeBox = false;
-            ShowInTaskbar = false;
+            ShowInTaskbar = true;
             BackColor = Color.FromArgb(18, 18, 22);
             ForeColor = Color.FromArgb(239, 237, 232);
             ClientSize = new Size(400, 132);
@@ -40,6 +41,7 @@ namespace OpenPixel.UI
                 Top = 50,
                 Width = 368,
                 Text = initial ?? "",
+                UseSystemPasswordChar = secret,
                 BackColor = Color.FromArgb(30, 30, 36),
                 ForeColor = Color.FromArgb(239, 237, 232),
                 BorderStyle = BorderStyle.FixedSingle
@@ -78,7 +80,14 @@ namespace OpenPixel.UI
 
             AcceptButton = ok;
             CancelButton = cancel;
-            Shown += (_, _) => { _input.Focus(); _input.SelectAll(); };
+            Shown += (_, _) =>
+            {
+                try { OpenPixel.Rendering.Win32Layered.SetForegroundWindow(Handle); } catch { }
+                BringToFront();
+                Activate();
+                _input.Focus();
+                _input.SelectAll();
+            };
             FormClosing += (_, e) =>
             {
                 if (DialogResult == DialogResult.OK) _result = _input.Text;
@@ -88,6 +97,12 @@ namespace OpenPixel.UI
         public static string Ask(string title, string description, string initial)
         {
             using var form = new TextPromptForm(title, description, initial);
+            return form.ShowDialog() == DialogResult.OK ? form._result : null;
+        }
+
+        public static string AskSecret(string title, string description, string initial = "")
+        {
+            using var form = new TextPromptForm(title, description, initial, secret: true);
             return form.ShowDialog() == DialogResult.OK ? form._result : null;
         }
     }

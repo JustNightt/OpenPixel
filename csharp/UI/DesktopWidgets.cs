@@ -426,6 +426,10 @@ namespace OpenPixel.UI
                             new Rectangle(_screenX, _screenY, Width, Height),
                             2, 2, Width - 4, Height - 4, _state.Settings.GlassBlurRadius,
                             cornerSheen: 0.85f);
+                        if (drewGlass && !isLightSurface)
+                        {
+                            _renderer.ApplyAdaptiveGlassLegibilityScrim(box, cardR, _state.Settings.Theme, minAlpha: 28, maxAlpha: 168);
+                        }
                     }
                     if (!drewGlass)
                     {

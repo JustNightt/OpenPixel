@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OpenPixel.Services;
 
 namespace OpenPixel.Core
 {
@@ -22,7 +23,7 @@ namespace OpenPixel.Core
     public sealed class AppSettings
     {
         // Bumped when defaults must be re-applied to an existing settings.json.
-        public int ConfigRevision { get; set; } = 2;
+        public int ConfigRevision { get; set; } = 4;
 
         // Glass that fails is drawn as solid Black instead of crashing. A black
         // surface carries no wallpaper detail, so it is not capture-excluded.
@@ -78,13 +79,22 @@ namespace OpenPixel.Core
         public CardBackgroundMode CardBackground { get; set; } = CardBackgroundMode.AlbumColours;
         public int FontIndex { get; set; } = 0;
 
-        // 4. Panels
-        public List<PanelId> PanelOrder { get; set; } = new()
+        // 4. Panels (everything up to and including Mic/Calls enabled by default; modules after Mic disabled by default; Files removed from notch)
+        public static readonly PanelId[] DefaultPanelOrder =
         {
             PanelId.Music, PanelId.Web, PanelId.Notifications, PanelId.Chat,
             PanelId.Shelf, PanelId.Clipboard, PanelId.Widgets, PanelId.Controls,
             PanelId.Launcher, PanelId.PhoneDeck, PanelId.Calls
         };
+        public static readonly PanelId[] AllConfigurablePanels =
+        {
+            PanelId.Music, PanelId.Web, PanelId.Notifications, PanelId.Chat,
+            PanelId.Shelf, PanelId.Clipboard, PanelId.Widgets, PanelId.Controls,
+            PanelId.Launcher, PanelId.PhoneDeck, PanelId.Calls,
+            PanelId.Terminal, PanelId.GitHub, PanelId.AiChat, PanelId.AiUsage,
+            PanelId.Discord, PanelId.Wallpapers
+        };
+        public List<PanelId> PanelOrder { get; set; } = new(DefaultPanelOrder);
         public bool ClockTimestampsInNotifications { get; set; } = true;
         public int MusicFilterMode { get; set; } = 0;
         public List<string> ExcludedMusicApps { get; set; } = new() { "msedgewebview2.exe" };
@@ -174,6 +184,27 @@ namespace OpenPixel.Core
         public int LoopbackApiPort { get; set; } = 47823;
         public List<LauncherSlotConfig> LauncherSlots { get; set; } = new();
         public List<string> CustomCodingAgents { get; set; } = new();
+
+        // 10. Built-in tools (Terminal, GitHub, AI chat/usage, Discord, conversion, wallpapers)
+        public string GitHubUsername { get; set; } = "";
+        public string TerminalShell { get; set; } = "PowerShell";
+        public string TerminalWorkingDirectory { get; set; } = "";
+        public string AiProvider { get; set; } = "Free";
+        public string AiBaseUrl { get; set; } = "https://text.pollinations.ai";
+        public string AiModel { get; set; } = "openai";
+        public int AiMaxTokens { get; set; } = 700;
+        public string DiscordClientId { get; set; } = "";
+        public string FileConversionOutputFolder { get; set; } = "";
+        public int FileConversionQuality { get; set; } = 90;
+        public int FileConversionMaxDimension { get; set; } = 0;
+        public bool RadialConverterEnabled { get; set; } = true;
+        public string HotkeyRadialConverter { get; set; } = "Alt+Q";
+        public string HotkeyWallpaperPicker { get; set; } = "Ctrl+Alt+W";
+        public string WallpaperFolder { get; set; } = "";
+        public string WallpaperFit { get; set; } = "Fill";
+        public int WallpaperRotationMinutes { get; set; } = 0;
+        public int WallpaperIndex { get; set; } = 0;
+        public long WallpaperLastChangeMs { get; set; } = 0;
     }
 
     // ========================================================================
@@ -358,6 +389,7 @@ namespace OpenPixel.Core
         public bool IsRecordingScreen = false;
         public long RecordingStartMs = 0;
         public bool IsFullscreenGameActive = false;
+        public bool IsAnyFullscreenApp = false;
         public bool IsForegroundMaximized = false;
         // True only when the desktop itself (Progman/WorkerW) has focus. The full
         // notch is reserved for the home screen; every app, flyout and the Start
@@ -394,6 +426,9 @@ namespace OpenPixel.Core
         public void SelectPanel(PanelId pid)
         {
             if (pid == ActivePanel && pid == ShownPanel) return;
+            InlineInputActive = false;
+            InlineInputText = "";
+            InlineInputKind = NotchInputKind.None;
             PreviousPanel = ActivePanel;
             ActivePanel = pid;
             if (Settings.ReduceMotion)
@@ -477,6 +512,29 @@ namespace OpenPixel.Core
         public readonly List<CustomTileData> CustomTiles = new();
         public readonly LauncherSlot[] LauncherSlots = new LauncherSlot[6];
         public readonly List<PairedDeckDevice> PairedDeckDevices = new();
+
+        // Built-in tools: runtime only, deliberately kept out of config.json.
+        public readonly List<TerminalLine> TerminalLines = new();
+        public readonly List<AiChatMessage> AiChatMessages = new();
+        public readonly List<string> WallpaperFiles = new();
+        public readonly GitHubSnapshot GitHub = new();
+        public readonly DiscordSnapshot Discord = new();
+        public readonly AiUsageSnapshot AiUsage = new();
+        public readonly ConversionSnapshot Conversion = new();
+        public bool TerminalBusy = false;
+        public string TerminalCwd = "";
+        public int TerminalScroll = 0;
+        public bool AiChatBusy = false;
+        public string AiChatError = "";
+        public int AiChatScroll = 0;
+        public int AiUsageScroll = 0;
+        public bool InlineInputActive = false;
+        public NotchInputKind InlineInputKind = NotchInputKind.None;
+        public string InlineInputText = "";
+        public long InlineInputFocusMs = 0;
+        public long WallpaperScanMs = 0;
+        public string WallpaperError = "";
+        public int WallpaperPage = 0;
 
         // Focus Timer
         public bool FocusTimerRunning = false;
@@ -645,7 +703,7 @@ namespace OpenPixel.Core
                 // Ensure Liquid Glass is the default theme out of the box!
                 state.Settings.Theme = SurfaceTheme.LiquidGlass;
                 state.Settings.GlassBlurRadius = Math.Clamp(state.Settings.GlassBlurRadius, 0.0f, 40.0f);
-                state.Settings.ConfigRevision = Math.Max(state.Settings.ConfigRevision, 2);
+                state.Settings.ConfigRevision = Math.Max(state.Settings.ConfigRevision, 4);
                 state.NotchSpring.Snap(state.Settings.Shape == IslandShape.Notch ? 100.0f : 0.0f);
 
                 // Zero placeholders anywhere
@@ -719,6 +777,44 @@ namespace OpenPixel.Core
                                     int callIdx = loaded.PanelOrder.IndexOf(PanelId.Calls);
                                     if (callIdx >= 0) loaded.PanelOrder.Insert(callIdx, PanelId.PhoneDeck);
                                     else loaded.PanelOrder.Add(PanelId.PhoneDeck);
+                                }
+                                // A config from the first tools build defaulted to
+                                // OpenAI, which needs a key. Move that untouched default to
+                                // the keyless Free provider once; an explicit key/provider
+                                // choice is left alone.
+                                if (loaded.ConfigRevision < 4)
+                                {
+                                    if (string.Equals(loaded.AiProvider, "OpenAI", StringComparison.OrdinalIgnoreCase) &&
+                                        string.Equals(loaded.AiModel, "gpt-4o-mini", StringComparison.OrdinalIgnoreCase) &&
+                                        string.IsNullOrWhiteSpace(CredentialStore.Read(FeatureCredentialTargets.AiApiKey("OpenAI"))))
+                                    {
+                                        loaded.AiProvider = "Free";
+                                        loaded.AiBaseUrl = "https://text.pollinations.ai";
+                                        loaded.AiModel = "openai";
+                                    }
+                                    loaded.ConfigRevision = 4;
+                                }
+
+                                // File Converter is now a radial overlay + Settings feature, not a notch tab.
+                                loaded.PanelOrder?.RemoveAll(p => p == PanelId.Files);
+
+                                // One-time migration to customizable notch modules: keep everything up to Mic
+                                // enabled by default, and disable modules after Mic by default (user can toggle any).
+                                if (loaded.ConfigRevision < 5)
+                                {
+                                    if (loaded.PanelOrder != null)
+                                    {
+                                        loaded.PanelOrder.RemoveAll(p =>
+                                            p == PanelId.Terminal || p == PanelId.GitHub ||
+                                            p == PanelId.AiChat || p == PanelId.AiUsage ||
+                                            p == PanelId.Discord || p == PanelId.Files ||
+                                            p == PanelId.Wallpapers);
+                                    }
+                                    loaded.ConfigRevision = 5;
+                                }
+                                if (loaded.PanelOrder != null && loaded.PanelOrder.Count > 0 && !loaded.PanelOrder.Contains(state.ActivePanel))
+                                {
+                                    state.ActivePanel = loaded.PanelOrder[0];
                                 }
                                 state.SnapThemeBlend(loaded.Theme);
                                 state.NotchSpring.Snap(loaded.Shape == IslandShape.Notch ? 100.0f : 0.0f);

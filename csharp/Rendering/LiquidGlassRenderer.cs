@@ -48,6 +48,8 @@ namespace OpenPixel.Rendering
         // self-test can prove the glass is sampling real screen content.
         public double BackdropVariance { get; private set; }
         public ulong BackdropOutputHash { get; private set; }
+        public float BackdropLuminance { get; private set; } = 0.15f;
+        public bool GlassLegibilityShadow { get; set; } = false;
 
         private readonly List<HitRegion> _hitRegions = new();
         private string _activeDragId = "";
@@ -122,12 +124,27 @@ namespace OpenPixel.Rendering
                 _g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 _g.TextContrast = 4;
                 _g.InterpolationMode = InterpolationMode.Bilinear;
+                GlassLegibilityShadow = false;
                 return true;
             }
             catch
             {
                 return false;
             }
+        }
+
+        // Copies the current layered surface to a destination bitmap (fast backdrop cache).
+        public bool CopySurfaceTo(Bitmap dest)
+        {
+            if (_managedSurface == null || dest == null || dest.Width != _surfaceW || dest.Height != _surfaceH) return false;
+            try
+            {
+                using var g = Graphics.FromImage(dest);
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(_managedSurface, 0, 0);
+                return true;
+            }
+            catch { return false; }
         }
 
         // Copies the current layered surface to a PNG (test/preview hook).
@@ -292,6 +309,7 @@ namespace OpenPixel.Rendering
             bool ok = _skiaGlass.Render(_g, screenRect, dipX, dipY, dipW, dipH, blurRadiusPx, surfaceTheme, cornerRadiusPx, topNotchFlarePx, cornerSheen, reuseWithoutCaptureMs, minRefreshIntervalMs);
             BackdropVariance = _skiaGlass.LastVariance;
             BackdropOutputHash = _skiaGlass.LastOutputHash;
+            if (ok) BackdropLuminance = _skiaGlass.LastAverageLuminance;
             return ok;
         }
 
@@ -301,7 +319,9 @@ namespace OpenPixel.Rendering
             float blurRadiusPx, float cornerSheen = 1.0f)
         {
             if (_g == null) return false;
-            return _skiaGlass.RenderWidgetGlass(_g, screenRect, dipX, dipY, dipW, dipH, blurRadiusPx, cornerSheen);
+            bool ok = _skiaGlass.RenderWidgetGlass(_g, screenRect, dipX, dipY, dipW, dipH, blurRadiusPx, cornerSheen);
+            if (ok) BackdropLuminance = _skiaGlass.LastAverageLuminance;
+            return ok;
         }
 
         // Pure frosted blur backdrop (for Settings window: no LiquidGlass refraction or edge glow)
@@ -311,7 +331,28 @@ namespace OpenPixel.Rendering
             float blurRadiusPx, Color tintOverlay)
         {
             if (_g == null) return false;
-            return _skiaGlass.RenderBlurOnly(_g, screenRect, dipX, dipY, dipW, dipH, blurRadiusPx, tintOverlay);
+            bool ok = _skiaGlass.RenderBlurOnly(_g, screenRect, dipX, dipY, dipW, dipH, blurRadiusPx, tintOverlay);
+            if (ok) BackdropLuminance = _skiaGlass.LastAverageLuminance;
+            return ok;
+        }
+
+        // Apple iOS 26 / macOS Liquid Glass adaptive legibility veil:
+        // Keeps glass crystal clear over dark backgrounds, and smoothly increases a protective
+        // dark frosted smoke layer as the background behind the glass gets lighter/white so
+        // white text always hits high contrast without losing blur or refraction.
+        public void ApplyAdaptiveGlassLegibilityScrim(RectangleF rect, float radius, SurfaceTheme surfaceTheme, int minAlpha = 26, int maxAlpha = 176)
+        {
+            if (_g == null) return;
+            float lum = Math.Clamp(BackdropLuminance, 0.0f, 1.0f);
+            // Smooth curve: stays ultra-clear on dark (<0.28), ramps up decisively on bright/white (>0.45)
+            float t = Math.Clamp((lum - 0.22f) / 0.68f, 0.0f, 1.0f);
+            float smooth = t * t * (3.0f - 2.0f * t);
+            int alpha = (int)MathF.Round(minAlpha + (maxAlpha - minAlpha) * smooth);
+            Color veil = surfaceTheme == SurfaceTheme.CandyGlass
+                ? Color.FromArgb(alpha, 26, 10, 24)
+                : Color.FromArgb(alpha, 10, 11, 15);
+            FillRoundedRect(rect, radius, veil);
+            GlassLegibilityShadow = true;
         }
         // ====================================================================
         // Soft Themes Particle Ambience (RosÃ©, Lavender, Peach, Sakura)
@@ -821,7 +862,30 @@ namespace OpenPixel.Rendering
                 _formatCache[formatKey] = sf;
             }
 
-            _paintBrush.Color = ApplyOpacity(color);
+            Color finalColor = ApplyOpacity(color);
+            if (GlassLegibilityShadow && finalColor.A > 20)
+            {
+                float textLum = (0.2126f * finalColor.R + 0.7152f * finalColor.G + 0.0722f * finalColor.B) / 255.0f;
+                if (textLum > 0.42f)
+                {
+                    // Boost overly faint muted text over bright/white glass backdrops
+                    if (BackdropLuminance > 0.42f && finalColor.A < 220)
+                    {
+                        float boost = Math.Clamp((BackdropLuminance - 0.42f) / 0.45f, 0.0f, 1.0f);
+                        int boostedA = Math.Min(255, (int)(finalColor.A + (238 - finalColor.A) * boost * 0.75f));
+                        finalColor = Color.FromArgb(boostedA, finalColor.R, finalColor.G, finalColor.B);
+                    }
+                    // Subtle Apple-style 1px dark legibility shadow behind light glass text
+                    int shadowA = (int)Math.Clamp((72 + 110 * BackdropLuminance) * (finalColor.A / 255.0f), 0, 185);
+                    if (shadowA > 14)
+                    {
+                        _paintBrush.Color = Color.FromArgb(shadowA, 0, 0, 0);
+                        var shadowRect = new RectangleF(rect.X, rect.Y + 0.9f, rect.Width, rect.Height);
+                        _g.DrawString(text, font, _paintBrush, shadowRect, sf);
+                    }
+                }
+            }
+            _paintBrush.Color = finalColor;
             _g.DrawString(text, font, _paintBrush, rect, sf);
         }
 
@@ -1186,6 +1250,64 @@ namespace OpenPixel.Rendering
                 case "battery":
                     DrawRoundedRect(new RectangleF(cx - r * 0.82f, cy - r * 0.38f, r * 1.5f, r * 0.76f), 2f, color, strokeWidth);
                     DrawLine(cx + r * 0.72f, cy - r * 0.16f, cx + r * 0.72f, cy + r * 0.16f, color, strokeWidth * 1.6f);
+                    break;
+                case "terminal":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.82f, cy - r * 0.62f, r * 1.64f, r * 1.24f), 2.5f, color, strokeWidth);
+                    DrawLine(cx - r * 0.46f, cy - r * 0.28f, cx - r * 0.14f, cy, color, strokeWidth);
+                    DrawLine(cx - r * 0.14f, cy, cx - r * 0.46f, cy + r * 0.28f, color, strokeWidth);
+                    DrawLine(cx + r * 0.08f, cy + r * 0.30f, cx + r * 0.46f, cy + r * 0.30f, color, strokeWidth);
+                    break;
+                case "github":
+                    // GitHub Octocat silhouette (head, pointed ears, shoulders & curled tail)
+                    using (var gp = new GraphicsPath())
+                    {
+                        // Rounded head + ears outline
+                        gp.AddArc(cx - r * 0.68f, cy - r * 0.58f, r * 1.36f, r * 1.18f, 155, 230);
+                        // Left & right cat ears
+                        var earL = new PointF[]
+                        {
+                            new(cx - r * 0.54f, cy - r * 0.36f),
+                            new(cx - r * 0.56f, cy - r * 0.80f),
+                            new(cx - r * 0.18f, cy - r * 0.56f)
+                        };
+                        var earR = new PointF[]
+                        {
+                            new(cx + r * 0.18f, cy - r * 0.56f),
+                            new(cx + r * 0.56f, cy - r * 0.80f),
+                            new(cx + r * 0.54f, cy - r * 0.36f)
+                        };
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, gp);
+                        _g.DrawLines(pen, earL);
+                        _g.DrawLines(pen, earR);
+                        // Body legs & curled tail
+                        DrawLine(cx - r * 0.24f, cy + r * 0.52f, cx - r * 0.24f, cy + r * 0.84f, color, strokeWidth);
+                        DrawLine(cx + r * 0.24f, cy + r * 0.52f, cx + r * 0.24f, cy + r * 0.84f, color, strokeWidth);
+                        var tail = new PointF[]
+                        {
+                            new(cx - r * 0.24f, cy + r * 0.68f),
+                            new(cx - r * 0.58f, cy + r * 0.72f),
+                            new(cx - r * 0.78f, cy + r * 0.44f)
+                        };
+                        _g.DrawCurve(pen, tail);
+                    }
+                    break;
+                case "chatgpt":
+                    // 6-petal interwoven ChatGPT / OpenAI rosette
+                    for (int k = 0; k < 6; k++)
+                    {
+                        float a = k * MathF.PI / 3.0f;
+                        float px = cx + MathF.Cos(a) * r * 0.36f;
+                        float py = cy + MathF.Sin(a) * r * 0.36f;
+                        DrawCircle(px, py, r * 0.42f, color, Math.Max(1.1f, strokeWidth * 0.85f));
+                    }
+                    break;
+                case "sparkles":
+                    DrawLine(cx - r * 0.22f, cy - r * 0.65f, cx - r * 0.22f, cy - r * 0.15f, color, strokeWidth);
+                    DrawLine(cx - r * 0.47f, cy - r * 0.40f, cx + r * 0.03f, cy - r * 0.40f, color, strokeWidth);
+                    DrawLine(cx + r * 0.42f, cy - r * 0.05f, cx + r * 0.42f, cy + r * 0.45f, color, strokeWidth);
+                    DrawLine(cx + r * 0.17f, cy + r * 0.20f, cx + r * 0.67f, cy + r * 0.20f, color, strokeWidth);
+                    DrawCircle(cx + r * 0.24f, cy + r * 0.62f, r * 0.10f, color, strokeWidth);
                     break;
                 default:
                     DrawCircle(cx, cy, r * 0.65f, color, strokeWidth);

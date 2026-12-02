@@ -151,6 +151,7 @@ half4 main(float2 fragCoord) {
 
         public double LastVariance { get; private set; }
         public ulong LastOutputHash { get; private set; }
+        public float LastAverageLuminance { get; private set; } = 0.15f;
         // Profiling: how much CPU the lens itself costs (capture + blur + shader),
         // ignoring frames that reuse a cached lens. Surfaced by --idle-test.
         public static double LensComputeMs { get; private set; }
@@ -375,10 +376,27 @@ half4 main(float2 fragCoord) {
                 int step = Math.Max(1, totalPixels / 48);
 
                 ulong hash = 14695981039346656037UL;
+                double lumSum = 0.0;
+                double lumMax = 0.0;
+                int lumCount = 0;
                 for (int i = 0; i < totalPixels; i += step)
                 {
-                    hash ^= unchecked((uint)Marshal.ReadInt32(_capBits, i * 4));
+                    uint px = unchecked((uint)Marshal.ReadInt32(_capBits, i * 4));
+                    hash ^= px;
                     hash *= 1099511628211UL;
+                    double b = px & 0xFFu;
+                    double g = (px >> 8) & 0xFFu;
+                    double r = (px >> 16) & 0xFFu;
+                    double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+                    lumSum += lum;
+                    if (lum > lumMax) lumMax = lum;
+                    lumCount++;
+                }
+                if (lumCount > 0)
+                {
+                    // Blend mean + bright-region peak so even a white window behind half the notch triggers legibility protection
+                    double meanLum = lumSum / lumCount;
+                    LastAverageLuminance = Math.Clamp((float)(meanLum * 0.70 + lumMax * 0.30), 0.0f, 1.0f);
                 }
                 inputHash = hash;
                 return true;
@@ -403,9 +421,10 @@ half4 main(float2 fragCoord) {
             try
             {
                 float safeBlur = Math.Clamp(blurRadiusPx, 2.0f, 40.0f);
-                // Native 1:1 DPI capture (zero blocky downscaling) for crisp frosted glass on Taskbar & Settings
-                int capW = Math.Clamp(screenRect.Width, 16, 1920);
-                int capH = Math.Clamp(screenRect.Height, 12, 1080);
+                // Half-res capture for large panels (like Settings) gives 4x faster Gaussian blur with identical frosted look
+                float scale = (screenRect.Width * screenRect.Height > 300000) ? 0.5f : 1.0f;
+                int capW = Math.Clamp((int)MathF.Round(screenRect.Width * scale), 16, 1280);
+                int capH = Math.Clamp((int)MathF.Round(screenRect.Height * scale), 12, 720);
                 bool isPinkTint = tintOverlay.R > tintOverlay.G + 14;
                 int tintKey = tintOverlay.ToArgb();
 
@@ -530,7 +549,7 @@ half4 main(float2 fragCoord) {
             float srcW = Math.Clamp(screenRect.Width * sx, 1.0f, _zoneBitmap.Width - srcX);
             float srcH = Math.Clamp(screenRect.Height * sy, 1.0f, _zoneBitmap.Height - srcY);
             var prevInterp = targetGraphics.InterpolationMode;
-            targetGraphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            targetGraphics.InterpolationMode = InterpolationMode.Bilinear;
             try
             {
                 targetGraphics.DrawImage(

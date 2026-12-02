@@ -143,6 +143,9 @@ namespace OpenPixel.Services
 
         public static void SetUiWakeCallback(Action callback) => _uiWakeCallback = callback;
 
+        // Background services ask the island to repaint after they update state.
+        public static void RequestUiWake() => NotifyUiWake();
+
         private static void NotifyUiWake()
         {
             try { _uiWakeCallback?.Invoke(); } catch { }
@@ -239,11 +242,12 @@ namespace OpenPixel.Services
                 _affinityApplied.Clear();
             }
 
-            // 1. Update all top-level windows owned by this process (notch, taskbar, settings)
+            // 1. Update ONLY visible top-level windows owned by this process (notch, taskbar, settings).
+            // Never call SetWindowDisplayAffinity on hidden/unshown WinForms windows — DWM composites a white ghost box at (0,0)!
             Win32Layered.EnumWindows((hwnd, _) =>
             {
                 Win32Layered.GetWindowThreadProcessId(hwnd, out uint pid);
-                if (pid == ownPid && _affinityApplied.Add(hwnd))
+                if (pid == ownPid && Win32Layered.IsWindowVisible(hwnd) && _affinityApplied.Add(hwnd))
                 {
                     ApplyWindowCaptureAffinity(hwnd, state);
                 }
@@ -1783,35 +1787,79 @@ namespace OpenPixel.Services
             {
                 try
                 {
+                    // Clean Spotify / YouTube / YouTube Music titles & artists for high-hit synced lyrics lookup
+                    string cleanTitle = CleanMediaTitleForLyrics(title);
+                    string cleanArtist = CleanMediaArtistForLyrics(artist);
+                    if (cleanTitle.Contains(" - ") && (string.IsNullOrWhiteSpace(cleanArtist) || cleanArtist.Contains("VEVO", StringComparison.OrdinalIgnoreCase) || cleanArtist.Contains("Topic", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var parts = cleanTitle.Split(" - ", 2, StringSplitOptions.TrimEntries);
+                        if (parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0)
+                        {
+                            cleanArtist = parts[0];
+                            cleanTitle = parts[1];
+                        }
+                    }
+
+                    List<LyricLine> parsed = null;
+                    // 1. Try exact LRCLIB /api/get first
                     var url = new StringBuilder("https://lrclib.net/api/get?track_name=");
-                    url.Append(Uri.EscapeDataString(title));
-                    if (!string.IsNullOrWhiteSpace(artist)) url.Append("&artist_name=").Append(Uri.EscapeDataString(artist));
+                    url.Append(Uri.EscapeDataString(cleanTitle));
+                    if (!string.IsNullOrWhiteSpace(cleanArtist)) url.Append("&artist_name=").Append(Uri.EscapeDataString(cleanArtist));
                     if (!string.IsNullOrWhiteSpace(album)) url.Append("&album_name=").Append(Uri.EscapeDataString(album));
                     if (durationSec > 1.0) url.Append("&duration=").Append((int)Math.Round(durationSec));
 
-                    using var resp = await SharedHttp.GetAsync(url.ToString(), nextCts.Token).ConfigureAwait(false);
-                    if (!resp.IsSuccessStatusCode)
+                    using (var resp = await SharedHttp.GetAsync(url.ToString(), nextCts.Token).ConfigureAwait(false))
                     {
-                        lock (state.SyncRoot) state.Media.LyricsFetching = false;
-                        return;
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            string json = await resp.Content.ReadAsStringAsync(nextCts.Token).ConfigureAwait(false);
+                            using var doc = JsonDocument.Parse(json);
+                            parsed = ExtractLyricsFromLrcLibObject(doc.RootElement);
+                        }
                     }
-                    string json = await resp.Content.ReadAsStringAsync(nextCts.Token).ConfigureAwait(false);
-                    using var doc = JsonDocument.Parse(json);
-                    string synced = doc.RootElement.TryGetProperty("syncedLyrics", out var sProp) && sProp.ValueKind == JsonValueKind.String
-                        ? sProp.GetString() : null;
-                    string plain = doc.RootElement.TryGetProperty("plainLyrics", out var pProp) && pProp.ValueKind == JsonValueKind.String
-                        ? pProp.GetString() : null;
 
-                    List<LyricLine> parsed = !string.IsNullOrWhiteSpace(synced)
-                        ? ParseLrcLyrics(synced)
-                        : ParsePlainLyrics(plain);
+                    // 2. Fallback to LRCLIB /api/search (handles YouTube Music, remixes, channel names, slight duration diffs)
+                    if (parsed == null || parsed.Count == 0)
+                    {
+                        string query = string.IsNullOrWhiteSpace(cleanArtist) ? cleanTitle : $"{cleanArtist} {cleanTitle}";
+                        string searchUrl = "https://lrclib.net/api/search?q=" + Uri.EscapeDataString(query);
+                        using var sResp = await SharedHttp.GetAsync(searchUrl, nextCts.Token).ConfigureAwait(false);
+                        if (sResp.IsSuccessStatusCode)
+                        {
+                            string sJson = await sResp.Content.ReadAsStringAsync(nextCts.Token).ConfigureAwait(false);
+                            using var sDoc = JsonDocument.Parse(sJson);
+                            if (sDoc.RootElement.ValueKind == JsonValueKind.Array)
+                            {
+                                List<LyricLine> plainFallback = null;
+                                foreach (var item in sDoc.RootElement.EnumerateArray())
+                                {
+                                    if (item.TryGetProperty("syncedLyrics", out var sProp) && sProp.ValueKind == JsonValueKind.String)
+                                    {
+                                        string synced = sProp.GetString();
+                                        if (!string.IsNullOrWhiteSpace(synced))
+                                        {
+                                            parsed = ParseLrcLyrics(synced);
+                                            if (parsed.Count > 0) break;
+                                        }
+                                    }
+                                    if (plainFallback == null && item.TryGetProperty("plainLyrics", out var pProp) && pProp.ValueKind == JsonValueKind.String)
+                                    {
+                                        var pl = ParsePlainLyrics(pProp.GetString());
+                                        if (pl.Count > 0) plainFallback = pl;
+                                    }
+                                }
+                                if ((parsed == null || parsed.Count == 0) && plainFallback != null)
+                                    parsed = plainFallback;
+                            }
+                        }
+                    }
 
                     lock (state.SyncRoot)
                     {
                         if (state.Media.LyricsTrackKey == trackKey)
                         {
                             state.Media.Lyrics.Clear();
-                            state.Media.Lyrics.AddRange(parsed);
+                            if (parsed != null) state.Media.Lyrics.AddRange(parsed);
                             state.Media.LyricsFetching = false;
                             UpdateActiveLyricIndexLocked(state);
                         }
@@ -1822,6 +1870,31 @@ namespace OpenPixel.Services
                     lock (state.SyncRoot) state.Media.LyricsFetching = false;
                 }
             }, nextCts.Token);
+        }
+
+        private static List<LyricLine> ExtractLyricsFromLrcLibObject(JsonElement el)
+        {
+            string synced = el.TryGetProperty("syncedLyrics", out var sProp) && sProp.ValueKind == JsonValueKind.String
+                ? sProp.GetString() : null;
+            string plain = el.TryGetProperty("plainLyrics", out var pProp) && pProp.ValueKind == JsonValueKind.String
+                ? pProp.GetString() : null;
+            return !string.IsNullOrWhiteSpace(synced) ? ParseLrcLyrics(synced) : ParsePlainLyrics(plain);
+        }
+
+        private static string CleanMediaTitleForLyrics(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = Regex.Replace(raw, @"\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric(?:s)?\s*video|lyrics|audio|hd|4k|mv|visualizer|live)[\)\]]", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, @"\s*[\(\[](?:feat\.?|ft\.?)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase);
+            return s.Trim();
+        }
+
+        private static string CleanMediaArtistForLyrics(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = Regex.Replace(raw, @"\s*-\s*Topic$", "", RegexOptions.IgnoreCase);
+            s = Regex.Replace(s, @"VEVO$", "", RegexOptions.IgnoreCase);
+            return s.Trim();
         }
 
         private static readonly Regex LrcTagRegex = new(@"\[(\d{1,3}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled);
@@ -2283,22 +2356,28 @@ namespace OpenPixel.Services
                     });
                 }
 
-                // One toast per idle->needs-input transition. A process that is merely
-                // open (an empty chat) is not done, so it stays silent; a finished turn
-                // alerts again on the next turn instead of once per window title.
-                if (newlyNeedsInput)
+                // Only notify ONCE when an agent actually finishes a working turn (never while idling).
+                bool wasWorking = existing != null && string.Equals(existing.Status, "Working", StringComparison.OrdinalIgnoreCase);
+                if (newlyNeedsInput && wasWorking)
                 {
-                    shouldNotifyInput = true;
+                    long nowNotify = ConfigManager.GetTickMs();
+                    if (!_lastAgentDoneNotifyMs.TryGetValue(agentType, out long prevMs) || nowNotify - prevMs > 45000)
+                    {
+                        _lastAgentDoneNotifyMs[agentType] = nowNotify;
+                        shouldNotifyInput = true;
+                    }
                 }
             }
 
             if (shouldNotifyInput)
             {
-                PushNotification(state, agentType, $"{agentType} needs your input",
-                    string.IsNullOrWhiteSpace(step) ? "Waiting for your reply" : step,
-                    Color.FromArgb(255, 255, 159, 10), processId: processId, showNotchToast: true);
+                PushNotification(state, agentType, $"{agentType} finished",
+                    string.IsNullOrWhiteSpace(step) ? "Ready for your reply" : step,
+                    Color.FromArgb(255, 48, 209, 88), processId: processId, showNotchToast: true);
             }
         }
+
+        private static readonly Dictionary<string, long> _lastAgentDoneNotifyMs = new(StringComparer.OrdinalIgnoreCase);
 
         // ====================================================================
         // 10 Hz Hardware Telemetry (PDH GPU, DWM FPS), Sensors & Muted-Mic Notice
@@ -2925,11 +3004,27 @@ namespace OpenPixel.Services
                         {
                             isFullscreen = true;
                         }
+                        if (fullscreenShape || isFullscreen)
+                        {
+                            lock (state.SyncRoot) state.IsAnyFullscreenApp = true;
+                        }
+                        else
+                        {
+                            lock (state.SyncRoot) state.IsAnyFullscreenApp = false;
+                        }
 
                         bool touchesNotchTop = wrc.top <= scr.Top + 48 && winW >= (int)(scr.Width * 0.70f);
                         isForegroundMaximized = zoomed && touchesNotchTop;
                     }
                 }
+                else
+                {
+                    lock (state.SyncRoot) state.IsAnyFullscreenApp = false;
+                }
+            }
+            else
+            {
+                lock (state.SyncRoot) state.IsAnyFullscreenApp = false;
             }
 
             // 5b. Fullscreen latch: opening the Start menu, search, a flyout or any other
@@ -3019,11 +3114,16 @@ namespace OpenPixel.Services
 
                 state.MicPeakLevel = micPeak;
 
+                bool fgChanged = state.IsFullscreenGameActive != isFullscreen ||
+                                 state.IsForegroundMaximized != isForegroundMaximized ||
+                                 state.IsDesktopForeground != desktopForeground;
+
                 state.IsFullscreenGameActive = isFullscreen;
                 state.IsForegroundMaximized = isForegroundMaximized;
                 state.IsDesktopForeground = desktopForeground;
                 state.IsGameCursorShowing = cursorShowing;
                 state.ActiveFullscreenApp = fgExe;
+                if (fgChanged) RequestUiWake();
 
                 bool wasMic = state.Sensors.MicActive;
                 state.Sensors.MicActive = !string.IsNullOrEmpty(micApp);
