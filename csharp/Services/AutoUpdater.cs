@@ -45,6 +45,38 @@ namespace OpenPixel.Services
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OpenPixel", "last_update.txt");
 
+        private static string UpdateAttemptPath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "OpenPixel", "last_attempt.txt");
+
+        private static bool RecentlyAttemptedSameTag(string tag)
+        {
+            try
+            {
+                if (!File.Exists(UpdateAttemptPath)) return false;
+                string[] parts = (File.ReadAllText(UpdateAttemptPath) ?? "").Trim().Split('|');
+                if (parts.Length >= 2 &&
+                    string.Equals(parts[0], tag, StringComparison.OrdinalIgnoreCase) &&
+                    long.TryParse(parts[1], out long atUtcMs))
+                {
+                    long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    if (nowUtcMs - atUtcMs < 15 * 60 * 1000) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void RecordUpdateAttempt(string tag)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(UpdateAttemptPath));
+                File.WriteAllText(UpdateAttemptPath, $"{tag}|{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}", Encoding.UTF8);
+            }
+            catch { }
+        }
+
         public static void ShowInstalledUpdateNotice(GlobalAppState state)
         {
             try
@@ -116,6 +148,7 @@ namespace OpenPixel.Services
 
                 string tag = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "").Trim() : "";
                 if (!IsNewerVersion(tag, CurrentVersion)) return;
+                if (RecentlyAttemptedSameTag(tag)) return;
 
                 // Pick the best Windows asset: prefer a .zip bundle (contains OpenPixel.exe + OpenPixel.dll),
                 // otherwise fall back to a standalone OpenPixel.exe asset.
@@ -211,6 +244,7 @@ namespace OpenPixel.Services
                 if (autoApply && !_applyScheduled)
                 {
                     _applyScheduled = true;
+                    RecordUpdateAttempt(tag);
                     await Task.Delay(TimeSpan.FromSeconds(3.5)).ConfigureAwait(false);
                     ApplyStagedUpdateAndRestart(requestGracefulExit);
                 }
@@ -265,6 +299,8 @@ namespace OpenPixel.Services
                     sb.AppendLine($"  $srcRoot = '{extractDir}'");
                     sb.AppendLine("  $entries = @(Get-ChildItem -Path $srcRoot)");
                     sb.AppendLine("  if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $srcRoot = $entries[0].FullName }");
+                    // If the update package is a single-file EXE (no OpenPixel.dll), remove any stale OpenPixel.dll from older multi-file installs so .NET doesn't load the old DLL!
+                    sb.AppendLine($"  if (-not (Test-Path (Join-Path $srcRoot 'OpenPixel.dll'))) {{ Remove-Item (Join-Path '{escAppDir}' 'OpenPixel.dll') -Force -ErrorAction SilentlyContinue }}");
                     sb.AppendLine($"  Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{escAppDir}' -Recurse -Force");
                 }
                 else
