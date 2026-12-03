@@ -565,6 +565,17 @@ namespace OpenPixel.Services
             int processId = 0, string targetUrl = "", bool showNotchToast = true)
         {
             if (state == null || !state.Settings.NotificationsInIsland || (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body))) return;
+            // Respect user-excluded notification apps
+            var excluded = state.Settings.ExcludedNotificationApps;
+            if (excluded != null && excluded.Count > 0 && !string.IsNullOrWhiteSpace(appName))
+            {
+                foreach (string ex in excluded)
+                {
+                    if (!string.IsNullOrWhiteSpace(ex) &&
+                        appName.Contains(ex.Trim(), StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+            }
             long nowMs = ConfigManager.GetTickMs();
             bool inserted = false;
             lock (state.SyncRoot)
@@ -603,6 +614,7 @@ namespace OpenPixel.Services
                     state.ToastSubtitle = body ?? "";
                     state.ToastAccent = accent;
                     state.ToastIsReminder = false;
+                    state.ToastStartMs = nowMs;
                     state.ToastActive = true;
                     state.ToastExpireMs = nowMs + (long)Math.Clamp(state.Settings.NoticeDurationSec * 1000.0f, 2200.0f, 10000.0f);
                 }
@@ -1453,7 +1465,18 @@ namespace OpenPixel.Services
                     }
 
                     state.Media.DurationSec = durSec;
-                    state.Media.PositionSec = posSec;
+                    // Smooth anti-jitter SMTC sync: never let stale Spotify SMTC polls yank PositionSec
+                    // backwards and make lyrics jump around. Hard-snap only on track change, pause, or real seek (>2.2s).
+                    double prevPos = state.Media.PositionSec;
+                    double deltaPos = posSec - prevPos;
+                    if (trackChanged || !isPlaying || prevPos <= 0.05 || Math.Abs(deltaPos) > 2.2)
+                    {
+                        state.Media.PositionSec = posSec;
+                    }
+                    else if (deltaPos > 0.25)
+                    {
+                        state.Media.PositionSec = prevPos + deltaPos * 0.35;
+                    }
                     state.PlaySpring.SetTarget(isPlaying ? 100.0f : 0.0f, state.Settings.ReduceMotion);
 
                     if (newArt != null)
@@ -1942,11 +1965,12 @@ namespace OpenPixel.Services
             return list;
         }
 
-        private static void UpdateActiveLyricIndexLocked(GlobalAppState state)
+        public static void UpdateActiveLyricIndexLocked(GlobalAppState state)
         {
             var lyrics = state.Media.Lyrics;
             if (lyrics.Count == 0) { state.Media.ActiveLyricIndex = -1; return; }
-            double pos = state.Media.PositionSec;
+            // +0.18s visual lead matches Spotify's live highlight cadence precisely
+            double pos = state.Media.PositionSec + 0.18;
             int active = -1;
             for (int i = 0; i < lyrics.Count; ++i)
             {
@@ -2039,12 +2063,259 @@ namespace OpenPixel.Services
         private static readonly Dictionary<int, long> _agentBusySinceMs = new();
         private const long AgentMeaningfulWorkMs = 9000;
 
+        private sealed class TranscriptTracker
+        {
+            public string FilePath = "";
+            public long LastLength = -1;
+            public long LastNotifiedLength = -1;
+            public string LastNotifiedKey = "";
+            public bool SawActiveTurn = false;
+            public bool BaselineSet = false;
+        }
+
+        private static readonly Dictionary<string, TranscriptTracker> _transcriptTrackers = new(StringComparer.OrdinalIgnoreCase);
+
+        private static string ReadLastNonEmptyJsonLine(string path)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (fs.Length == 0) return "";
+                int readLen = (int)Math.Min(fs.Length, 16384);
+                fs.Seek(-readLen, SeekOrigin.End);
+                byte[] buf = new byte[readLen];
+                int n = fs.Read(buf, 0, readLen);
+                if (n <= 0) return "";
+                string tail = Encoding.UTF8.GetString(buf, 0, n);
+                string[] lines = tail.Split('\n');
+                for (int i = lines.Length - 1; i >= 0; --i)
+                {
+                    string s = lines[i].Trim();
+                    if (s.Length > 2 && s[0] == '{' && s[s.Length - 1] == '}') return s;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        /// <summary>
+        /// Inspects the last JSONL line of an AI agent transcript to determine with 100% precision
+        /// whether the agent is still working vs. has delivered a final reply waiting for the user.
+        /// </summary>
+        private static void ClassifyTranscriptTail(string label, string lastLine, out bool isWorkingStep, out bool isFinalReply, out string replyKey)
+        {
+            isWorkingStep = false;
+            isFinalReply = false;
+            replyKey = "";
+            if (string.IsNullOrWhiteSpace(lastLine)) return;
+
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(lastLine);
+                var root = doc.RootElement;
+
+                if (label.Equals("Antigravity", StringComparison.OrdinalIgnoreCase))
+                {
+                    string type = root.TryGetProperty("type", out var tp) ? (tp.GetString() ?? "") : "";
+                    string status = root.TryGetProperty("status", out var st) ? (st.GetString() ?? "") : "";
+                    string stepIdx = root.TryGetProperty("step_index", out var si) ? si.ToString() : "";
+                    bool hasToolCalls = root.TryGetProperty("tool_calls", out var tc) &&
+                                        tc.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                                        tc.GetArrayLength() > 0;
+
+                    if (type.Equals("USER_INPUT", StringComparison.OrdinalIgnoreCase) ||
+                        type.Equals("GENERIC", StringComparison.OrdinalIgnoreCase) ||
+                        (type.Equals("PLANNER_RESPONSE", StringComparison.OrdinalIgnoreCase) && (hasToolCalls || !status.Equals("DONE", StringComparison.OrdinalIgnoreCase))))
+                    {
+                        isWorkingStep = true;
+                        return;
+                    }
+
+                    if (type.Equals("PLANNER_RESPONSE", StringComparison.OrdinalIgnoreCase) &&
+                        status.Equals("DONE", StringComparison.OrdinalIgnoreCase) &&
+                        !hasToolCalls)
+                    {
+                        isFinalReply = true;
+                        replyKey = "ag:" + stepIdx;
+                        return;
+                    }
+                    return;
+                }
+
+                // Claude Code / Codex / Gemini CLI JSONL formats
+                string role = root.TryGetProperty("role", out var rp) ? (rp.GetString() ?? "") : "";
+                string evType = root.TryGetProperty("type", out var et) ? (et.GetString() ?? "") : "";
+                bool isToolStep = lastLine.Contains("\"tool_use\"", StringComparison.OrdinalIgnoreCase) ||
+                                  lastLine.Contains("\"tool_calls\"", StringComparison.OrdinalIgnoreCase) ||
+                                  lastLine.Contains("\"function_call\"", StringComparison.OrdinalIgnoreCase) ||
+                                  lastLine.Contains("\"tool_result\"", StringComparison.OrdinalIgnoreCase);
+
+                if (role.Equals("user", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("user", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("progress", StringComparison.OrdinalIgnoreCase) ||
+                    isToolStep)
+                {
+                    isWorkingStep = true;
+                    return;
+                }
+
+                if (role.Equals("assistant", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("assistant", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("agent_message", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("task_complete", StringComparison.OrdinalIgnoreCase))
+                {
+                    isFinalReply = true;
+                    string ts = root.TryGetProperty("timestamp", out var tsp) ? tsp.ToString() : lastLine.GetHashCode().ToString();
+                    replyKey = label + ":" + ts;
+                }
+            }
+            catch { }
+        }
+
+        private static void PollAgentTranscripts(GlobalAppState state, string userProf, long nowMs)
+        {
+            // Real turn-completion tracking for Antigravity, Claude Code, Codex, and Gemini CLI via live JSONL logs.
+            // Strictly inspects the actual final JSONL step so it NEVER fires while the AI is still thinking/calling tools,
+            // NEVER fires when simply opening a chat, and fires ONCE per finished reply (never repeats).
+            (string Label, string Root, string Pattern)[] sources =
+            {
+                ("Antigravity", Path.Combine(userProf, ".gemini", "antigravity", "brain"), "transcript.jsonl"),
+                ("Claude Code", Path.Combine(userProf, ".claude", "projects"), "*.jsonl"),
+                ("Codex", Path.Combine(userProf, ".codex", "sessions"), "*.jsonl"),
+                ("Gemini CLI", Path.Combine(userProf, ".gemini", "tmp"), "*.jsonl")
+            };
+
+            foreach (var (label, root, pattern) in sources)
+            {
+                try
+                {
+                    if (!Directory.Exists(root)) continue;
+
+                    string newestPath = "";
+                    DateTime newestUtc = DateTime.MinValue;
+                    long newestLen = 0;
+
+                    foreach (string f in Directory.EnumerateFiles(root, pattern, SearchOption.AllDirectories))
+                    {
+                        try
+                        {
+                            var fi = new FileInfo(f);
+                            if (fi.LastWriteTimeUtc > newestUtc)
+                            {
+                                newestUtc = fi.LastWriteTimeUtc;
+                                newestPath = f;
+                                newestLen = fi.Length;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (string.IsNullOrEmpty(newestPath)) continue;
+
+                    if (!_transcriptTrackers.TryGetValue(label, out var tr))
+                    {
+                        tr = new TranscriptTracker();
+                        _transcriptTrackers[label] = tr;
+                    }
+
+                    if (!tr.BaselineSet)
+                    {
+                        // Record initial state silently so startup or opening an existing chat never triggers an alert
+                        tr.BaselineSet = true;
+                        tr.FilePath = newestPath;
+                        tr.LastLength = newestLen;
+                        tr.LastNotifiedLength = newestLen;
+                        string initTail = ReadLastNonEmptyJsonLine(newestPath);
+                        ClassifyTranscriptTail(label, initTail, out _, out _, out string initKey);
+                        tr.LastNotifiedKey = initKey;
+                        continue;
+                    }
+
+                    // If user switched to another existing chat file, adopt it as baseline without notifying
+                    if (!string.Equals(tr.FilePath, newestPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tr.FilePath = newestPath;
+                        tr.LastLength = newestLen;
+                        tr.SawActiveTurn = false;
+                        string swTail = ReadLastNonEmptyJsonLine(newestPath);
+                        ClassifyTranscriptTail(label, swTail, out bool swWork, out _, out string swKey);
+                        if (swWork) tr.SawActiveTurn = true;
+                        else { tr.LastNotifiedLength = newestLen; tr.LastNotifiedKey = swKey; }
+                        continue;
+                    }
+
+                    if (newestLen <= tr.LastLength) continue;
+                    tr.LastLength = newestLen;
+
+                    string tailLine = ReadLastNonEmptyJsonLine(newestPath);
+                    ClassifyTranscriptTail(label, tailLine, out bool isWorking, out bool isFinalReply, out string replyKey);
+
+                    if (isWorking)
+                    {
+                        tr.SawActiveTurn = true;
+                        UpsertAgentSessionInternal(state, label, "Working on your request…", "Working", 65, false, false,
+                            source: "file", processId: 0, filePath: newestPath, workspace: label);
+                    }
+                    else if (isFinalReply && tr.SawActiveTurn &&
+                             newestLen != tr.LastNotifiedLength &&
+                             (string.IsNullOrEmpty(replyKey) || !string.Equals(replyKey, tr.LastNotifiedKey, StringComparison.Ordinal)))
+                    {
+                        // Remind strictly ONCE for this finished reply, then disarm until a brand-new working turn occurs!
+                        tr.SawActiveTurn = false;
+                        tr.LastNotifiedLength = newestLen;
+                        tr.LastNotifiedKey = replyKey;
+
+                        UpsertAgentSessionInternal(state, label, "Ready for your reply", "Needs input", 100, true, true,
+                            source: "file", processId: 0, filePath: newestPath, workspace: label);
+
+                        long tNow = ConfigManager.GetTickMs();
+                        lock (state.SyncRoot)
+                        {
+                            state.ToastPopupType = TopPopupType.AgentNudge;
+                            state.ToastAppName = label;
+                            state.ToastTitle = $"{label} finished";
+                            state.ToastSubtitle = "Ready for your reply";
+                            state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
+                            state.ToastIsReminder = false;
+                            state.ToastStartMs = tNow;
+                            state.ToastExpireMs = tNow + 3800;
+                            state.ToastActive = true;
+                        }
+                        PushNotification(state, label, $"{label} finished", "Ready for your reply",
+                            Color.FromArgb(255, 48, 209, 88), processId: 0, showNotchToast: false);
+                        RequestUiWake();
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static int _pollAgentsRunning = 0;
+
         public static void PollCodingAgents(GlobalAppState state)
+        {
+            // Always run directory & process scanning on a background thread so UI clicks/tab switches never freeze!
+            if (Interlocked.Exchange(ref _pollAgentsRunning, 1) != 0) return;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    PollCodingAgentsCore(state);
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _pollAgentsRunning, 0);
+                }
+            });
+        }
+
+        private static void PollCodingAgentsCore(GlobalAppState state)
         {
             try
             {
                 long nowMs = ConfigManager.GetTickMs();
                 string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                PollAgentTranscripts(state, userProf, nowMs);
                 string[] statusPaths =
                 {
                     Path.Combine(userProf, ".freebuff", "status.json"),
@@ -2980,27 +3251,28 @@ namespace OpenPixel.Services
                             wrc.left <= scr.Left + 4 && wrc.top <= scr.Top + 4 &&
                             wrc.right >= scr.Right - 4 && wrc.bottom >= scr.Bottom - 4;
 
-                        // Check Windows shell notification state (catches D3D fullscreen games,
-                        // F11 browser videos, and borderless fullscreen apps reliably).
-                        bool qunsFullscreen = false;
+                        // Check Windows shell notification state:
+                        // qState == 3 (QUNS_RUNNING_D3D_FULL_SCREEN) is a true exclusive D3D fullscreen game/app.
+                        // Do NOT treat qState == 2 (QUNS_BUSY) as fullscreen because Windows sets QUNS_BUSY
+                        // for ordinary maximized apps (Files, Chrome, VS Code) whenever the taskbar is hidden!
+                        bool qunsD3dFullscreen = false;
                         try
                         {
-                            if (SHQueryUserNotificationState(out int qState) == 0 && (qState == 2 || qState == 3))
-                                qunsFullscreen = true;
+                            if (SHQueryUserNotificationState(out int qState) == 0 && qState == 3)
+                                qunsD3dFullscreen = true;
                         }
                         catch { }
 
                         bool zoomed = IsZoomed(fgWnd);
 
-                        // Fullscreen alone is NOT a game: ChatGPT, browsers, chat, media
-                        // players and editors also run borderless/fullscreen (or cover an
-                        // auto-hidden taskbar). Only a known game, or a genuinely borderless
-                        // window that is not merely a maximized desktop app, may be treated
-                        // as a game and engage the FPS strip.
+                        // Fullscreen alone is NOT a game: Files, browsers, chat, media players and
+                        // editors also cover the whole monitor when maximized with a hidden taskbar.
+                        // A normal maximized window (zoomed == true) is NEVER a fullscreen app unless
+                        // it is a known game or true D3D exclusive fullscreen (qState == 3).
                         bool knownGame = IsGameAllowlisted(state, fgExe);
                         bool knownNonGame = !knownGame && IsKnownNonGameDesktopApp(fgExe);
-                        bool fullscreenShape = qunsFullscreen || (coversFullMonitor && !zoomed);
-                        if (!knownNonGame && (knownGame ? (qunsFullscreen || coversFullMonitor) : fullscreenShape))
+                        bool fullscreenShape = qunsD3dFullscreen || (coversFullMonitor && !zoomed);
+                        if (!knownNonGame && (knownGame ? (qunsD3dFullscreen || coversFullMonitor) : fullscreenShape))
                         {
                             isFullscreen = true;
                         }
@@ -3108,9 +3380,27 @@ namespace OpenPixel.Services
                 state.Telemetry.StoragePercent = diskPct;
                 state.Telemetry.NetDownKbps = downKbps;
                 state.Telemetry.NetUpKbps = upKbps;
-                state.Telemetry.BatteryPercent = Math.Clamp((int)MathF.Round(pwr.BatteryLifePercent * 100.0f), 0, 100);
+                bool prevCharging = state.Telemetry.IsCharging;
+                bool hadBatteryBaseline = _chargingBaselineInitialized;
+                int battPct = Math.Clamp((int)MathF.Round(pwr.BatteryLifePercent * 100.0f), 0, 100);
+                bool nowCharging = pwr.PowerLineStatus == PowerLineStatus.Online;
+                state.Telemetry.BatteryPercent = battPct;
                 state.Telemetry.HasBattery = pwr.BatteryChargeStatus != BatteryChargeStatus.NoSystemBattery;
-                state.Telemetry.IsCharging = pwr.PowerLineStatus == PowerLineStatus.Online;
+                state.Telemetry.IsCharging = nowCharging;
+                _chargingBaselineInitialized = true;
+                if (hadBatteryBaseline && state.Telemetry.HasBattery && !prevCharging && nowCharging)
+                {
+                    state.ToastPopupType = TopPopupType.Charging;
+                    state.ToastTitle = $"{battPct}%";
+                    state.ToastSubtitle = "Charging";
+                    state.ToastProgress01 = battPct / 100.0f;
+                    state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
+                    state.ToastIsReminder = false;
+                    state.ToastStartMs = nowMs;
+                    state.ToastExpireMs = nowMs + 3200;
+                    state.ToastActive = true;
+                    RequestUiWake();
+                }
 
                 state.MicPeakLevel = micPeak;
 
@@ -3291,16 +3581,247 @@ namespace OpenPixel.Services
         // ====================================================================
         // 1 Hz Reminders Scheduler, Repeat Rules, Focus Timer & Lyrics Index
         // ====================================================================
+        private static bool _chargingBaselineInitialized = false;
+        private static bool _wifiBaselineInitialized = false;
+        private static bool _prevWifiUp = false;
+        private static bool _btBaselineInitialized = false;
+        private static readonly HashSet<string> _prevConnectedBt = new(StringComparer.OrdinalIgnoreCase);
+        private static long _lastConnectivityPollMs = 0;
+        private static int _connectivityPollRunning = 0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BLUETOOTH_DEVICE_SEARCH_PARAMS
+        {
+            public int dwSize;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
+            [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
+            [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
+            public byte cTimeoutMultiplier;
+            public IntPtr hRadio;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct BLUETOOTH_DEVICE_INFO
+        {
+            public int dwSize;
+            public ulong Address;
+            public uint ulClassofDevice;
+            [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
+            [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
+            [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
+            public SYSTEMTIME stLastSeen;
+            public SYSTEMTIME stLastUsed;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)]
+            public string szName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SYSTEMTIME
+        {
+            public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+        }
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        private static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS searchParams, ref BLUETOOTH_DEVICE_INFO deviceInfo);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool BluetoothFindNextDevice(IntPtr hFind, ref BLUETOOTH_DEVICE_INFO deviceInfo);
+
+        [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool BluetoothFindDeviceClose(IntPtr hFind);
+
+        private static string QueryCurrentWifiSsid()
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "netsh.exe",
+                    Arguments = "wlan show interfaces",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    CreateNoWindow = true
+                });
+                if (p == null) return "";
+                string txt = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(1500);
+                foreach (string rawLine in txt.Split('\n'))
+                {
+                    string line = rawLine.Trim();
+                    if (line.StartsWith("SSID", StringComparison.OrdinalIgnoreCase) &&
+                        !line.StartsWith("BSSID", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int colon = line.IndexOf(':');
+                        if (colon >= 0)
+                        {
+                            string ssid = line.Substring(colon + 1).Trim();
+                            if (!string.IsNullOrWhiteSpace(ssid)) return ssid;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static List<string> QueryConnectedBluetoothNames()
+        {
+            var list = new List<string>();
+            try
+            {
+                var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS
+                {
+                    dwSize = Marshal.SizeOf<BLUETOOTH_DEVICE_SEARCH_PARAMS>(),
+                    fReturnAuthenticated = false,
+                    fReturnRemembered = false,
+                    fReturnUnknown = false,
+                    fReturnConnected = true,
+                    fIssueInquiry = false,
+                    cTimeoutMultiplier = 0,
+                    hRadio = IntPtr.Zero
+                };
+                var info = new BLUETOOTH_DEVICE_INFO { dwSize = Marshal.SizeOf<BLUETOOTH_DEVICE_INFO>() };
+                IntPtr hFind = BluetoothFindFirstDevice(ref sp, ref info);
+                if (hFind != IntPtr.Zero)
+                {
+                    try
+                    {
+                        do
+                        {
+                            if (info.fConnected && !string.IsNullOrWhiteSpace(info.szName))
+                                list.Add(info.szName.Trim());
+                        }
+                        while (BluetoothFindNextDevice(hFind, ref info));
+                    }
+                    finally
+                    {
+                        BluetoothFindDeviceClose(hFind);
+                    }
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static void PollHardwareConnectivityPopups(GlobalAppState state, long nowMs)
+        {
+            if (nowMs - _lastConnectivityPollMs < 2000) return;
+            if (Interlocked.Exchange(ref _connectivityPollRunning, 1) != 0) return;
+            _lastConnectivityPollMs = nowMs;
+
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    // 1. Wi-Fi connection transition
+                    bool wifiUp = false;
+                    try
+                    {
+                        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+                        {
+                            if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                                nic.OperationalStatus == OperationalStatus.Up)
+                            {
+                                wifiUp = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+
+                    if (!_wifiBaselineInitialized)
+                    {
+                        _wifiBaselineInitialized = true;
+                        _prevWifiUp = wifiUp;
+                    }
+                    else if (!_prevWifiUp && wifiUp)
+                    {
+                        _prevWifiUp = true;
+                        string ssid = QueryCurrentWifiSsid();
+                        long tNow = ConfigManager.GetTickMs();
+                        lock (state.SyncRoot)
+                        {
+                            state.ToastPopupType = TopPopupType.Wifi;
+                            state.ToastTitle = "Wi-Fi Connected";
+                            state.ToastSubtitle = string.IsNullOrWhiteSpace(ssid) ? "Online" : ssid;
+                            state.ToastAccent = Color.FromArgb(255, 56, 189, 248);
+                            state.ToastIsReminder = false;
+                            state.ToastStartMs = tNow;
+                            state.ToastExpireMs = tNow + 3400;
+                            state.ToastActive = true;
+                        }
+                        RequestUiWake();
+                    }
+                    else
+                    {
+                        _prevWifiUp = wifiUp;
+                    }
+
+                    // 2. Bluetooth device connection transition (instant in-memory Windows BT stack query)
+                    var btNow = QueryConnectedBluetoothNames();
+                    if (!_btBaselineInitialized)
+                    {
+                        _btBaselineInitialized = true;
+                        _prevConnectedBt.Clear();
+                        foreach (string name in btNow) _prevConnectedBt.Add(name);
+                    }
+                    else
+                    {
+                        string newlyConnected = null;
+                        foreach (string name in btNow)
+                        {
+                            if (!_prevConnectedBt.Contains(name))
+                            {
+                                newlyConnected = name;
+                                break;
+                            }
+                        }
+                        _prevConnectedBt.Clear();
+                        foreach (string name in btNow) _prevConnectedBt.Add(name);
+
+                        if (!string.IsNullOrWhiteSpace(newlyConnected))
+                        {
+                            long tNow = ConfigManager.GetTickMs();
+                            lock (state.SyncRoot)
+                            {
+                                state.ToastPopupType = TopPopupType.Bluetooth;
+                                state.ToastTitle = newlyConnected;
+                                state.ToastSubtitle = "Connected";
+                                state.ToastAccent = Color.FromArgb(255, 10, 132, 255);
+                                state.ToastIsReminder = false;
+                                state.ToastStartMs = tNow;
+                                state.ToastExpireMs = tNow + 3600;
+                                state.ToastActive = true;
+                            }
+                            RequestUiWake();
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _connectivityPollRunning, 0);
+                }
+            });
+        }
+
         public static void Tick1HzRemindersAndTimers(GlobalAppState state)
         {
             if (state == null) return;
             long nowMs = ConfigManager.GetTickMs();
             long unixNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            PollHardwareConnectivityPopups(state, nowMs);
 
             lock (state.SyncRoot)
             {
                 // Advance unknown-duration SMTC elapsed position smoothly between SMTC events
-                if (state.Media.HasSession && state.Media.IsPlaying)
+                // PositionSec is now smoothly advanced at 60-120fps on the animation tick;
+                // only advance here as a 1Hz fallback when the animation timer is paused.
+                if (state.Media.HasSession && state.Media.IsPlaying && !state.IslandOpen && !state.Settings.ShowLyricsOnRestingNotch)
                 {
                     state.Media.PositionSec += 1.0;
                     if (state.Media.DurationSec > 0.1)

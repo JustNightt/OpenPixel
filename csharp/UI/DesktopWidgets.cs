@@ -26,6 +26,20 @@ namespace OpenPixel.UI
         private readonly GlobalAppState _state;
         private readonly LiquidGlassRenderer _renderer;
         private readonly bool _ownsRenderer = true;
+        private readonly System.Windows.Forms.Timer _analogSweepTimer;
+        private readonly float[] _netHist = new float[24];
+        private int _quoteIndex = Math.Abs(DateTime.Today.DayOfYear);
+        private static readonly string[] CuratedQuotes =
+        {
+            "Simplicity is the ultimate sophistication.",
+            "Focus on the signal, ignore the noise.",
+            "Small daily progress builds extraordinary results.",
+            "Make it work, make it right, make it fast.",
+            "Stay hungry. Stay foolish.",
+            "Design is not just what it looks like — it is how it works.",
+            "Your attention is your most valuable currency.",
+            "Ship clean, iterate fast, keep raising the bar."
+        };
         private readonly bool _previewOnly;
         public WidgetType WidgetType { get; }
         public int StyleMode { get; set; } = 0; // 0 glass, 1 dark, 2 light, 3 text only
@@ -99,6 +113,13 @@ namespace OpenPixel.UI
                 StyleMode = 3; // Float directly on wallpaper matching OpenPixel Day Clock/Analog/Plain Weather
             CustomAccent = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
             if (!previewOnly) UpdateStockWidget();
+            if (!previewOnly && type == WidgetType.AnalogClock)
+            {
+                // Smooth 20fps sweeping second hand for the live Analog Clock widget
+                _analogSweepTimer = new System.Windows.Forms.Timer { Interval = 50 };
+                _analogSweepTimer.Tick += (_, _) => { if (!IsDisposed && Visible) RenderNow(); };
+                _analogSweepTimer.Start();
+            }
         }
 
         private static int BaseWidth(WidgetType t) => t switch
@@ -110,6 +131,11 @@ namespace OpenPixel.UI
             WidgetType.Photos => 264,
             WidgetType.PcStats => 282,
             WidgetType.StockPrices => 250,
+            WidgetType.NowPlaying => 324,
+            WidgetType.FlipClock => 264,
+            WidgetType.NetSpeed => 246,
+            WidgetType.Countdown => 236,
+            WidgetType.DailyQuote => 286,
             WidgetType.Batteries => 244,
             WidgetType.FocusTimer => 282,
             WidgetType.CustomTile => 228,
@@ -127,6 +153,11 @@ namespace OpenPixel.UI
             WidgetType.Photos => 178,
             WidgetType.PcStats => 148,
             WidgetType.StockPrices => 152,
+            WidgetType.NowPlaying => 112,
+            WidgetType.FlipClock => 118,
+            WidgetType.NetSpeed => 116,
+            WidgetType.Countdown => 112,
+            WidgetType.DailyQuote => 114,
             WidgetType.Batteries => 148,
             WidgetType.FocusTimer => 113,
             WidgetType.CustomTile => 122,
@@ -224,6 +255,20 @@ namespace OpenPixel.UI
         // it re-parents/resets styles during Show, and copying those transient values
         // poisoned the position (widgets ended up off-screen). Dragging updates the
         // screen coordinates explicitly instead.
+
+        public void MoveToDisplay(int displayIndex)
+        {
+            Screen[] screens = Screen.AllScreens;
+            if (screens.Length == 0) return;
+            int idx = Math.Clamp(displayIndex, 0, screens.Length - 1);
+            Rectangle work = screens[idx].WorkingArea;
+            _screenX = work.Left + Math.Max(16, (work.Width - Width) / 2);
+            _screenY = work.Top + Math.Max(24, (work.Height - Height) / 3);
+            PositionWindow();
+            RenderNow();
+            AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, this);
+            ConfigManager.SaveAtomic(_state);
+        }
 
         public void ApplyScale(int percent)
         {
@@ -339,6 +384,11 @@ namespace OpenPixel.UI
                     case WidgetType.Batteries: DrawBatteries(ink, muted, faint, accent); break;
                     case WidgetType.FocusTimer: DrawFocusTimer(ink, muted, accent); break;
                     case WidgetType.PcStats: DrawPcStats(ink, muted, faint); break;
+                    case WidgetType.NowPlaying: DrawNowPlaying(ink, muted, accent); break;
+                    case WidgetType.FlipClock: DrawFlipClock(now, ink, muted, accent); break;
+                    case WidgetType.NetSpeed: DrawNetSpeed(ink, muted, accent); break;
+                    case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
+                    case WidgetType.DailyQuote: DrawDailyQuote(ink, muted, accent); break;
                 }
                 return true;
             }
@@ -414,13 +464,44 @@ namespace OpenPixel.UI
                 bool isLightSurface = StyleMode == 2 || (StyleMode == 0 && globalTheme.IsLight);
                 bool useGlass = StyleMode == 0 && !isLightSurface;
                 bool drewGlass = false;
-                if (!noBackground)
+                if (noBackground)
+                {
+                    // Tighten the invisible 1/255 alpha hit-box on DayClock to match only visible rows
+                    // so empty space below it doesn't block clicks on overlapping widgets underneath!
+                    RectangleF hitBox = box;
+                    if (WidgetType == WidgetType.DayClock)
+                    {
+                        var ds = _state.Settings;
+                        float dk = ScalePercent / 100.0f;
+                        float usedH = 26.0f * dk;
+                        if (ds.DayClockShowWeekday) usedH += 68.0f * dk;
+                        if (ds.DayClockShowDate) usedH += 30.0f * dk;
+                        if (ds.DayClockShowTime) usedH += 28.0f * dk;
+                        if (ds.DayClockShowNowPlaying && _state.Media.HasSession) usedH += 94.0f * dk;
+                        if (ds.DayClockShowWeather || ds.DayClockShowRecycleBin) usedH = box.Height;
+                        hitBox = new RectangleF(box.X, box.Y, box.Width, Math.Clamp(usedH, 48.0f * dk, box.Height));
+                    }
+                    _renderer.FillRoundedRect(hitBox, 18.0f, Color.FromArgb(1, 0, 0, 0));
+                    if (_pointerInside && !_state.Settings.LockDesktopWidgets)
+                    {
+                        _renderer.FillRoundedRect(hitBox, 18.0f, Color.FromArgb(14, 255, 255, 255));
+                        _renderer.DrawRoundedRect(hitBox, 18.0f, Color.FromArgb(150, globalTheme.Accent.R, globalTheme.Accent.G, globalTheme.Accent.B), 1.5f);
+                    }
+                }
+                else
                 {
                     float cardR = 22.0f;
                     using GraphicsPath clipPath = RoundedPath(box, cardR);
                     Region prevClip = _renderer.G.Clip;
                     _renderer.G.SetClip(clipPath, CombineMode.Replace);
-                    if (useGlass)
+                    if (WidgetType == WidgetType.NowPlaying && StyleMode == 0 &&
+                        _state.Settings.CardBackground == CardBackgroundMode.AlbumColours && _state.Media.HasSession)
+                    {
+                        float tSec = (float)(Environment.TickCount64 / 1000.0);
+                        _renderer.RenderAlbumBackdrop(_state.Media, 2, 2, Width - 4, Height - 4, 0.96f, tSec, expandedRibbed: true);
+                        drewGlass = true;
+                    }
+                    else if (useGlass)
                     {
                         drewGlass = _renderer.RenderWidgetGlassBackdrop(
                             new Rectangle(_screenX, _screenY, Width, Height),
@@ -475,6 +556,11 @@ namespace OpenPixel.UI
                     case WidgetType.FocusTimer: DrawFocusTimer(ink, muted, accent); break;
                     case WidgetType.PcStats: DrawPcStats(ink, muted, faint); break;
                     case WidgetType.StockPrices: DrawStocks(ink, muted, faint, accent); break;
+                    case WidgetType.NowPlaying: DrawNowPlaying(ink, muted, accent); break;
+                    case WidgetType.FlipClock: DrawFlipClock(now, ink, muted, accent); break;
+                    case WidgetType.NetSpeed: DrawNetSpeed(ink, muted, accent); break;
+                    case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
+                    case WidgetType.DailyQuote: DrawDailyQuote(ink, muted, accent); break;
                     case WidgetType.CustomTile: DrawCustomTile(ink, muted, faint, accent); break;
                     default: DrawPcStats(ink, muted, faint); break;
                 }
@@ -482,6 +568,25 @@ namespace OpenPixel.UI
                 // Subtle interactive resize & drag affordances when hovered (unlocked widgets only)
                 if (_pointerInside && !_state.Settings.LockDesktopWidgets)
                 {
+                    // Crisp accent focus ring + mini widget name pill so overlapping widgets are never ambiguous
+                    if (!noBackground)
+                    {
+                        _renderer.DrawRoundedRect(box, 22.0f, Color.FromArgb(160, accent.R, accent.G, accent.B), 1.6f);
+                    }
+                    string tag = WidgetType switch
+                    {
+                        WidgetType.DayClock => "Custom Day",
+                        WidgetType.NowPlaying => "Now Playing",
+                        WidgetType.AnalogClock => "Analog Clock",
+                        WidgetType.FlipClock => "Flip Clock",
+                        WidgetType.NetSpeed => "Net Speed",
+                        WidgetType.DailyQuote => "Daily Quote",
+                        _ => WidgetType.ToString()
+                    };
+                    var tagR = new RectangleF(8.0f, 6.0f, Math.Clamp(tag.Length * 6.0f + 14.0f, 54.0f, 108.0f), 17.0f);
+                    _renderer.FillRoundedRect(tagR, 8.5f, Color.FromArgb(175, 16, 16, 22));
+                    _renderer.DrawTextStr(tag, tagR, 8.2f, true, Color.White, hAlign: StringAlignment.Center);
+
                     // Top center grab pill
                     var grabPill = new RectangleF((Width - 36.0f) * 0.5f, 5.0f, 36.0f, 3.5f);
                     _renderer.FillRoundedRect(grabPill, 2.0f, Color.FromArgb(135, ink.R, ink.G, ink.B));
@@ -542,8 +647,8 @@ namespace OpenPixel.UI
         private void DrawDayClock(DateTime now, Color ink, Color muted, Color faint)
         {
             float k = ScalePercent / 100.0f;
-            float pad = 20.0f * k;
-            float innerW = Width - pad * 2.0f;
+            float pad = 26.0f * k;
+            float innerW = Math.Max(120.0f, Width - pad * 2.0f);
             float y = 12.0f * k;
             float shadowOff = 2.0f * k;
             Color shadowCol = Color.FromArgb(145, 0, 0, 0);
@@ -552,11 +657,16 @@ namespace OpenPixel.UI
             if (s.DayClockShowWeekday)
             {
                 string weekday = now.ToString("dddd", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
-                float tracking = Math.Clamp(s.DayClockLetterSpacing, 6, 28) * k * 1.15f;
-                float byWidth = StencilFont.WidthOf(weekday, 1.0f, tracking) <= 0.01f
-                    ? innerW
-                    : (innerW - (weekday.Length - 1) * tracking) / Math.Max(0.01f, StencilFont.WidthOf(weekday, 1.0f, 0.0f));
-                float cap = Math.Clamp(byWidth, 26.0f * k, 58.0f * k);
+                float tracking = Math.Clamp(s.DayClockLetterSpacing, 4, 28) * k * 1.10f;
+                float cap = 54.0f * k;
+                // Measure exact SkiaSharp Anurati width and shrink proportionally so wide days like WEDNESDAY never clip
+                float measured = UiFonts.MeasureSkiaTrackedTextWidth(useAnurati: true, cap, weekday, tracking);
+                if (measured > innerW && measured > 1.0f)
+                {
+                    float fit = innerW / measured;
+                    cap = Math.Max(14.0f * k, cap * fit);
+                    tracking = Math.Max(1.0f * k, tracking * fit);
+                }
                 // Render weekday in the real uploaded Anurati-Regular.otf font via SkiaSharp
                 UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: true, cap, weekday, Width * 0.5f + shadowOff, y + shadowOff, tracking, shadowCol);
                 UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: true, cap, weekday, Width * 0.5f, y, tracking, ink);
@@ -568,8 +678,16 @@ namespace OpenPixel.UI
             {
                 string dateStr = now.ToString("dd MMMM, yyyy.", System.Globalization.CultureInfo.InvariantCulture).ToUpperInvariant();
                 float datePx = 19.0f * k;
-                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, datePx, dateStr, Width * 0.5f + smallShadow, y + smallShadow, 2.2f * k, shadowCol);
-                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, datePx, dateStr, Width * 0.5f, y, 2.2f * k, ink);
+                float dateTrack = 2.2f * k;
+                float measuredDate = UiFonts.MeasureSkiaTrackedTextWidth(useAnurati: false, datePx, dateStr, dateTrack);
+                if (measuredDate > innerW && measuredDate > 1.0f)
+                {
+                    float fit = innerW / measuredDate;
+                    datePx = Math.Max(10.0f * k, datePx * fit);
+                    dateTrack = Math.Max(0.5f * k, dateTrack * fit);
+                }
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, datePx, dateStr, Width * 0.5f + smallShadow, y + smallShadow, dateTrack, shadowCol);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: false, datePx, dateStr, Width * 0.5f, y, dateTrack, ink);
                 y += 28.0f * k;
             }
 
@@ -743,8 +861,8 @@ namespace OpenPixel.UI
             }
 
             double hourAngle = ((now.Hour % 12) + now.Minute / 60.0) * Math.PI / 6.0 - Math.PI / 2.0;
-            double minuteAngle = (now.Minute + now.Second / 60.0) * Math.PI / 30.0 - Math.PI / 2.0;
-            double secondAngle = now.Second * Math.PI / 30.0 - Math.PI / 2.0;
+            double minuteAngle = (now.Minute + (now.Second + now.Millisecond / 1000.0) / 60.0) * Math.PI / 30.0 - Math.PI / 2.0;
+            double secondAngle = (now.Second + now.Millisecond / 1000.0) * Math.PI / 30.0 - Math.PI / 2.0;
 
             _renderer.DrawLine(cx, cy,
                 cx + (float)Math.Cos(hourAngle) * r * 0.50f,
@@ -752,10 +870,15 @@ namespace OpenPixel.UI
             _renderer.DrawLine(cx, cy,
                 cx + (float)Math.Cos(minuteAngle) * r * 0.72f,
                 cy + (float)Math.Sin(minuteAngle) * r * 0.72f, ink, 2.6f * k);
-            _renderer.DrawLine(cx, cy,
-                cx + (float)Math.Cos(secondAngle) * r * 0.80f,
-                cy + (float)Math.Sin(secondAngle) * r * 0.80f, accent, 1.2f * k);
-            _renderer.FillCircle(cx, cy, 3.2f * k, ink);
+            // Smooth sweeping second hand with counterweight tail
+            Color secCol = Color.FromArgb(255, 255, 69, 58);
+            _renderer.DrawLine(
+                cx - (float)Math.Cos(secondAngle) * r * 0.18f,
+                cy - (float)Math.Sin(secondAngle) * r * 0.18f,
+                cx + (float)Math.Cos(secondAngle) * r * 0.82f,
+                cy + (float)Math.Sin(secondAngle) * r * 0.82f, secCol, 1.4f * k);
+            _renderer.FillCircle(cx, cy, 3.6f * k, secCol);
+            _renderer.FillCircle(cx, cy, 1.6f * k, ink);
 
             _renderer.DrawTextStr(now.ToString("tt"), new RectangleF(cx - r, cy + r * 0.22f, r * 2, 18), 9.0f * k, true, muted, hAlign: StringAlignment.Center);
         }
@@ -911,6 +1034,8 @@ namespace OpenPixel.UI
         }
 
         private static TodoListWindow _todoWindow;
+
+        internal void OpenTodoWindowPublic() => OpenTodoWindow();
 
         private void OpenTodoWindow()
         {
@@ -1320,6 +1445,188 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         // Script tile
         // ------------------------------------------------------------------
+        private void DrawNowPlaying(Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            var m = _state.Media;
+            bool albumGrad = StyleMode == 0 && _state.Settings.CardBackground == CardBackgroundMode.AlbumColours && m.HasSession;
+            Color primaryInk = albumGrad ? Color.FromArgb(255, 250, 250, 252) : ink;
+            Color secondaryInk = albumGrad ? Color.FromArgb(215, 236, 238, 246) : muted;
+
+            // Album Art / Song Logo on the left
+            float artSz = Math.Clamp(Height - pad * 2.0f - 10.0f * k, 46.0f * k, 74.0f * k);
+            var artRect = new RectangleF(pad, (Height - artSz - 6.0f * k) * 0.5f, artSz, artSz);
+            float artR = 14.0f * k;
+            using (var artClip = RoundedPath(artRect, artR))
+            {
+                Region prev = _renderer.G.Clip;
+                _renderer.G.SetClip(artClip, CombineMode.Intersect);
+                if (m.HasSession && m.AlbumArt != null)
+                {
+                    try { _renderer.G.DrawImage(m.AlbumArt, artRect); } catch { }
+                }
+                else
+                {
+                    _renderer.FillRoundedRect(artRect, artR, Color.FromArgb(46, accent.R, accent.G, accent.B));
+                    _renderer.DrawLucideIcon("music", artRect.X + artRect.Width * 0.5f, artRect.Y + artRect.Height * 0.5f, 24.0f * k, primaryInk, 1.8f);
+                }
+                _renderer.G.Clip = prev;
+                _renderer.DrawRoundedRect(artRect, artR, Color.FromArgb(55, 255, 255, 255), 1.0f);
+            }
+
+            // Play/Pause circular button on the right
+            float btnSz = 38.0f * k;
+            float btnX = Width - pad - btnSz;
+            float btnY = artRect.Y + (artSz - btnSz) * 0.5f;
+            var playRect = new RectangleF(btnX, btnY, btnSz, btnSz);
+            bool playHov = _renderer.IsHovered(playRect, _hoverX, _hoverY);
+            Color btnFill = Color.FromArgb(playHov ? 255 : 230, primaryInk.R, primaryInk.G, primaryInk.B);
+            _renderer.FillCircle(playRect.X + btnSz * 0.5f, playRect.Y + btnSz * 0.5f, btnSz * 0.5f, btnFill);
+            Color glyphCol = ThemeSpec.AdaptiveInkForBackground(primaryInk);
+            _renderer.DrawLucideIcon(m.IsPlaying ? "pause" : "play",
+                playRect.X + btnSz * 0.5f + (m.IsPlaying ? 0.0f : 1.0f * k),
+                playRect.Y + btnSz * 0.5f, 16.0f * k, glyphCol, 1.8f);
+            _renderer.AddHitRegion("dw-np-play", playRect, () =>
+            {
+                WindowsSystemHooks.MediaTogglePlayPause(_state);
+                RenderNow();
+            });
+
+            // Song Title & Author in the middle
+            float textX = artRect.Right + 12.0f * k;
+            float textW = Math.Max(60.0f, btnX - textX - 10.0f * k);
+            string title = m.HasSession && !string.IsNullOrWhiteSpace(m.Title) ? m.Title : "Nothing playing";
+            string author = m.HasSession && !string.IsNullOrWhiteSpace(m.Artist) ? m.Artist : "Play music on Spotify or web";
+            _renderer.DrawTextStr(title, new RectangleF(textX, artRect.Y + 6.0f * k, textW, 22.0f * k), 12.8f * k, true, primaryInk);
+            _renderer.DrawTextStr(author, new RectangleF(textX, artRect.Y + 29.0f * k, textW, 18.0f * k), 10.2f * k, false, secondaryInk);
+
+            // Mini interactive progress bar along the bottom
+            float barY = Height - 13.0f * k;
+            float barW = Width - pad * 2.0f;
+            float prog = (m.HasSession && m.DurationSec > 0.1) ? Math.Clamp((float)(m.PositionSec / m.DurationSec), 0.0f, 1.0f) : 0.0f;
+            Color barCol = _state.Settings.AccentColorArgb != 0
+                ? Color.FromArgb(255, Color.FromArgb(_state.Settings.AccentColorArgb))
+                : Color.FromArgb(255, 248, 248, 250);
+            float barLum = (0.2126f * barCol.R + 0.7152f * barCol.G + 0.0722f * barCol.B) / 255.0f;
+            if (barLum < 0.26f) barCol = Color.FromArgb(255, 248, 248, 250);
+            _renderer.FillRoundedRect(new RectangleF(pad, barY, barW, 3.6f * k), 1.8f * k, Color.FromArgb(52, primaryInk.R, primaryInk.G, primaryInk.B));
+            if (prog > 0.005f)
+                _renderer.FillRoundedRect(new RectangleF(pad, barY, Math.Max(4.0f * k, barW * prog), 3.6f * k), 1.8f * k, barCol);
+        }
+
+        private void DrawFlipClock(DateTime now, Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            float gap = 10.0f * k;
+            float cardW = (Width - pad * 2.0f - gap) * 0.5f;
+            float cardH = Height - pad * 2.0f - 14.0f * k;
+            float cardY = pad;
+            bool use24 = _state.Settings.Use24HourClock;
+            string hh = use24 ? now.ToString("HH") : now.ToString("hh");
+            string mm = now.ToString("mm");
+
+            void DrawFlap(float x, string val, string corner)
+            {
+                var r = new RectangleF(x, cardY, cardW, cardH);
+                _renderer.FillRoundedRect(r, 12.0f * k, Color.FromArgb(42, 0, 0, 0));
+                _renderer.DrawRoundedRect(r, 12.0f * k, Color.FromArgb(36, ink.R, ink.G, ink.B), 1.0f);
+                _renderer.DrawTextStr(val, r, 36.0f * k, true, ink, mono: true, hAlign: StringAlignment.Center);
+                // Split-flap horizontal hinge line
+                float midY = r.Y + r.Height * 0.5f;
+                _renderer.DrawLine(r.X + 2.0f, midY, r.Right - 2.0f, midY, Color.FromArgb(110, 0, 0, 0), 1.5f * k);
+                if (!string.IsNullOrEmpty(corner))
+                {
+                    _renderer.DrawTextStr(corner, new RectangleF(r.X + 7.0f * k, r.Y + 4.0f * k, 32.0f * k, 14.0f * k), 8.2f * k, true, muted);
+                }
+            }
+            DrawFlap(pad, hh, use24 ? "" : now.ToString("tt"));
+            DrawFlap(pad + cardW + gap, mm, "");
+
+            _renderer.DrawTextStr($"{now:ddd, MMM d}  ·  :{now:ss}",
+                new RectangleF(pad, Height - 18.0f * k, Width - pad * 2.0f, 14.0f * k),
+                8.8f * k, true, muted, mono: true, hAlign: StringAlignment.Center);
+        }
+
+        private void DrawNetSpeed(Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            float down = _state.Telemetry.NetDownKbps;
+            float up = _state.Telemetry.NetUpKbps;
+            _renderer.DrawTextStr("NETWORK", new RectangleF(pad, pad - 2.0f * k, Width - pad * 2.0f, 14.0f * k), 8.4f * k, true, muted);
+
+            float colW = (Width - pad * 2.0f - 8.0f * k) * 0.5f;
+            float valY = pad + 18.0f * k;
+            Color dlCol = Color.FromArgb(255, 48, 209, 88);
+            Color ulCol = Color.FromArgb(255, 64, 156, 255);
+
+            _renderer.DrawTextStr("\u2193 DOWN", new RectangleF(pad, valY, colW, 13.0f * k), 8.0f * k, true, dlCol);
+            _renderer.DrawTextStr(FormatRate(down), new RectangleF(pad, valY + 13.0f * k, colW, 22.0f * k), 13.5f * k, true, ink, mono: true);
+
+            _renderer.DrawTextStr("\u2191 UP", new RectangleF(pad + colW + 8.0f * k, valY, colW, 13.0f * k), 8.0f * k, true, ulCol);
+            _renderer.DrawTextStr(FormatRate(up), new RectangleF(pad + colW + 8.0f * k, valY + 13.0f * k, colW, 22.0f * k), 13.5f * k, true, ink, mono: true);
+
+            var sparkR = new RectangleF(pad, Height - 32.0f * k, Width - pad * 2.0f, 20.0f * k);
+            _renderer.FillRoundedRect(sparkR, 6.0f * k, Color.FromArgb(22, ink.R, ink.G, ink.B));
+            Array.Copy(_netHist, 1, _netHist, 0, _netHist.Length - 1);
+            _netHist[_netHist.Length - 1] = down;
+            float maxNet = 500.0f;
+            for (int i = 0; i < _netHist.Length; ++i) if (_netHist[i] > maxNet) maxNet = _netHist[i];
+            DrawSparkline(sparkR, _netHist, dlCol, maxNet);
+        }
+
+        private void DrawCountdown(DateTime now, Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            string label = "Next Weekend";
+            DateTime target = now.Date.AddDays(((int)DayOfWeek.Saturday - (int)now.DayOfWeek + 7) % 7);
+            if (target <= now) target = target.AddDays(7);
+
+            // Prefer the user's next upcoming reminder if one exists
+            long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ReminderItem nextRem = null;
+            foreach (var r in _state.Reminders)
+            {
+                if (!r.Completed && r.DueTimestampMs > nowUnix && (nextRem == null || r.DueTimestampMs < nextRem.DueTimestampMs))
+                    nextRem = r;
+            }
+            if (nextRem != null)
+            {
+                label = string.IsNullOrWhiteSpace(nextRem.Title) ? "Upcoming Reminder" : nextRem.Title;
+                target = DateTimeOffset.FromUnixTimeMilliseconds(nextRem.DueTimestampMs).LocalDateTime;
+            }
+
+            TimeSpan left = target > now ? (target - now) : TimeSpan.Zero;
+            _renderer.DrawTextStr("COUNTDOWN", new RectangleF(pad, pad - 2.0f * k, Width - pad * 2.0f, 14.0f * k), 8.2f * k, true, accent);
+            _renderer.DrawTextStr(label, new RectangleF(pad, pad + 13.0f * k, Width - pad * 2.0f, 18.0f * k), 11.2f * k, true, ink);
+
+            string big = left.Days > 0
+                ? $"{left.Days}d {left.Hours:D2}h {left.Minutes:D2}m"
+                : $"{left.Hours:D2}h {left.Minutes:D2}m {left.Seconds:D2}s";
+            _renderer.DrawTextStr(big, new RectangleF(pad, pad + 36.0f * k, Width - pad * 2.0f, 34.0f * k), 21.0f * k, true, ink, mono: true);
+            _renderer.DrawTextStr(target.ToString("ddd, MMM d · h:mm tt"), new RectangleF(pad, Height - 20.0f * k, Width - pad * 2.0f, 14.0f * k), 8.5f * k, false, muted);
+        }
+
+        private void DrawDailyQuote(Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 16.0f * k;
+            string q = CuratedQuotes[_quoteIndex % CuratedQuotes.Length];
+            _renderer.DrawTextStr("\u201C", new RectangleF(pad - 2.0f * k, pad - 8.0f * k, 24.0f * k, 28.0f * k), 24.0f * k, true, accent);
+            _renderer.DrawTextStr(q, new RectangleF(pad, pad + 14.0f * k, Width - pad * 2.0f, Height - pad * 2.0f - 24.0f * k),
+                11.4f * k, true, ink, vAlign: StringAlignment.Center, noWrap: false);
+            _renderer.DrawTextStr("Click for next quote", new RectangleF(pad, Height - 19.0f * k, Width - pad * 2.0f, 13.0f * k),
+                8.0f * k, false, muted, hAlign: StringAlignment.Far);
+            _renderer.AddHitRegion("dw-quote-next", new RectangleF(pad, pad, Width - pad * 2.0f, Height - pad * 2.0f), () =>
+            {
+                _quoteIndex = (_quoteIndex + 1) % CuratedQuotes.Length;
+                RenderNow();
+            });
+        }
+
         private void DrawCustomTile(Color ink, Color muted, Color faint, Color accent)
         {
             float k = ScalePercent / 100.0f;
@@ -1549,103 +1856,7 @@ namespace OpenPixel.UI
 
         private void ShowWidgetContextMenu()
         {
-            var menu = new ContextMenuStrip();
-
-            var lockItem = new ToolStripMenuItem("Lock widgets in place") { Checked = _state.Settings.LockDesktopWidgets };
-            lockItem.Click += (_, _) =>
-            {
-                _state.Settings.LockDesktopWidgets = !_state.Settings.LockDesktopWidgets;
-                ConfigManager.SaveAtomic(_state);
-                RenderNow();
-            };
-            menu.Items.Add(lockItem);
-
-            var scale = new ToolStripMenuItem($"Scale / Size ({ScalePercent}%)");
-            foreach (int pct in new[] { 75, 100, 125, 150 })
-            {
-                var item = new ToolStripMenuItem($"{pct}%") { Checked = ScalePercent == pct };
-                item.Click += (_, _) => ApplyScale(pct);
-                scale.DropDownItems.Add(item);
-            }
-            menu.Items.Add(scale);
-            menu.Items.Add(new ToolStripSeparator());
-
-            var theme = new ToolStripMenuItem("Theme / Colour");
-            theme.DropDownItems.Add("Liquid Glass (samples wallpaper)", null, (_, _) => { StyleMode = 0; RenderNow(); });
-            theme.DropDownItems.Add("Dark surface", null, (_, _) => { StyleMode = 1; RenderNow(); });
-            theme.DropDownItems.Add("Light surface", null, (_, _) => { StyleMode = 2; RenderNow(); });
-            theme.DropDownItems.Add("Text only (no background)", null, (_, _) => { StyleMode = 3; RenderNow(); });
-            theme.DropDownItems.Add(new ToolStripSeparator());
-            var colour = new ToolStripMenuItem("Choose colour...");
-            colour.Click += (_, _) =>
-            {
-                using var cd = new ColorDialog { Color = CustomAccent, FullOpen = true };
-                if (cd.ShowDialog() == DialogResult.OK)
-                {
-                    CustomAccent = cd.Color;
-                    _state.Settings.DayClockAccentColorArgb = cd.Color.ToArgb();
-                    ConfigManager.SaveAtomic(_state);
-                    RenderNow();
-                }
-            };
-            theme.DropDownItems.Add(colour);
-            menu.Items.Add(theme);
-
-            if (WidgetType == WidgetType.DayClock)
-            {
-                menu.Items.Add(new ToolStripSeparator());
-                var s = _state.Settings;
-                void Persist(Func<bool> get, Action<bool> set, string label)
-                {
-                    var item = new ToolStripMenuItem(label) { Checked = get() };
-                    item.Click += (_, _) =>
-                    {
-                        set(!get());
-                        item.Checked = get();
-                        ConfigManager.SaveAtomic(_state);
-                        RenderNow();
-                    };
-                    menu.Items.Add(item);
-                }
-                Persist(() => s.DayClockShowWeekday, v => s.DayClockShowWeekday = v, "Show day name");
-                Persist(() => s.DayClockShowDate, v => s.DayClockShowDate = v, "Show date");
-                Persist(() => s.DayClockShowTime, v => s.DayClockShowTime = v, "Show time");
-                Persist(() => s.DayClockShowDashes, v => s.DayClockShowDashes = v, "Dashes around the time");
-                Persist(() => s.DayClockShowNowPlaying, v => s.DayClockShowNowPlaying = v, "Show now playing");
-                Persist(() => s.DayClockShowWeather, v => s.DayClockShowWeather = v, "Show weather");
-                Persist(() => s.DayClockShowRecycleBin, v => s.DayClockShowRecycleBin = v, "Show Recycle Bin");
-
-                var tracking = new ToolStripMenuItem($"Letter spacing: {s.DayClockLetterSpacing} px");
-                var wider = new ToolStripMenuItem("Wider tracking");
-                wider.Click += (_, _) =>
-                {
-                    s.DayClockLetterSpacing = Math.Min(22, s.DayClockLetterSpacing + 2);
-                    ConfigManager.SaveAtomic(_state);
-                    RenderNow();
-                    tracking.Text = $"Letter spacing: {s.DayClockLetterSpacing} px";
-                };
-                var tighter = new ToolStripMenuItem("Tighter tracking");
-                tighter.Click += (_, _) =>
-                {
-                    s.DayClockLetterSpacing = Math.Max(0, s.DayClockLetterSpacing - 2);
-                    ConfigManager.SaveAtomic(_state);
-                    RenderNow();
-                    tracking.Text = $"Letter spacing: {s.DayClockLetterSpacing} px";
-                };
-                tracking.DropDownItems.Add(wider);
-                tracking.DropDownItems.Add(tighter);
-                menu.Items.Add(tracking);
-            }
-
-            if (WidgetType == WidgetType.TodoList)
-            {
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add("Edit tasks...", null, (_, _) => OpenTodoWindow());
-            }
-
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Unpin from desktop", null, (_, _) => AuxiliaryWindows.ToggleDesktopWidget(_state, WidgetType));
-            menu.Show(Cursor.Position);
+            ThemedWidgetMenuForm.ShowFor(_state, this, Cursor.Position);
         }
 
         protected override void Dispose(bool disposing)
@@ -1949,6 +2160,450 @@ namespace OpenPixel.UI
         protected override void Dispose(bool disposing)
         {
             if (disposing) _renderer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    // ========================================================================
+    // Custom Theme-Matching Right-Click Context Menu for Desktop Widgets
+    // Replaces the legacy Windows ContextMenuStrip with a rounded glass/themed
+    // floating card matching the user's active OpenPixel ThemeSpec.
+    // ========================================================================
+    internal sealed class ThemedWidgetMenuForm : Form
+    {
+        private static ThemedWidgetMenuForm _active;
+
+        private readonly GlobalAppState _state;
+        private readonly DesktopWidgetForm _widget;
+        private readonly LiquidGlassRenderer _renderer = new();
+        private float _hoverX = -9999.0f;
+        private float _hoverY = -9999.0f;
+        private bool _closing = false;
+
+        private const int MenuW = 248;
+
+        public static void ShowFor(GlobalAppState state, DesktopWidgetForm widget, Point screenPt)
+        {
+            try
+            {
+                if (_active != null && !_active.IsDisposed)
+                {
+                    _active.Close();
+                    _active = null;
+                }
+            }
+            catch { }
+
+            var menu = new ThemedWidgetMenuForm(state, widget, screenPt);
+            _active = menu;
+            menu.Show();
+            menu.Activate();
+        }
+
+        private ThemedWidgetMenuForm(GlobalAppState state, DesktopWidgetForm widget, Point screenPt)
+        {
+            _state = state;
+            _widget = widget;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            KeyPreview = true;
+
+            int h = ComputeHeight();
+            Size = new Size(MenuW, h);
+
+            Rectangle work = Screen.FromPoint(screenPt).WorkingArea;
+            int x = Math.Clamp(screenPt.X + 2, work.Left + 8, Math.Max(work.Left + 8, work.Right - MenuW - 8));
+            int y = Math.Clamp(screenPt.Y + 2, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - h - 8));
+            Location = new Point(x, y);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00080000 | 0x00000080 | 0x00000008; // WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+                return cp;
+            }
+        }
+
+        private int ComputeHeight()
+        {
+            int h = 14; // top + bottom pad
+            h += 28;    // header
+            h += 30;    // lock toggle
+            h += 44;    // scale pills
+            h += 44;    // surface pills
+            if (Screen.AllScreens.Length > 1) h += 44; // move to display (supports 6+ monitors)
+            h += 30;    // choose colour
+            if (_widget.WidgetType == WidgetType.DayClock)
+            {
+                h += 10;          // divider
+                h += 7 * 26;      // 7 visibility toggles
+                h += 32;          // letter spacing stepper
+            }
+            if (_widget.WidgetType == WidgetType.TodoList)
+            {
+                h += 10 + 28;     // divider + edit tasks
+            }
+            h += 10 + 30;         // divider + unpin
+            return h;
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            RenderMenu();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            SafeClose();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                SafeClose();
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            _hoverX = e.X;
+            _hoverY = e.Y;
+            RenderMenu();
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hoverX = -9999.0f;
+            _hoverY = -9999.0f;
+            RenderMenu();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_renderer.DispatchClick(e.X, e.Y))
+                {
+                    if (!IsDisposed && !_closing) RenderMenu();
+                }
+            }
+            else if (e.Button == MouseButtons.Right)
+            {
+                SafeClose();
+            }
+            base.OnMouseDown(e);
+        }
+
+        private void SafeClose()
+        {
+            if (_closing || IsDisposed) return;
+            _closing = true;
+            try
+            {
+                if (_active == this) _active = null;
+                Close();
+            }
+            catch { }
+        }
+
+        private void RenderMenu()
+        {
+            if (_closing || IsDisposed || !IsHandleCreated) return;
+            if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
+            _renderer.ClearHitRegions();
+
+            ThemeSpec theme = ThemeSpec.Get(_state.Settings.Theme);
+            bool light = theme.IsLight;
+            Color ink = theme.TextPrimary;
+            Color muted = theme.TextMuted;
+            Color accent = _state.Settings.AccentColorArgb != 0
+                ? Color.FromArgb(_state.Settings.AccentColorArgb)
+                : theme.Accent;
+            Color chipBg = light ? Color.FromArgb(20, 0, 0, 0) : Color.FromArgb(24, 255, 255, 255);
+            Color hoverBg = light ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(28, 255, 255, 255);
+            Color divCol = light ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(28, 255, 255, 255);
+
+            var card = new RectangleF(2, 2, Width - 4, Height - 4);
+            const float radius = 16.0f;
+
+            // Frosted glass backdrop for Glass themes, or rich themed surface for Dark/Light/Soft themes
+            using (var clip = new GraphicsPath())
+            {
+                float d = radius * 2.0f;
+                clip.AddArc(card.X, card.Y, d, d, 180, 90);
+                clip.AddArc(card.Right - d, card.Y, d, d, 270, 90);
+                clip.AddArc(card.Right - d, card.Bottom - d, d, d, 0, 90);
+                clip.AddArc(card.X, card.Bottom - d, d, d, 90, 90);
+                clip.CloseFigure();
+
+                Region prev = _renderer.G.Clip;
+                _renderer.G.SetClip(clip, CombineMode.Replace);
+                bool drewGlass = false;
+                if (theme.IsGlass)
+                {
+                    drewGlass = _renderer.RenderWidgetGlassBackdrop(
+                        new Rectangle(Left + 2, Top + 2, Width - 4, Height - 4),
+                        card.X, card.Y, card.Width, card.Height,
+                        Math.Max(14.0f, _state.Settings.GlassBlurRadius), cornerSheen: 0.7f);
+                    if (drewGlass)
+                    {
+                        Color tint = light ? Color.FromArgb(196, 248, 248, 250) : Color.FromArgb(196, 14, 15, 20);
+                        _renderer.FillRoundedRect(card, radius, tint);
+                    }
+                }
+                if (!drewGlass)
+                {
+                    Color fill = light
+                        ? Color.FromArgb(246, 248, 248, 250)
+                        : Color.FromArgb(246, Math.Max(16, (int)theme.Fill.R), Math.Max(16, (int)theme.Fill.G), Math.Max(20, (int)theme.Fill.B));
+                    _renderer.FillRoundedRect(card, radius, fill);
+                }
+                _renderer.G.Clip = prev;
+
+                Color rimTop = light ? Color.FromArgb(52, 0, 0, 0) : Color.FromArgb(72, 255, 255, 255);
+                Color rimBot = light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255);
+                using var rimGrad = new LinearGradientBrush(card, rimTop, rimBot, 45.0f);
+                using var rimPen = new Pen(rimGrad, 1.1f);
+                _renderer.G.DrawPath(rimPen, clip);
+            }
+
+            float padX = 12.0f;
+            float innerW = Width - padX * 2.0f;
+            float y = 10.0f;
+
+            // Title header
+            string title = _widget.WidgetType switch
+            {
+                WidgetType.DayClock => "Custom Day Widget",
+                WidgetType.AnalogClock => "Analog Clock",
+                WidgetType.WorldClock => "World Clock",
+                WidgetType.MinimalWeather or WidgetType.PlainWeather => "Weather Widget",
+                WidgetType.TodoList => "To-Do Widget",
+                WidgetType.FocusTimer => "Focus Timer",
+                WidgetType.PcStats => "PC Stats",
+                WidgetType.StockPrices => "Stocks Widget",
+                WidgetType.NowPlaying => "Now Playing Widget",
+                WidgetType.FlipClock => "Flip Clock",
+                WidgetType.NetSpeed => "Net Speed",
+                WidgetType.Countdown => "Countdown",
+                WidgetType.DailyQuote => "Daily Quote",
+                WidgetType.CustomTile => "Custom Tile",
+                _ => _widget.WidgetType.ToString()
+            };
+            _renderer.DrawTextStr(title, new RectangleF(padX + 4.0f, y, innerW - 8.0f, 20.0f), 10.5f, true, muted);
+            y += 24.0f;
+
+            void Divider()
+            {
+                _renderer.DrawLine(padX + 4.0f, y + 4.0f, Width - padX - 4.0f, y + 4.0f, divCol, 1.0f);
+                y += 10.0f;
+            }
+
+            void ToggleRow(string id, string label, bool active, Action onClick, float rowH = 26.0f, Color? textCol = null, Color? swatch = null)
+            {
+                var rect = new RectangleF(padX, y, innerW, rowH);
+                bool hov = _renderer.IsHovered(rect, _hoverX, _hoverY);
+                if (hov) _renderer.FillRoundedRect(rect, 8.0f, hoverBg);
+                _renderer.DrawTextStr(label, new RectangleF(rect.X + 8.0f, rect.Y, rect.Width - 34.0f, rect.Height),
+                    10.2f, false, textCol ?? ink);
+                if (swatch.HasValue)
+                {
+                    _renderer.FillCircle(rect.Right - 14.0f, rect.Y + rect.Height * 0.5f, 5.5f, swatch.Value);
+                    _renderer.DrawCircle(rect.Right - 14.0f, rect.Y + rect.Height * 0.5f, 5.5f, divCol, 1.0f);
+                }
+                else if (active)
+                {
+                    _renderer.DrawTextStr("\u2713", new RectangleF(rect.Right - 24.0f, rect.Y, 18.0f, rect.Height),
+                        10.8f, true, accent, hAlign: StringAlignment.Center);
+                }
+                _renderer.AddHitRegion(id, rect, onClick);
+                y += rowH;
+            }
+
+            // Lock widgets toggle
+            ToggleRow("wm-lock", "Lock widgets in place", _state.Settings.LockDesktopWidgets, () =>
+            {
+                _state.Settings.LockDesktopWidgets = !_state.Settings.LockDesktopWidgets;
+                ConfigManager.SaveAtomic(_state);
+                _widget.RenderNow();
+            }, rowH: 28.0f);
+
+            // Scale segmented row
+            _renderer.DrawTextStr("Scale", new RectangleF(padX + 6.0f, y + 2.0f, innerW, 14.0f), 8.6f, true, muted);
+            y += 17.0f;
+            int[] scales = { 75, 100, 125, 150 };
+            float pillGap = 4.0f;
+            float pillW = (innerW - pillGap * (scales.Length - 1)) / scales.Length;
+            for (int i = 0; i < scales.Length; i++)
+            {
+                int pct = scales[i];
+                var r = new RectangleF(padX + i * (pillW + pillGap), y, pillW, 23.0f);
+                bool sel = _widget.ScalePercent == pct;
+                bool hov = _renderer.IsHovered(r, _hoverX, _hoverY);
+                Color bg = sel ? Color.FromArgb(62, accent.R, accent.G, accent.B) : (hov ? hoverBg : chipBg);
+                _renderer.FillRoundedRect(r, 8.0f, bg);
+                if (sel) _renderer.DrawRoundedRect(r, 8.0f, Color.FromArgb(165, accent.R, accent.G, accent.B), 1.0f);
+                _renderer.DrawTextStr($"{pct}%", r, 9.2f, sel, sel ? ink : muted, hAlign: StringAlignment.Center);
+                _renderer.AddHitRegion($"wm-sc-{pct}", r, () =>
+                {
+                    _widget.ApplyScale(pct);
+                    if (_widget.WidgetType == WidgetType.DayClock) _state.Settings.DayClockScalePercent = pct;
+                    AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, _widget);
+                    ConfigManager.SaveAtomic(_state);
+                });
+            }
+            y += 28.0f;
+
+            // Surface segmented row
+            _renderer.DrawTextStr("Surface", new RectangleF(padX + 6.0f, y + 2.0f, innerW, 14.0f), 8.6f, true, muted);
+            y += 17.0f;
+            string[] modes = { "Glass", "Dark", "Light", "Text" };
+            float modeW = (innerW - pillGap * (modes.Length - 1)) / modes.Length;
+            for (int i = 0; i < modes.Length; i++)
+            {
+                int mIdx = i;
+                var r = new RectangleF(padX + i * (modeW + pillGap), y, modeW, 23.0f);
+                bool sel = _widget.StyleMode == mIdx;
+                bool hov = _renderer.IsHovered(r, _hoverX, _hoverY);
+                Color bg = sel ? Color.FromArgb(62, accent.R, accent.G, accent.B) : (hov ? hoverBg : chipBg);
+                _renderer.FillRoundedRect(r, 8.0f, bg);
+                if (sel) _renderer.DrawRoundedRect(r, 8.0f, Color.FromArgb(165, accent.R, accent.G, accent.B), 1.0f);
+                _renderer.DrawTextStr(modes[i], r, 9.2f, sel, sel ? ink : muted, hAlign: StringAlignment.Center);
+                _renderer.AddHitRegion($"wm-st-{mIdx}", r, () =>
+                {
+                    _widget.StyleMode = mIdx;
+                    AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, _widget);
+                    ConfigManager.SaveAtomic(_state);
+                    _widget.RenderNow();
+                });
+            }
+            y += 28.0f;
+
+            // Move to Display row (supports 2, 4, 6+ displays!)
+            Screen[] allDisplays = Screen.AllScreens;
+            if (allDisplays.Length > 1)
+            {
+                _renderer.DrawTextStr($"Move to Display ({allDisplays.Length})", new RectangleF(padX + 6.0f, y + 2.0f, innerW, 14.0f), 8.6f, true, muted);
+                y += 17.0f;
+                Screen curScr = Screen.FromPoint(new Point(_widget.Left + _widget.Width / 2, _widget.Top + _widget.Height / 2));
+                float dW = (innerW - pillGap * (allDisplays.Length - 1)) / allDisplays.Length;
+                for (int i = 0; i < allDisplays.Length; i++)
+                {
+                    int dIdx = i;
+                    var r = new RectangleF(padX + i * (dW + pillGap), y, dW, 23.0f);
+                    bool sel = allDisplays[i].DeviceName == curScr.DeviceName;
+                    bool hov = _renderer.IsHovered(r, _hoverX, _hoverY);
+                    Color bg = sel ? Color.FromArgb(62, accent.R, accent.G, accent.B) : (hov ? hoverBg : chipBg);
+                    _renderer.FillRoundedRect(r, 8.0f, bg);
+                    if (sel) _renderer.DrawRoundedRect(r, 8.0f, Color.FromArgb(165, accent.R, accent.G, accent.B), 1.0f);
+                    _renderer.DrawTextStr($"{i + 1}", r, 9.2f, sel, sel ? ink : muted, hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion($"wm-disp-{dIdx}", r, () => _widget.MoveToDisplay(dIdx));
+                }
+                y += 28.0f;
+            }
+
+            // Choose colour
+            Color curSwatch = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
+            if (curSwatch.A < 30) curSwatch = _widget.CustomAccent;
+            ToggleRow("wm-color", "Choose colour…", false, () =>
+            {
+                SafeClose();
+                using var cd = new ColorDialog { Color = _widget.CustomAccent, FullOpen = true };
+                if (cd.ShowDialog() == DialogResult.OK)
+                {
+                    _widget.CustomAccent = cd.Color;
+                    _state.Settings.DayClockAccentColorArgb = cd.Color.ToArgb();
+                    ConfigManager.SaveAtomic(_state);
+                    _widget.RenderNow();
+                }
+            }, rowH: 28.0f, swatch: curSwatch);
+
+            if (_widget.WidgetType == WidgetType.DayClock)
+            {
+                Divider();
+                var s = _state.Settings;
+                void DayToggle(string id, string label, Func<bool> get, Action<bool> set)
+                {
+                    ToggleRow(id, label, get(), () =>
+                    {
+                        set(!get());
+                        ConfigManager.SaveAtomic(_state);
+                        _widget.RenderNow();
+                    }, rowH: 26.0f);
+                }
+                DayToggle("dc-t-day", "Show day name", () => s.DayClockShowWeekday, v => s.DayClockShowWeekday = v);
+                DayToggle("dc-t-date", "Show date", () => s.DayClockShowDate, v => s.DayClockShowDate = v);
+                DayToggle("dc-t-time", "Show time", () => s.DayClockShowTime, v => s.DayClockShowTime = v);
+                DayToggle("dc-t-dash", "Dashes around time", () => s.DayClockShowDashes, v => s.DayClockShowDashes = v);
+                DayToggle("dc-t-play", "Show now playing", () => s.DayClockShowNowPlaying, v => s.DayClockShowNowPlaying = v);
+                DayToggle("dc-t-wth", "Show weather", () => s.DayClockShowWeather, v => s.DayClockShowWeather = v);
+                DayToggle("dc-t-bin", "Show Recycle Bin", () => s.DayClockShowRecycleBin, v => s.DayClockShowRecycleBin = v);
+
+                // Inline letter spacing stepper
+                var spRow = new RectangleF(padX, y + 2.0f, innerW, 26.0f);
+                _renderer.DrawTextStr($"Letter spacing ({s.DayClockLetterSpacing}px)",
+                    new RectangleF(spRow.X + 8.0f, spRow.Y, spRow.Width - 68.0f, spRow.Height), 9.6f, false, muted);
+                var minusBtn = new RectangleF(spRow.Right - 56.0f, spRow.Y + 2.0f, 24.0f, 22.0f);
+                var plusBtn = new RectangleF(spRow.Right - 28.0f, spRow.Y + 2.0f, 24.0f, 22.0f);
+                _renderer.FillRoundedRect(minusBtn, 7.0f, _renderer.IsHovered(minusBtn, _hoverX, _hoverY) ? hoverBg : chipBg);
+                _renderer.FillRoundedRect(plusBtn, 7.0f, _renderer.IsHovered(plusBtn, _hoverX, _hoverY) ? hoverBg : chipBg);
+                _renderer.DrawTextStr("\u2212", minusBtn, 11.0f, true, ink, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr("+", plusBtn, 11.0f, true, ink, hAlign: StringAlignment.Center);
+                _renderer.AddHitRegion("dc-sp-minus", minusBtn, () =>
+                {
+                    s.DayClockLetterSpacing = Math.Max(0, s.DayClockLetterSpacing - 2);
+                    ConfigManager.SaveAtomic(_state);
+                    _widget.RenderNow();
+                });
+                _renderer.AddHitRegion("dc-sp-plus", plusBtn, () =>
+                {
+                    s.DayClockLetterSpacing = Math.Min(24, s.DayClockLetterSpacing + 2);
+                    ConfigManager.SaveAtomic(_state);
+                    _widget.RenderNow();
+                });
+                y += 32.0f;
+            }
+
+            if (_widget.WidgetType == WidgetType.TodoList)
+            {
+                Divider();
+                ToggleRow("wm-todo", "Edit tasks…", false, () =>
+                {
+                    SafeClose();
+                    _widget.OpenTodoWindowPublic();
+                }, rowH: 28.0f);
+            }
+
+            Divider();
+            ToggleRow("wm-unpin", "Unpin from desktop", false, () =>
+            {
+                SafeClose();
+                AuxiliaryWindows.ToggleDesktopWidget(_state, _widget.WidgetType);
+            }, rowH: 28.0f, textCol: Color.FromArgb(255, 255, 92, 84));
+
+            _renderer.EndLayeredFrame(Handle, Location, 255);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_active == this) _active = null;
+                _renderer.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

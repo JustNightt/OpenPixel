@@ -79,7 +79,9 @@ namespace OpenPixel.Core
         public string DataDir { get; set; } = "";
         public string DefaultModel { get; set; } = "";
         public string BaseUrl { get; set; } = "";
+        public bool IsInteractiveOnlyCli { get; set; } = false;
         public bool HasLocalCli => !string.IsNullOrWhiteSpace(CliPath);
+        public bool HasHeadlessCli => HasLocalCli && !IsInteractiveOnlyCli;
     }
 
     public sealed class AiUsageModelRow

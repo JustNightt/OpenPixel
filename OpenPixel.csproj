@@ -17,6 +17,8 @@
     <!-- The brand mark on the taskbar, window and Explorer icon. Without this the
          app inherits the generic .NET icon, which shows as a blank white square. -->
     <ApplicationIcon>assets\brand\OpenPixel.ico</ApplicationIcon>
+    <!-- Pre-compile IL to native x64 code when publishing for faster cold startup -->
+    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
   </PropertyGroup>
 
   <!-- version.txt is the single source of truth for the Windows app, the assembly
@@ -43,6 +45,8 @@
     <EmbeddedResource Include="assets\fonts\*.otf">
       <LogicalName>OpenPixel.Fonts.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <!-- Native Rust accelerator DLL (automatic C# fallback if absent) -->
+    <None Include="openpixel_native.dll" Condition="Exists('openpixel_native.dll')" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -73,7 +77,7 @@
        Release build (apphost + its runtime files must sit next to the exe).
        A running OpenPixel holds these files open, so the build closes it and
        retries: after every Release build the root copies are the new ones. -->
-  <Target Name="RefreshRootExecutable" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+  <Target Name="RefreshRootExecutable" AfterTargets="Build" Condition="'$(Configuration)' == 'Release' and '$(SkipRootRefresh)' != 'true'">
     <PropertyGroup>
       <RootAppDir>$(MSBuildProjectDirectory)\</RootAppDir>
     </PropertyGroup>

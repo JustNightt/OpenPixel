@@ -69,6 +69,7 @@ namespace OpenPixel.Core
         public bool NotchAutoHide { get; set; } = false; // Collapse to the slim idle strip over apps; hover it to open. The strip is never fully hidden.
         public RestingInfoMode RestingMode { get; set; } = RestingInfoMode.MediaOnly;
         public bool ShowSongTitleInClosedPill { get; set; } = false;
+        public bool ShowLyricsOnRestingNotch { get; set; } = false;
         public bool HideFromScreenshots { get; set; } = false;
         public bool ScreenshotModeBypass { get; set; } = false;
         public bool DemoMusicMockup { get; set; } = false;
@@ -98,7 +99,10 @@ namespace OpenPixel.Core
         public bool ClockTimestampsInNotifications { get; set; } = true;
         public int MusicFilterMode { get; set; } = 0;
         public List<string> ExcludedMusicApps { get; set; } = new() { "msedgewebview2.exe" };
+        public List<string> ExcludedNotificationApps { get; set; } = new();
         public List<string> IgnoredSensorApps { get; set; } = new() { "svchost.exe", "audiodg.exe", "SearchHost.exe", "RuntimeBroker.exe" };
+        public bool WidgetsTabbedMode { get; set; } = false;
+        public int ActiveWidgetTabIndex { get; set; } = 0;
 
         // 5. Widgets & Calendar in the Island
         public bool Use24HourClock { get; set; } = false;
@@ -419,6 +423,9 @@ namespace OpenPixel.Core
         public float PlayKickSec = -1000.0f;
         public float MarqueeSec = 0.0f;
         public string LastMediaTrackKey = "";
+        public int LastRestingLyricIndex = -1;
+        public float RestingLyricChangeSec = -100.0f;
+        public float LyricsSmoothIndex = 0.0f;
         public bool PlayButtonPressed = false;
         public float AudioPeakSmoothed = 0.0f;
         public float MicPeakSmoothed = 0.0f;
@@ -459,6 +466,9 @@ namespace OpenPixel.Core
         public float AlbumBgEase = 1.0f;
         public readonly Spring CardWidthSpring = new(DipMetrics.CardW);
         public readonly Spring CardHeightSpring = new(DipMetrics.HMusic);
+        public readonly Spring PillWidthSpring = new(DipMetrics.PillW);
+        public readonly Spring PillHeightSpring = new(DipMetrics.PillH);
+        public readonly Spring ToastSpring = new(0.0f);
 
         // Smooth Hover Alphas (key -> 0..1)
         public readonly Dictionary<string, float> HoverAlphas = new();
@@ -475,7 +485,9 @@ namespace OpenPixel.Core
         public float ToastProgress01 = 0.0f;
         public string ToastTitle = "";
         public string ToastSubtitle = "";
+        public string ToastAppName = "";
         public Color ToastAccent = Color.FromArgb(255, 78, 179, 255);
+        public long ToastStartMs = 0;
         public long ToastExpireMs = 0;
         public bool ToastIsReminder = false;
         public long ActiveReminderId = 0;
@@ -525,6 +537,7 @@ namespace OpenPixel.Core
         public string TerminalCwd = "";
         public int TerminalScroll = 0;
         public bool AiChatBusy = false;
+        public bool AiScreenVisionEnabled = false;
         public string AiChatError = "";
         public int AiChatScroll = 0;
         public int AiUsageScroll = 0;

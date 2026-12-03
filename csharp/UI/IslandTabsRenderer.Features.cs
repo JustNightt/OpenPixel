@@ -460,13 +460,28 @@ namespace OpenPixel.UI
 
             if (activeApp != null)
             {
-                if (activeApp.HasLocalCli && string.IsNullOrWhiteSpace(AiChatService.CurrentKey(state)))
+                // Read-only "See Screen" vision toggle chip (sends a snapshot of your screen with each question)
+                var screenChip = new RectangleF(x + w - 150.0f, y + 1.0f, 76.0f, 22.0f);
+                FeatureChip(r, state, "ai-vision", state.AiScreenVisionEnabled ? "Screen On" : "See Screen", screenChip, theme,
+                    state.AiScreenVisionEnabled,
+                    () =>
+                    {
+                        state.AiScreenVisionEnabled = !state.AiScreenVisionEnabled;
+                        WindowsSystemHooks.RequestUiWake();
+                    });
+
+                if (activeApp.IsInteractiveOnlyCli && activeApp.HasLocalCli && string.IsNullOrWhiteSpace(AiChatService.CurrentKey(state)))
                 {
-                    r.DrawTextStr("CLI Ready", new RectangleF(x + w - 72.0f, y + 3.0f, 72.0f, 16.0f), 8.2f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
+                    r.DrawTextStr("TUI Ready", new RectangleF(x + w - 70.0f, y + 3.0f, 70.0f, 16.0f), 8.2f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
                 }
-                else if (activeApp.Id.Equals("Ollama", StringComparison.OrdinalIgnoreCase))
+                else if (activeApp.HasHeadlessCli && string.IsNullOrWhiteSpace(AiChatService.CurrentKey(state)))
                 {
-                    r.DrawTextStr("Local", new RectangleF(x + w - 72.0f, y + 3.0f, 72.0f, 16.0f), 8.2f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
+                    r.DrawTextStr("CLI Ready", new RectangleF(x + w - 70.0f, y + 3.0f, 70.0f, 16.0f), 8.2f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
+                }
+                else if (activeApp.Id.Equals("Ollama", StringComparison.OrdinalIgnoreCase) ||
+                         activeApp.Id.Equals("LMStudio", StringComparison.OrdinalIgnoreCase))
+                {
+                    r.DrawTextStr("Free Local", new RectangleF(x + w - 70.0f, y + 3.0f, 70.0f, 16.0f), 8.2f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
                 }
                 else
                 {
@@ -481,12 +496,14 @@ namespace OpenPixel.UI
             if (state.AiChatMessages.Count == 0)
             {
                 string subtitle = activeApp == null
-                    ? "Install ChatGPT, Claude, Gemini, Freebuff, or Ollama to connect."
-                    : activeApp.HasLocalCli && string.IsNullOrWhiteSpace(AiChatService.CurrentKey(state))
-                        ? $"Connected directly to local {activeApp.Name} CLI — replies appear right here."
-                        : AiChatService.NeedsKey(state)
-                            ? $"No local {activeApp.Name} CLI found. Click Connect to add your API key for in-notch chat."
-                            : $"Connected to {activeApp.Name} ({state.Settings.AiModel}) — replies stay inside the notch.";
+                    ? "Install ChatGPT, Claude, Gemini, Freebuff, Ollama, or LM Studio to connect."
+                    : activeApp.IsInteractiveOnlyCli && activeApp.HasLocalCli && string.IsNullOrWhiteSpace(AiChatService.CurrentKey(state))
+                        ? $"{activeApp.Name} runs free in Terminal (no API key). Send a prompt to copy it & launch {activeApp.Name}."
+                        : activeApp.HasHeadlessCli && string.IsNullOrWhiteSpace(AiChatService.CurrentKey(state))
+                            ? $"Connected directly to local {activeApp.Name} CLI (no API key) — toggle See Screen for visual questions."
+                            : AiChatService.NeedsKey(state)
+                                ? $"No local {activeApp.Name} CLI found. Click Connect for an API key, or use Ollama / LM Studio free."
+                                : $"Connected to {activeApp.Name} ({state.Settings.AiModel}) — toggle See Screen so AI can see your screen.";
                 FeatureEmpty(r, area.X, area.Y, area.Width, area.Height, "chatgpt",
                     activeApp != null ? $"Ask {activeApp.Name}" : "No local AI found", subtitle, theme);
             }
@@ -658,7 +675,8 @@ namespace OpenPixel.UI
             LiquidGlassRenderer r, GlobalAppState state,
             float x, float y, float w, ThemeSpec theme, float timeSec)
         {
-            r.DrawTextStr("Discord", new RectangleF(x, y - 1.0f, 150.0f, 24.0f), 15.0f, true, theme.TextPrimary);
+            r.DrawLucideIcon("discord", x + 10.0f, y + 11.0f, 17.5f, Color.FromArgb(255, 88, 101, 242));
+            r.DrawTextStr("Discord", new RectangleF(x + 24.0f, y - 1.0f, 150.0f, 24.0f), 15.0f, true, theme.TextPrimary);
             string status = state.Discord.Connected ? (state.Discord.InVoice ? "In a voice channel" : "Connected")
                 : state.Discord.Connecting ? "Connecting…" : "Voice, from the notch";
             r.DrawTextStr(status, new RectangleF(x, y + 19.0f, w - 110.0f, 15.0f), 8.8f, false, theme.TextMuted);
@@ -711,7 +729,7 @@ namespace OpenPixel.UI
 
             if (!state.Discord.InVoice)
             {
-                FeatureEmpty(r, x, y + 40.0f, w, 150.0f, "gamepad", "No voice channel",
+                FeatureEmpty(r, x, y + 40.0f, w, 150.0f, "discord", "No voice channel",
                     "Join a voice channel in Discord and it appears here.", theme);
                 FeatureButton(r, state, "disc-open", "Open Discord", new RectangleF(x, y + 196.0f, 112.0f, 28.0f),
                     theme, FeatureActions.OpenDiscord);
