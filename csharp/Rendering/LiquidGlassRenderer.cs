@@ -122,7 +122,7 @@ namespace OpenPixel.Rendering
                 // Grid-fitted anti-aliasing keeps small secondary labels razor-sharp on
                 // per-pixel-alpha layered DIBs without ClearType's colored subpixel fringes.
                 _g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                _g.TextContrast = 4;
+                _g.TextContrast = 0;
                 _g.InterpolationMode = InterpolationMode.Bilinear;
                 GlassLegibilityShadow = false;
                 return true;
@@ -638,6 +638,40 @@ namespace OpenPixel.Rendering
                 _g.DrawImage(blurArt,
                     new Rectangle((int)drawLeft, (int)drawTop, (int)drawW, (int)drawH),
                     0, 0, blurArt.Width, blurArt.Height, GraphicsUnit.Pixel, iaGlow);
+
+                // Smoothly animated flowing gradient wash + drifting aurora orbs across the Music tab
+                Color dom = BoostMusicTint(_albumDomColor);
+                Color sec = BoostMusicTint(_albumSecColor);
+                float angle = (timeSec * 22.0f) % 360.0f;
+                var gradRect = new RectangleF(drawLeft, drawTop, drawW, drawH);
+                using (var animGrad = new LinearGradientBrush(
+                    gradRect,
+                    Color.FromArgb((int)(112 * a), dom.R, dom.G, dom.B),
+                    Color.FromArgb((int)(96 * a), sec.R, sec.G, sec.B),
+                    angle))
+                {
+                    _g.FillRectangle(animGrad, gradRect);
+                }
+
+                // Two softly drifting radial gradient orbs for living depth
+                void DrawAuroraOrb(float cx, float cy, float rx, float ry, Color col, int alpha)
+                {
+                    var orbRect = new RectangleF(cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
+                    using var path = new GraphicsPath();
+                    path.AddEllipse(orbRect);
+                    using var pgb = new PathGradientBrush(path)
+                    {
+                        CenterColor = Color.FromArgb(Math.Clamp((int)(alpha * a), 0, 255), col.R, col.G, col.B),
+                        SurroundColors = new[] { Color.FromArgb(0, col.R, col.G, col.B) }
+                    };
+                    _g.FillPath(pgb, path);
+                }
+                float orb1X = left + width * (0.28f + 0.24f * MathF.Sin(timeSec * 0.55f));
+                float orb1Y = top + height * (0.35f + 0.25f * MathF.Cos(timeSec * 0.43f));
+                float orb2X = left + width * (0.72f + 0.22f * MathF.Cos(timeSec * 0.48f));
+                float orb2Y = top + height * (0.65f + 0.24f * MathF.Sin(timeSec * 0.39f));
+                DrawAuroraOrb(orb1X, orb1Y, width * 0.42f, height * 0.68f, dom, 108);
+                DrawAuroraOrb(orb2X, orb2Y, width * 0.40f, height * 0.64f, sec, 96);
             }
             else if (blurArt != null)
             {
@@ -654,15 +688,16 @@ namespace OpenPixel.Rendering
             }
             else
             {
-                // Fallback when no artwork bitmap exists: vibrant dominant-to-secondary gradient wash
+                // Fallback when no artwork bitmap exists: smoothly animated dominant-to-secondary gradient wash
                 Color dom = BoostMusicTint(_albumDomColor);
                 Color sec = BoostMusicTint(_albumSecColor);
                 var washRect = new RectangleF(left - 12, top - 8, width + 24, height + 16);
+                float angle = expandedRibbed ? ((timeSec * 24.0f) % 360.0f) : 18.0f;
                 using var wash = new LinearGradientBrush(
                     washRect,
                     Color.FromArgb((int)(232 * a), dom.R, dom.G, dom.B),
                     Color.FromArgb((int)(224 * a), sec.R, sec.G, sec.B),
-                    18.0f);
+                    angle);
                 _g.FillRectangle(wash, washRect);
             }
             _g.InterpolationMode = prevInterp;
@@ -863,30 +898,41 @@ namespace OpenPixel.Rendering
             }
 
             Color finalColor = ApplyOpacity(color);
-            if (GlassLegibilityShadow && finalColor.A > 20)
+            // GDI+ PixelOffsetMode.HighQuality shifts glyphs by -0.5px, blurring small 8-12pt text
+            // on the idle notch and taskbar clock. Use PixelOffsetMode.Default for razor-sharp text.
+            var prevPixelOffset = _g.PixelOffsetMode;
+            _g.PixelOffsetMode = PixelOffsetMode.Default;
+            try
             {
-                float textLum = (0.2126f * finalColor.R + 0.7152f * finalColor.G + 0.0722f * finalColor.B) / 255.0f;
-                if (textLum > 0.42f)
+                if (GlassLegibilityShadow && BackdropLuminance > 0.42f && finalColor.A > 20)
                 {
-                    // Boost overly faint muted text over bright/white glass backdrops
-                    if (BackdropLuminance > 0.42f && finalColor.A < 220)
+                    float textLum = (0.2126f * finalColor.R + 0.7152f * finalColor.G + 0.0722f * finalColor.B) / 255.0f;
+                    if (textLum > 0.42f)
                     {
-                        float boost = Math.Clamp((BackdropLuminance - 0.42f) / 0.45f, 0.0f, 1.0f);
-                        int boostedA = Math.Min(255, (int)(finalColor.A + (238 - finalColor.A) * boost * 0.75f));
-                        finalColor = Color.FromArgb(boostedA, finalColor.R, finalColor.G, finalColor.B);
-                    }
-                    // Subtle Apple-style 1px dark legibility shadow behind light glass text
-                    int shadowA = (int)Math.Clamp((72 + 110 * BackdropLuminance) * (finalColor.A / 255.0f), 0, 185);
-                    if (shadowA > 14)
-                    {
-                        _paintBrush.Color = Color.FromArgb(shadowA, 0, 0, 0);
-                        var shadowRect = new RectangleF(rect.X, rect.Y + 0.9f, rect.Width, rect.Height);
-                        _g.DrawString(text, font, _paintBrush, shadowRect, sf);
+                        // Boost overly faint muted text over bright/white glass backdrops
+                        if (finalColor.A < 220)
+                        {
+                            float boost = Math.Clamp((BackdropLuminance - 0.42f) / 0.45f, 0.0f, 1.0f);
+                            int boostedA = Math.Min(255, (int)(finalColor.A + (238 - finalColor.A) * boost * 0.75f));
+                            finalColor = Color.FromArgb(boostedA, finalColor.R, finalColor.G, finalColor.B);
+                        }
+                        // Crisp whole-pixel 1px shadow ONLY on bright/white glass backgrounds
+                        int shadowA = (int)Math.Clamp((90 + 100 * BackdropLuminance) * (finalColor.A / 255.0f), 0, 185);
+                        if (shadowA > 14)
+                        {
+                            _paintBrush.Color = Color.FromArgb(shadowA, 0, 0, 0);
+                            var shadowRect = new RectangleF(rect.X, rect.Y + 1.0f, rect.Width, rect.Height);
+                            _g.DrawString(text, font, _paintBrush, shadowRect, sf);
+                        }
                     }
                 }
+                _paintBrush.Color = finalColor;
+                _g.DrawString(text, font, _paintBrush, rect, sf);
             }
-            _paintBrush.Color = finalColor;
-            _g.DrawString(text, font, _paintBrush, rect, sf);
+            finally
+            {
+                _g.PixelOffsetMode = prevPixelOffset;
+            }
         }
 
         // Wide letter-spaced uppercase typography (day name, date, "- 11:30 AM -").
@@ -1147,6 +1193,88 @@ namespace OpenPixel.Rendering
                     DrawRoundedRect(new RectangleF(cx - r * 0.85f, cy - r * 0.45f, r * 1.70f, r * 0.90f), r * 0.45f, color, strokeWidth);
                     FillCircle(cx, cy, r * 0.25f, color);
                     break;
+                case "maximize":
+                {
+                    // Diagonal corner-outward fullscreen icon
+                    DrawLine(cx + r * 0.16f, cy - r * 0.72f, cx + r * 0.72f, cy - r * 0.72f, color, strokeWidth);
+                    DrawLine(cx + r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy - r * 0.16f, color, strokeWidth);
+                    DrawLine(cx + r * 0.72f, cy - r * 0.72f, cx + r * 0.14f, cy - r * 0.14f, color, strokeWidth);
+                    DrawLine(cx - r * 0.16f, cy + r * 0.72f, cx - r * 0.72f, cy + r * 0.72f, color, strokeWidth);
+                    DrawLine(cx - r * 0.72f, cy + r * 0.72f, cx - r * 0.72f, cy + r * 0.16f, color, strokeWidth);
+                    DrawLine(cx - r * 0.72f, cy + r * 0.72f, cx - r * 0.14f, cy + r * 0.14f, color, strokeWidth);
+                    break;
+                }
+                case "usb":
+                {
+                    // Classic USB trident vector icon
+                    DrawLine(cx, cy + r * 0.72f, cx, cy - r * 0.65f, color, strokeWidth);
+                    // Top arrow head
+                    DrawLine(cx, cy - r * 0.80f, cx - r * 0.24f, cy - r * 0.48f, color, strokeWidth);
+                    DrawLine(cx, cy - r * 0.80f, cx + r * 0.24f, cy - r * 0.48f, color, strokeWidth);
+                    // Left branch + circle node
+                    DrawLine(cx, cy + r * 0.18f, cx - r * 0.46f, cy - r * 0.12f, color, strokeWidth);
+                    DrawLine(cx - r * 0.46f, cy - r * 0.12f, cx - r * 0.46f, cy - r * 0.36f, color, strokeWidth);
+                    FillCircle(cx - r * 0.46f, cy - r * 0.42f, r * 0.15f, color);
+                    // Right branch + square node
+                    DrawLine(cx, cy + r * 0.04f, cx + r * 0.46f, cy - r * 0.24f, color, strokeWidth);
+                    FillRoundedRect(new RectangleF(cx + r * 0.32f, cy - r * 0.50f, r * 0.28f, r * 0.28f), 1.0f, color);
+                    // Bottom origin circle
+                    FillCircle(cx, cy + r * 0.72f, r * 0.18f, color);
+                    break;
+                }
+                case "zap":
+                {
+                    // Crisp filled lightning bolt for Charging popup
+                    var pts = new[]
+                    {
+                        new PointF(cx + r * 0.12f, cy - r * 0.82f),
+                        new PointF(cx - r * 0.52f, cy + r * 0.08f),
+                        new PointF(cx - r * 0.04f, cy + r * 0.08f),
+                        new PointF(cx - r * 0.16f, cy + r * 0.82f),
+                        new PointF(cx + r * 0.52f, cy - r * 0.10f),
+                        new PointF(cx + r * 0.04f, cy - r * 0.10f)
+                    };
+                    using var zb = new SolidBrush(Color.FromArgb(Math.Clamp((int)(color.A * Opacity), 0, 255), color.R, color.G, color.B));
+                    G.FillPolygon(zb, pts);
+                    break;
+                }
+                case "discord":
+                {
+                    // Authentic Discord Clyde vector silhouette with cut-out circular eyes (FillMode.Alternate)
+                    float sx = r / 54.0f;
+                    float sy = r / 54.0f;
+                    PointF P(float vx, float vy) => new PointF(cx + (vx - 63.57f) * sx, cy + (vy - 48.18f) * sy);
+                    using var path = new GraphicsPath(FillMode.Alternate);
+                    // Outer Clyde silhouette traced from official 127.14 x 96.36 proportions
+                    path.StartFigure();
+                    path.AddBezier(P(107.7f, 8.07f), P(99.5f, 4.3f), P(90.7f, 1.6f), P(81.5f, 0.0f));
+                    path.AddBezier(P(81.5f, 0.0f), P(80.3f, 2.0f), P(79.0f, 4.7f), P(78.1f, 6.8f));
+                    path.AddBezier(P(78.1f, 6.8f), P(68.4f, 5.4f), P(58.7f, 5.4f), P(49.1f, 6.8f));
+                    path.AddBezier(P(49.1f, 6.8f), P(48.2f, 4.7f), P(46.8f, 2.0f), P(45.6f, 0.0f));
+                    path.AddBezier(P(45.6f, 0.0f), P(36.4f, 1.6f), P(27.6f, 4.3f), P(19.4f, 8.1f));
+                    path.AddBezier(P(19.4f, 8.1f), P(2.8f, 32.9f), P(-1.7f, 57.1f), P(0.5f, 81.0f));
+                    path.AddBezier(P(0.5f, 81.0f), P(11.5f, 89.1f), P(22.1f, 94.0f), P(32.5f, 96.4f));
+                    path.AddBezier(P(32.5f, 96.4f), P(35.0f, 92.9f), P(37.2f, 89.2f), P(39.1f, 85.2f));
+                    path.AddBezier(P(39.1f, 85.2f), P(35.5f, 83.9f), P(32.0f, 82.2f), P(28.8f, 80.3f));
+                    path.AddBezier(P(28.8f, 80.3f), P(29.7f, 79.6f), P(30.5f, 78.9f), P(31.4f, 78.2f));
+                    path.AddBezier(P(31.4f, 78.2f), P(52.1f, 87.8f), P(75.0f, 87.8f), P(95.7f, 78.2f));
+                    path.AddBezier(P(95.7f, 78.2f), P(96.6f, 78.9f), P(97.4f, 79.6f), P(98.3f, 80.3f));
+                    path.AddBezier(P(98.3f, 80.3f), P(95.1f, 82.2f), P(91.6f, 83.9f), P(88.0f, 85.2f));
+                    path.AddBezier(P(88.0f, 85.2f), P(89.9f, 89.2f), P(92.1f, 92.9f), P(94.6f, 96.4f));
+                    path.AddBezier(P(94.6f, 96.4f), P(105.0f, 94.0f), P(115.6f, 89.1f), P(126.6f, 81.0f));
+                    path.AddBezier(P(126.6f, 81.0f), P(129.2f, 53.3f), P(122.2f, 29.3f), P(107.7f, 8.07f));
+                    path.CloseFigure();
+                    // Left & right eye cutouts
+                    float ew = 21.6f * sx;
+                    float eh = 23.8f * sy;
+                    var le = P(42.45f, 56.3f);
+                    var re = P(84.72f, 56.3f);
+                    path.AddEllipse(le.X - ew * 0.5f, le.Y - eh * 0.5f, ew, eh);
+                    path.AddEllipse(re.X - ew * 0.5f, re.Y - eh * 0.5f, ew, eh);
+                    using var discBrush = new SolidBrush(Color.FromArgb(Math.Clamp((int)(color.A * Opacity), 0, 255), color.R, color.G, color.B));
+                    G.FillPath(discBrush, path);
+                    break;
+                }
                 case "gamepad":
                     DrawRoundedRect(new RectangleF(cx - r * 0.85f, cy - r * 0.50f, r * 1.70f, r * 1.00f), r * 0.45f, color, strokeWidth);
                     DrawLine(cx - r * 0.45f, cy, cx - r * 0.15f, cy, color, strokeWidth);
@@ -1401,14 +1529,17 @@ namespace OpenPixel.Rendering
             return false;
         }
 
+        public string ActiveDragId => _activeDragId;
+        public void ClearActiveDrag() { _activeDragId = ""; }
+
         public bool DispatchDrag(float dipX, float dipY)
         {
+            if (string.IsNullOrEmpty(_activeDragId)) return false;
             for (int i = _hitRegions.Count - 1; i >= 0; --i)
             {
                 var hr = _hitRegions[i];
-                if (hr.OnDrag != null && (hr.Id == _activeDragId || hr.Rect.Contains(dipX, dipY)))
+                if (hr.OnDrag != null && hr.Id == _activeDragId)
                 {
-                    _activeDragId = hr.Id;
                     float norm = hr.VerticalDrag
                         ? Math.Clamp(1.0f - (dipY - hr.Rect.Top) / Math.Max(1.0f, hr.Rect.Height), 0.0f, 1.0f)
                         : Math.Clamp((dipX - hr.Rect.Left) / Math.Max(1.0f, hr.Rect.Width), 0.0f, 1.0f);

@@ -13,6 +13,7 @@ App/main.apk
 .dotnet_localappdata/
 .dotnet_home/
 publish/
+native/openpixel_native/target/
 *.user
 
 # Never publish compiled binaries or packaged releases (source-only repository)

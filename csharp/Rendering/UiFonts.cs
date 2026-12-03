@@ -223,6 +223,32 @@ namespace OpenPixel.Rendering
         }
 
         /// <summary>
+        /// Measures the exact total width (including glyph side-bearings and tracking)
+        /// of a tracked SkiaSharp text line so widgets can auto-fit long words like WEDNESDAY.
+        /// </summary>
+        public static float MeasureSkiaTrackedTextWidth(bool useAnurati, float sizePx, string text, float trackingPx)
+        {
+            if (string.IsNullOrEmpty(text)) return 0.0f;
+            EnsureInitialized();
+            SKTypeface tf = useAnurati ? _skAnurati : _skQuicksand;
+            float sz = Math.Max(8.0f, sizePx);
+            float tr = Math.Max(0.0f, trackingPx);
+            if (tf == null) return text.Length * sz * 0.72f + Math.Max(0, text.Length - 1) * tr;
+            using var skFont = new SKFont(tf, sz)
+            {
+                Edging = SKFontEdging.Antialias,
+                Subpixel = true
+            };
+            float totalW = 0.0f;
+            for (int i = 0; i < text.Length; ++i)
+            {
+                totalW += skFont.MeasureText(text[i].ToString());
+                if (i + 1 < text.Length) totalW += tr;
+            }
+            return totalW + 20.0f;
+        }
+
+        /// <summary>
         /// Renders tracked text using the real embedded OpenType CFF fonts
         /// (Anurati-Regular.otf or Quicksand-Bold.otf) via SkiaSharp with bitmap caching.
         /// </summary>
@@ -278,9 +304,10 @@ namespace OpenPixel.Rendering
                     }
 
                     var fm = skFont.Metrics;
-                    float pad = 4.0f;
-                    int bmpW = Math.Clamp((int)MathF.Ceiling(totalW + pad * 2.0f), 4, 2048);
-                    int bmpH = Math.Clamp((int)MathF.Ceiling((-fm.Ascent + fm.Descent) + pad * 2.0f), 4, 512);
+                    float padX = 10.0f;
+                    float padY = 4.0f;
+                    int bmpW = Math.Clamp((int)MathF.Ceiling(totalW + padX * 2.0f), 4, 2048);
+                    int bmpH = Math.Clamp((int)MathF.Ceiling((-fm.Ascent + fm.Descent) + padY * 2.0f), 4, 512);
 
                     var info = new SKImageInfo(bmpW, bmpH, SKColorType.Bgra8888, SKAlphaType.Premul);
                     bmp = new Bitmap(bmpW, bmpH, PixelFormat.Format32bppPArgb);
@@ -290,8 +317,8 @@ namespace OpenPixel.Rendering
                         using var surface = SKSurface.Create(info, bd.Scan0, bd.Stride);
                         var canvas = surface.Canvas;
                         canvas.Clear(SKColors.Transparent);
-                        float x = pad;
-                        float baselineY = pad - fm.Ascent;
+                        float x = padX;
+                        float baselineY = padY - fm.Ascent;
                         for (int i = 0; i < text.Length; ++i)
                         {
                             canvas.DrawText(text[i].ToString(), x, baselineY, SKTextAlign.Left, skFont, paint);

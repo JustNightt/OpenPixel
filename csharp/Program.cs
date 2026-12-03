@@ -181,26 +181,63 @@ namespace OpenPixel
                 {
                     CollapseIslandNow();
                 }
+                bool gameHide = _state.IsFullscreenGameActive &&
+                                (!_state.Settings.GameOverlayMasterEnabled ||
+                                 _state.Settings.GameOverlayMode == GameOverlayMode.OffHideCompletely);
+                bool hiddenForFs = gameHide && !_state.IslandOpen && !_state.ToastActive;
+
                 if (windowStateChanged)
                 {
-                    StartAnimTimer();
+                    if (!hiddenForFs && !_state.IslandHidden && !Visible) Show();
+                    if (!hiddenForFs && !_state.IslandHidden && Visible)
+                    {
+                        // Keep the notch strictly above browsers, Files, and maximized apps
+                        Win32Layered.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                    }
+                    if (!hiddenForFs) StartAnimTimer();
                     RenderIslandNow();
                 }
-                else if (_state.IsFullscreenGameActive || _state.ToastActive || _state.IsRecordingScreen ||
-                    _state.ObsRecordingActive || (_state.Media.HasSession && _state.Media.IsPlaying) ||
-                    _state.Sensors.MicActive)
+                else if (!hiddenForFs &&
+                    ((_state.IsFullscreenGameActive && _state.Settings.GameOverlayMasterEnabled) ||
+                     _state.ToastActive || _state.IsRecordingScreen ||
+                     _state.ObsRecordingActive || (_state.Media.HasSession && _state.Media.IsPlaying) ||
+                     _state.Sensors.MicActive))
                 {
                     RenderIslandNow();
                 }
-                // Polling here is for sensors, not repaints: the island is redrawn by
-                // the frame loop (or the 1 Hz tick when it is resting), never by the
-                // telemetry probe. Repainting the same still pill every 66 ms was a
-                // full core's worth of layered-window uploads for no visible change.
-                int want = (_state.IslandOpen || _state.PointerInsideIsland) ? 33 : 200;
+
+                // Bulletproof top-edge hover wake: even if a browser/OS chrome momentarily ate
+                // a MouseMove message over the slim strip, moving the cursor to the top-center
+                // notch zone always re-asserts HWND_TOPMOST and opens the notch.
+                if (!hiddenForFs && !_state.IslandHidden && !_state.IslandOpen && Visible &&
+                    (!_state.IsFullscreenGameActive || _state.IsGameCursorShowing))
+                {
+                    Point cur = Cursor.Position;
+                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                    int hitL = Bounds.Left + (int)(il - 8.0f);
+                    int hitR = Bounds.Left + (int)(il + iw + 8.0f);
+                    int hitT = Bounds.Top;
+                    int hitB = Bounds.Top + (int)Math.Max(it + ih + 10.0f, 16.0f);
+                    if (iw > 1.0f && cur.X >= hitL && cur.X <= hitR && cur.Y >= hitT && cur.Y <= hitB)
+                    {
+                        Win32Layered.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                        if (!_state.PointerInsideIsland)
+                        {
+                            _state.PointerInsideIsland = true;
+                            _hoverCloseTimer.Stop();
+                            int delayMs = (int)(Math.Clamp(_state.Settings.HoverOpenDelaySec, 0.0f, 1.5f) * 1000.0f);
+                            if (delayMs <= 15) OpenIslandNow();
+                            else if (!_hoverOpenTimer.Enabled) { _hoverOpenTimer.Interval = delayMs; _hoverOpenTimer.Start(); }
+                        }
+                    }
+                }
+                // During fullscreen games, throttle telemetry to 750ms (~1.3Hz) so OpenPixel
+                // causes zero CPU/DWM frame-pacing stutter in DirectX/Vulkan games.
+                int want = (_state.IsFullscreenGameActive && !_state.IslandOpen)
+                    ? 750
+                    : ((_state.IslandOpen || _state.PointerInsideIsland) ? 33 : 200);
                 if (_telemetryTimer.Interval != want) _telemetryTimer.Interval = want;
-                // Wake the frame loop within one telemetry tick when something starts
-                // moving (a track, the mic, a recording, a notice) after being idle.
-                if (!_animTimer.Enabled && (AmbienceShouldAnimate() || IdleFramesShouldRun()))
+                if (!_animTimer.Enabled && !hiddenForFs && (AmbienceShouldAnimate() || IdleFramesShouldRun()))
                     StartAnimTimer();
             };
             _telemetryTimer.Start();
@@ -228,7 +265,7 @@ namespace OpenPixel
                 MediaMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
                 subStart = Stopwatch.GetTimestamp();
-                if (_state.IslandOpen || tick % 5 == 0) WindowsSystemHooks.PollCodingAgents(_state);
+                if (_state.IslandOpen || tick % 2 == 0) WindowsSystemHooks.PollCodingAgents(_state);
                 AgentsMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
                 ConfigManager.FlushPersistentCollectionsIfChanged(_state);
@@ -328,6 +365,7 @@ namespace OpenPixel
 
             if (_state.Settings.BottomTaskbarEnabled) AuxiliaryWindows.UpdateBottomTaskbar(_state);
             if (_state.Settings.LiveVideoWallpaperEnabled) AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
+            RegisterUsbDeviceNotifications();
             RenderIslandNow();
             if (AmbienceShouldAnimate()) StartAnimTimer();
         }
@@ -431,6 +469,50 @@ namespace OpenPixel
             Win32Layered.RegisterHotKey(Handle, HK_RADIAL_SECRET, 0x4003, (uint)Keys.Space);
         }
 
+        private IntPtr _usbNotifyHandle = IntPtr.Zero;
+        private long _lastUsbToastMs = 0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DEV_BROADCAST_DEVICEINTERFACE
+        {
+            public int dbcc_size;
+            public int dbcc_devicetype;
+            public int dbcc_reserved;
+            public Guid dbcc_classguid;
+            public short dbcc_name;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr RegisterDeviceNotificationW(IntPtr hRecipient, IntPtr notificationFilter, uint flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnregisterDeviceNotification(IntPtr handle);
+
+        private void RegisterUsbDeviceNotifications()
+        {
+            if (_usbNotifyHandle != IntPtr.Zero || !IsHandleCreated) return;
+            try
+            {
+                var filter = new DEV_BROADCAST_DEVICEINTERFACE
+                {
+                    dbcc_size = Marshal.SizeOf<DEV_BROADCAST_DEVICEINTERFACE>(),
+                    dbcc_devicetype = 5, // DBT_DEVTYP_DEVICEINTERFACE
+                    dbcc_classguid = new Guid("A5DCBF10-6530-11D2-901F-00C04FB951ED") // GUID_DEVINTERFACE_USB_DEVICE
+                };
+                IntPtr buf = Marshal.AllocHGlobal(filter.dbcc_size);
+                try
+                {
+                    Marshal.StructureToPtr(filter, buf, false);
+                    _usbNotifyHandle = RegisterDeviceNotificationW(Handle, buf, 0);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+            catch { }
+        }
+
         public void PositionOnTargetMonitor()
         {
             Screen[] screens = Screen.AllScreens;
@@ -440,7 +522,7 @@ namespace OpenPixel
             float scale = Math.Clamp(_state.Settings.OpenSizePercent / 100.0f, 0.7f, 1.8f);
             float maxCardW = Math.Max(DipMetrics.CardW + 24.0f, Math.Max(DipMetrics.CardWTerminal, DipMetrics.CardWGitHub));
             float maxCardH = Math.Max(
-                Math.Max(DipMetrics.HNotifications, DipMetrics.HMusic + 82.0f),
+                Math.Max(DipMetrics.HNotifications, DipMetrics.HMusic + 152.0f),
                 Math.Max(DipMetrics.HAiChat, Math.Max(DipMetrics.HTerminal, DipMetrics.HGitHub)));
             int w = Math.Min(mon.Width, Math.Max(520, (int)MathF.Ceiling(maxCardW * scale) + 80));
             int h = Math.Min(mon.Height, Math.Max(300, (int)MathF.Ceiling(maxCardH * scale) + 64));
@@ -575,13 +657,21 @@ namespace OpenPixel
                 moving |= _state.FadeSpring.Step(dt, in SpringPresets.Fade, speed, red);
                 moving |= _state.PanelSpring.Step(dt, in SpringPresets.Panel, speed, red);
 
-                // Match notchpixel.com island.js: fade outgoing tab out until PANEL < 0.08,
-                // then swap ShownPanel, smoothly spring CardHeightSpring (SPRING.close), and fade in.
-                if (_state.ActivePanel != _state.ShownPanel && _state.PanelSpring.Value < 8.0f)
+                // Match notchpixel.com island.js: fade outgoing tab out quickly, swap ShownPanel,
+                // smoothly spring both CardWidthSpring and CardHeightSpring in lockstep, and fade in.
+                if (_state.ActivePanel != _state.ShownPanel && _state.PanelSpring.Value < 18.0f)
                 {
                     _state.ShownPanel = _state.ActivePanel;
+                    float targetW = _state.ShownPanel switch
+                    {
+                        PanelId.Terminal => DipMetrics.CardWTerminal,
+                        PanelId.GitHub => DipMetrics.CardWGitHub,
+                        PanelId.Music when _state.ShowLyricsInIsland => 560.0f,
+                        _ => 492.0f
+                    };
                     float targetH = ThemeSpec.GetExpandedHeight(_state.ShownPanel)
-                                  + (_state.ShownPanel == PanelId.Music && _state.ShowLyricsInIsland ? 76.0f : 0.0f);
+                                  + (_state.ShownPanel == PanelId.Music && _state.ShowLyricsInIsland ? 140.0f : 0.0f);
+                    _state.CardWidthSpring.SetTarget(targetW, red);
                     _state.CardHeightSpring.SetTarget(targetH, red);
                     _state.PanelSpring.SetTarget(100.0f, red);
                     moving = true;
@@ -625,6 +715,26 @@ namespace OpenPixel
                     if (_state.Media.IsPlaying)
                     {
                         _state.MarqueeSec += dt;
+                        // Smooth per-frame playback clock so Spotify lyrics stay millisecond-synced
+                        _state.Media.PositionSec += dt;
+                        if (_state.Media.DurationSec > 0.1)
+                            _state.Media.PositionSec = Math.Min(_state.Media.PositionSec, _state.Media.DurationSec);
+                        WindowsSystemHooks.UpdateActiveLyricIndexLocked(_state);
+                    }
+                    int curLyr = _state.Media.ActiveLyricIndex;
+                    if (curLyr != _state.LastRestingLyricIndex)
+                    {
+                        _state.LastRestingLyricIndex = curLyr;
+                        _state.RestingLyricChangeSec = nowSec;
+                        moving = true;
+                    }
+                    float targetIdx = Math.Max(0, curLyr);
+                    if (red || MathF.Abs(targetIdx - _state.LyricsSmoothIndex) > 6.0f)
+                        _state.LyricsSmoothIndex = targetIdx;
+                    else
+                    {
+                        _state.LyricsSmoothIndex += (targetIdx - _state.LyricsSmoothIndex) * (1.0f - MathF.Exp(-dt * 11.0f));
+                        if (MathF.Abs(targetIdx - _state.LyricsSmoothIndex) > 0.004f) moving = true;
                     }
                 }
                 else
@@ -664,6 +774,15 @@ namespace OpenPixel
                 }
                 moving |= _state.CardWidthSpring.Step(dt, in SpringPresets.Panel, speed, red);
                 moving |= _state.CardHeightSpring.Step(dt, in SpringPresets.Close, speed, red);
+                // WinOrbit-style organic spring morph for resting pill & hardware popup cards
+                // (damping ~0.80 on expand for ~1.5% bubble overshoot, ~0.90 on collapse for crisp settle).
+                var pillMorphSpec = _state.ToastActive
+                    ? new SpringSpec(260.0f, 25.5f, 1.0f)
+                    : new SpringSpec(290.0f, 30.5f, 1.0f);
+                moving |= _state.PillWidthSpring.Step(dt, in pillMorphSpec, speed, red);
+                moving |= _state.PillHeightSpring.Step(dt, in pillMorphSpec, speed, red);
+                _state.ToastSpring.SetTarget(_state.ToastActive ? 100.0f : 0.0f, red);
+                moving |= _state.ToastSpring.Step(dt, in SpringPresets.Fade, speed, red);
                 moving |= _state.IsThemeBlending;
 
                 float hoverLerp = red ? 1.0f : 1.0f - MathF.Exp(-dt * 12.0f * speed);
@@ -729,7 +848,9 @@ namespace OpenPixel
             if (s.ReduceMotion || _state.IslandHidden || !Visible) return false;
             if (s.PauseEffectsOnBattery && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online) return false;
             if (_state.IslandOpen || _state.PointerInsideIsland || _state.ToastActive) return true;
-            if (_state.IsFullscreenGameActive || _state.Sensors.MicActive || _state.FocusTimerRunning) return true;
+            // Never run the 120Hz frame loop during fullscreen games (prevents DWM stutter & FPS drops).
+            if (_state.IsFullscreenGameActive) return false;
+            if (_state.Sensors.MicActive || _state.FocusTimerRunning) return true;
             if (_state.IsRecordingScreen || _state.ObsRecordingActive) return true;
             if (_state.Media.HasSession && _state.Media.IsPlaying) return true;
             if (_state.Media.LyricsFetching || _state.WebDrawerVisible) return true;
@@ -742,6 +863,7 @@ namespace OpenPixel
         {
             var s = _state.Settings;
             if (s.ReduceMotion || _state.IslandHidden || !Visible) return false;
+            if (_state.IsFullscreenGameActive && !_state.IslandOpen) return false;
             if (s.PauseEffectsOnBattery && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online) return false;
             // Theme particle ambience only runs while the island is actually being
             // looked at. Keeping it alive behind a static desktop was the reason a
@@ -763,11 +885,19 @@ namespace OpenPixel
         public void RenderIslandNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            if (_state.IslandHidden)
+            // Only hide the window completely when the user hid the island, or during an actual
+            // fullscreen game with Game Overlay turned off. Never hide over normal apps (Files,
+            // browsers, etc.) so hovering the top slim strip always wakes the notch!
+            bool fsHidden = !_state.IslandOpen && !_state.ToastActive &&
+                            _state.IsFullscreenGameActive &&
+                            (!_state.Settings.GameOverlayMasterEnabled || _state.Settings.GameOverlayMode == GameOverlayMode.OffHideCompletely);
+            if (_state.IslandHidden || fsHidden)
             {
                 if (Visible) Hide();
+                StopAnimTimer();
                 return;
             }
+            if (!Visible) Show();
             // Never re-enter the layered surface mid-frame: a click/slider handler that
             // requests a repaint is coalesced into one follow-up frame instead.
             if (_renderingIsland)
@@ -818,11 +948,45 @@ namespace OpenPixel
         protected override void WndProc(ref Message m)
         {
             const int WM_NCHITTEST = 0x0084;
+            const int WM_DEVICECHANGE = 0x0219;
             const int WM_DROPFILES = 0x0233;
             const int WM_HOTKEY = 0x0312;
             const int WM_CLIPBOARDUPDATE = 0x031D;
             const int HTTRANSPARENT = -1;
             const int HTCLIENT = 1;
+
+            if (m.Msg == WM_DEVICECHANGE)
+            {
+                int ev = m.WParam.ToInt32();
+                if (ev == 0x8000 || ev == 0x8004) // DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE
+                {
+                    long nowMs = ConfigManager.GetTickMs();
+                    if (nowMs - _lastUsbToastMs > 1200)
+                    {
+                        _lastUsbToastMs = nowMs;
+                        bool connected = ev == 0x8000;
+                        lock (_state.SyncRoot)
+                        {
+                            _state.ToastPopupType = TopPopupType.Usb;
+                            _state.ToastTitle = connected ? "USB Connected" : "USB Disconnected";
+                            _state.ToastSubtitle = connected ? "Device ready" : "Safely removed";
+                            _state.ToastAccent = connected
+                                ? Color.FromArgb(255, 56, 214, 255)
+                                : Color.FromArgb(255, 160, 165, 178);
+                            _state.ToastProgress01 = connected ? 1.0f : 0.0f;
+                            _state.ToastIsReminder = false;
+                            _state.ToastStartMs = nowMs;
+                            _state.ToastExpireMs = nowMs + 3200;
+                            _state.ToastActive = true;
+                        }
+                        if (!_state.IslandHidden && !Visible) Show();
+                        StartAnimTimer();
+                        RenderIslandNow();
+                    }
+                }
+                base.WndProc(ref m);
+                return;
+            }
 
             if (m.Msg == WM_NCHITTEST)
             {
@@ -1029,7 +1193,8 @@ namespace OpenPixel
                         return;
                     }
                 }
-                if (_renderer.DispatchDrag(e.X, e.Y) && _state.ActivePanel == PanelId.Music)
+                if (_renderer.DispatchDrag(e.X, e.Y) && _state.ActivePanel == PanelId.Music &&
+                    string.Equals(_renderer.ActiveDragId, "music-scrub", StringComparison.Ordinal))
                 {
                     _pendingMusicSeek = true;
                 }
@@ -1268,6 +1433,7 @@ namespace OpenPixel
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            _renderer.ClearActiveDrag();
             _shelfCandidateDrag = false;
             if (_state.DraggingWidgetSlot >= 0)
             {
@@ -1408,6 +1574,11 @@ namespace OpenPixel
             Win32Layered.UnregisterHotKey(Handle, HK_WALLPAPER_PK);
             Win32Layered.UnregisterHotKey(Handle, HK_RADIAL_SECRET);
             for (int i = 0; i < 6; ++i) Win32Layered.UnregisterHotKey(Handle, HK_SLOT_BASE + i);
+            if (_usbNotifyHandle != IntPtr.Zero)
+            {
+                try { UnregisterDeviceNotification(_usbNotifyHandle); } catch { }
+                _usbNotifyHandle = IntPtr.Zero;
+            }
 
             _radialHook?.Dispose();
             _radialConverter?.Close();

@@ -1,12 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using OpenPixel.Core;
 
 namespace OpenPixel.Services
@@ -44,7 +49,8 @@ namespace OpenPixel.Services
             string packagesDir = Path.Combine(localAppData, "Packages");
 
             // 1. Claude (Claude CLI, Claude Desktop Store/AppData, or ~/.claude)
-            string claudeCli = FindOnPath("claude", "claude.exe", "claude.cmd", "claude.ps1");
+            // Always prefer Windows executables (.exe/.cmd/.bat/.ps1) before extensionless npm bash shims!
+            string claudeCli = FindOnPath("claude.exe", "claude.cmd", "claude.bat", "claude.ps1");
             string claudeDir = Path.Combine(userProfile, ".claude");
             bool claudeInstalled = !string.IsNullOrEmpty(claudeCli) ||
                                    Directory.Exists(claudeDir) ||
@@ -65,7 +71,7 @@ namespace OpenPixel.Services
             }
 
             // 2. ChatGPT / Codex (codex CLI, Store packages OpenAI.ChatGPT* / OpenAI.Codex*, or ~/.codex)
-            string codexCli = FindOnPath("codex", "codex.exe", "codex.cmd", "codex.ps1");
+            string codexCli = FindOnPath("codex.exe", "codex.cmd", "codex.bat", "codex.ps1");
             string codexDir = Path.Combine(userProfile, ".codex");
             bool chatGptInstalled = !string.IsNullOrEmpty(codexCli) ||
                                     Directory.Exists(codexDir) ||
@@ -85,7 +91,7 @@ namespace OpenPixel.Services
             }
 
             // 3. Gemini (gemini CLI or ~/.gemini)
-            string geminiCli = FindOnPath("gemini", "gemini.exe", "gemini.cmd", "gemini.ps1");
+            string geminiCli = FindOnPath("gemini.exe", "gemini.cmd", "gemini.bat", "gemini.ps1");
             string geminiDir = Path.Combine(userProfile, ".gemini");
             bool geminiInstalled = !string.IsNullOrEmpty(geminiCli) || Directory.Exists(geminiDir);
             if (geminiInstalled)
@@ -101,8 +107,8 @@ namespace OpenPixel.Services
                 });
             }
 
-            // 4. Freebuff (freebuff CLI or ~/.freebuff)
-            string freebuffCli = FindOnPath("freebuff", "freebuff.exe", "freebuff.cmd", "freebuff.ps1");
+            // 4. Freebuff (freebuff interactive TUI CLI or ~/.freebuff — free, no API key!)
+            string freebuffCli = FindOnPath("freebuff.exe", "freebuff.cmd", "freebuff.bat", "freebuff.ps1");
             string freebuffDir = Path.Combine(userProfile, ".freebuff");
             bool freebuffInstalled = !string.IsNullOrEmpty(freebuffCli) || Directory.Exists(freebuffDir);
             if (freebuffInstalled)
@@ -114,12 +120,13 @@ namespace OpenPixel.Services
                     CliPath = freebuffCli,
                     DataDir = Directory.Exists(freebuffDir) ? freebuffDir : "",
                     DefaultModel = "freebuff",
-                    BaseUrl = ""
+                    BaseUrl = "",
+                    IsInteractiveOnlyCli = true
                 });
             }
 
-            // 5. Ollama (local LLM runner)
-            string ollamaCli = FindOnPath("ollama", "ollama.exe");
+            // 5. Ollama (free local LLM runner — zero API key, supports vision models!)
+            string ollamaCli = FindOnPath("ollama.exe", "ollama.cmd");
             bool ollamaInstalled = !string.IsNullOrEmpty(ollamaCli) ||
                                    Directory.Exists(Path.Combine(localAppData, "Programs", "Ollama"));
             if (ollamaInstalled)
@@ -132,6 +139,23 @@ namespace OpenPixel.Services
                     DataDir = Path.Combine(userProfile, ".ollama"),
                     DefaultModel = "llama3.2",
                     BaseUrl = "http://127.0.0.1:11434/v1"
+                });
+            }
+
+            // 6. LM Studio (free local OpenAI-compatible server — zero API key!)
+            bool lmStudioInstalled = Directory.Exists(Path.Combine(localAppData, "LM-Studio")) ||
+                                     Directory.Exists(Path.Combine(userProfile, ".cache", "lm-studio")) ||
+                                     Directory.Exists(Path.Combine(userProfile, ".lmstudio"));
+            if (lmStudioInstalled)
+            {
+                found.Add(new InstalledAiApp
+                {
+                    Id = "LMStudio",
+                    Name = "LM Studio",
+                    CliPath = "",
+                    DataDir = Path.Combine(userProfile, ".lmstudio"),
+                    DefaultModel = "local-model",
+                    BaseUrl = "http://127.0.0.1:1234/v1"
                 });
             }
 
@@ -192,10 +216,14 @@ namespace OpenPixel.Services
             return "";
         }
 
+        private static bool IsLocalServerProvider(string provider)
+            => provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase) ||
+               provider.Equals("LMStudio", StringComparison.OrdinalIgnoreCase);
+
         public static bool RequiresKey(string provider)
         {
             if (string.IsNullOrWhiteSpace(provider)) return true;
-            if (provider.Equals("Ollama", StringComparison.OrdinalIgnoreCase)) return false;
+            if (IsLocalServerProvider(provider)) return false;
             var app = DetectInstalledApps().FirstOrDefault(a => a.Id.Equals(provider, StringComparison.OrdinalIgnoreCase));
             if (app != null && app.HasLocalCli) return false;
             return true;
@@ -205,9 +233,99 @@ namespace OpenPixel.Services
         {
             var app = EnsureSelectedApp(state);
             if (app == null) return false;
-            if (app.Id.Equals("Ollama", StringComparison.OrdinalIgnoreCase)) return false;
+            if (IsLocalServerProvider(app.Id)) return false;
             if (app.HasLocalCli) return false;
             return string.IsNullOrWhiteSpace(CurrentKey(state));
+        }
+
+        /// <summary>
+        /// Captures a read-only downscaled JPEG snapshot of the active monitor so the AI
+        /// can see what is on the user's screen and answer questions about it.
+        /// </summary>
+        public static byte[] CaptureScreenForVision(out string tempPath)
+        {
+            tempPath = "";
+            try
+            {
+                Screen screen = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
+                Rectangle bounds = screen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                using var full = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
+                using (var g = Graphics.FromImage(full))
+                {
+                    g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
+                }
+
+                int maxW = 1280;
+                int dstW = bounds.Width > maxW ? maxW : bounds.Width;
+                int dstH = Math.Max(1, (int)Math.Round(bounds.Height * (dstW / (double)bounds.Width)));
+
+                using var scaled = new Bitmap(dstW, dstH, PixelFormat.Format24bppRgb);
+                using (var g = Graphics.FromImage(scaled))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(full, 0, 0, dstW, dstH);
+                }
+
+                var jpegCodec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.MimeType == "image/jpeg");
+                using var ms = new MemoryStream();
+                if (jpegCodec != null)
+                {
+                    using var ep = new EncoderParameters(1);
+                    ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
+                    scaled.Save(ms, jpegCodec, ep);
+                }
+                else
+                {
+                    scaled.Save(ms, ImageFormat.Jpeg);
+                }
+
+                byte[] bytes = ms.ToArray();
+                try
+                {
+                    tempPath = Path.Combine(Path.GetTempPath(), "openpixel_screen_vision.jpg");
+                    File.WriteAllBytes(tempPath, bytes);
+                }
+                catch { tempPath = ""; }
+                return bytes;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void CopyToClipboardSta(string text)
+        {
+            try
+            {
+                var t = new Thread(() =>
+                {
+                    try { Clipboard.SetText(text); } catch { }
+                });
+                t.SetApartmentState(ApartmentState.STA);
+                t.IsBackground = true;
+                t.Start();
+                t.Join(1000);
+            }
+            catch { }
+        }
+
+        private static void LaunchInteractiveCli(InstalledAiApp app, string prompt, string screenshotPath)
+        {
+            string clipPrompt = string.IsNullOrWhiteSpace(screenshotPath)
+                ? prompt
+                : $"{prompt}\n\n[Read-only screen snapshot: {screenshotPath}]";
+            CopyToClipboardSta(clipPrompt);
+
+            string exe = app.CliPath;
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/k \"\"{exe}\"\"",
+                UseShellExecute = true,
+                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            };
+            Process.Start(psi);
         }
 
         public static void Send(GlobalAppState state, string raw)
@@ -219,24 +337,33 @@ namespace OpenPixel.Services
             var app = EnsureSelectedApp(state);
             if (app == null)
             {
-                state.AiChatError = "No local AI apps found (install ChatGPT, Claude, Gemini, Freebuff, or Ollama).";
+                state.AiChatError = "No local AI apps found (install ChatGPT, Claude, Gemini, Freebuff, Ollama, or LM Studio).";
                 WindowsSystemHooks.RequestUiWake();
                 return;
             }
 
             string key = CurrentKey(state);
-            if (!app.Id.Equals("Ollama", StringComparison.OrdinalIgnoreCase) &&
+            if (!IsLocalServerProvider(app.Id) &&
                 !app.HasLocalCli &&
                 string.IsNullOrWhiteSpace(key))
             {
-                state.AiChatError = $"{app.Name} has no local CLI installed. Click Connect to add your {app.Name} API key (never opens a browser).";
+                state.AiChatError = $"{app.Name} has no local CLI installed. Click Connect to add your {app.Name} API key, or use Ollama / LM Studio for free keyless chat.";
                 WindowsSystemHooks.RequestUiWake();
                 return;
             }
 
+            bool withScreen = state.AiScreenVisionEnabled;
+            byte[] screenJpeg = null;
+            string screenPath = "";
+            if (withScreen)
+            {
+                screenJpeg = CaptureScreenForVision(out screenPath);
+            }
+
+            string displayUserMsg = (withScreen && screenJpeg != null) ? $"[Screen] {text}" : text;
             lock (state.SyncRoot)
             {
-                state.AiChatMessages.Add(new AiChatMessage { Role = "user", Content = text, AtMs = ConfigManager.GetTickMs() });
+                state.AiChatMessages.Add(new AiChatMessage { Role = "user", Content = displayUserMsg, AtMs = ConfigManager.GetTickMs() });
                 while (state.AiChatMessages.Count > 30) state.AiChatMessages.RemoveAt(0);
                 state.AiChatBusy = true;
                 state.AiChatError = "";
@@ -244,6 +371,37 @@ namespace OpenPixel.Services
                 state.InlineInputText = "";
             }
             WindowsSystemHooks.RequestUiWake();
+
+            // Freebuff is an interactive terminal TUI (no single-shot -p flag):
+            // copy prompt (+ screen path if enabled) to clipboard and open Freebuff in Terminal.
+            if (app.IsInteractiveOnlyCli && app.HasLocalCli && string.IsNullOrWhiteSpace(key))
+            {
+                try
+                {
+                    LaunchInteractiveCli(app, text, screenPath);
+                    lock (state.SyncRoot)
+                    {
+                        state.AiChatMessages.Add(new AiChatMessage
+                        {
+                            Role = "assistant",
+                            Content = $"{app.Name} runs interactively in Terminal (free, no API key). Opened {app.Name} and copied your prompt — press Ctrl+V and Enter there.",
+                            AtMs = ConfigManager.GetTickMs()
+                        });
+                        while (state.AiChatMessages.Count > 30) state.AiChatMessages.RemoveAt(0);
+                        state.AiChatBusy = false;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lock (state.SyncRoot)
+                    {
+                        state.AiChatError = FriendlyError(ex);
+                        state.AiChatBusy = false;
+                    }
+                }
+                WindowsSystemHooks.RequestUiWake();
+                return;
+            }
 
             string provider = app.Id;
             string baseUrl = string.IsNullOrWhiteSpace(state.Settings.AiBaseUrl) ? app.BaseUrl : state.Settings.AiBaseUrl;
@@ -257,14 +415,14 @@ namespace OpenPixel.Services
                 try
                 {
                     string reply;
-                    if (app.HasLocalCli && string.IsNullOrWhiteSpace(key) &&
-                        !app.Id.Equals("Ollama", StringComparison.OrdinalIgnoreCase))
+                    if (app.HasHeadlessCli && string.IsNullOrWhiteSpace(key) &&
+                        !IsLocalServerProvider(app.Id))
                     {
-                        reply = await RunLocalCliAsync(app, text).ConfigureAwait(false);
+                        reply = await RunLocalCliAsync(app, text, screenPath).ConfigureAwait(false);
                     }
                     else
                     {
-                        reply = await CompleteAsync(provider, baseUrl, model, key, maxTokens, history).ConfigureAwait(false);
+                        reply = await CompleteAsync(provider, baseUrl, model, key, maxTokens, history, screenJpeg).ConfigureAwait(false);
                     }
 
                     lock (state.SyncRoot)
@@ -290,20 +448,22 @@ namespace OpenPixel.Services
             });
         }
 
-        private static async Task<string> RunLocalCliAsync(InstalledAiApp app, string prompt)
+        private static async Task<string> RunLocalCliAsync(InstalledAiApp app, string prompt, string screenPath = "")
         {
             string exe = app.CliPath;
             string args;
             bool isPs1 = exe.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase);
             bool isCmd = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
 
-            string escaped = prompt.Replace("\"", "\\\"");
+            string fullPrompt = string.IsNullOrWhiteSpace(screenPath)
+                ? prompt
+                : $"[Read-only screenshot of the user's current screen is saved at: {screenPath}. Inspect it to answer the user's question without controlling the PC.] {prompt}";
+            string escaped = fullPrompt.Replace("\"", "\\\"");
             string cliArgs = app.Id.ToLowerInvariant() switch
             {
                 "claude" => $"-p \"{escaped}\"",
                 "chatgpt" => $"exec \"{escaped}\"",
                 "gemini" => $"-p \"{escaped}\"",
-                "freebuff" => $"\"{escaped}\"",
                 _ => $"\"{escaped}\""
             };
 
@@ -354,19 +514,31 @@ namespace OpenPixel.Services
         }
 
         public static async Task<string> CompleteAsync(
-            string provider, string baseUrl, string model, string key, int maxTokens, List<AiChatMessage> history)
+            string provider, string baseUrl, string model, string key, int maxTokens, List<AiChatMessage> history,
+            byte[] screenJpeg = null)
         {
             string p = (provider ?? "").Trim();
             bool anthropic = p.Equals("Anthropic", StringComparison.OrdinalIgnoreCase) || p.Equals("Claude", StringComparison.OrdinalIgnoreCase);
             bool gemini = p.Equals("Gemini", StringComparison.OrdinalIgnoreCase);
 
             if (gemini)
-                return await CompleteGeminiAsync(baseUrl, model, key, maxTokens, history).ConfigureAwait(false);
+                return await CompleteGeminiAsync(baseUrl, model, key, maxTokens, history, screenJpeg).ConfigureAwait(false);
 
             string root = (baseUrl ?? "").Trim().TrimEnd('/');
             if (root.Length == 0)
-                root = anthropic ? "https://api.anthropic.com" : (p.Equals("Ollama", StringComparison.OrdinalIgnoreCase) ? "http://127.0.0.1:11434/v1" : "https://api.openai.com/v1");
+                root = anthropic ? "https://api.anthropic.com"
+                     : (p.Equals("Ollama", StringComparison.OrdinalIgnoreCase) ? "http://127.0.0.1:11434/v1"
+                     : (p.Equals("LMStudio", StringComparison.OrdinalIgnoreCase) ? "http://127.0.0.1:1234/v1"
+                     : "https://api.openai.com/v1"));
             string endpoint = EndpointFor(p, root);
+
+            string b64Screen = (screenJpeg != null && screenJpeg.Length > 0) ? Convert.ToBase64String(screenJpeg) : null;
+            int lastUserIdx = -1;
+            if (history != null && b64Screen != null)
+            {
+                for (int i = history.Count - 1; i >= 0; i--)
+                    if (history[i] != null && history[i].Role != "assistant") { lastUserIdx = i; break; }
+            }
 
             var messages = new List<object>();
             messages.Add(new { role = "system", content = SystemPrompt });
@@ -377,7 +549,38 @@ namespace OpenPixel.Services
                 {
                     var m = history[i];
                     if (m == null || string.IsNullOrWhiteSpace(m.Content)) continue;
-                    messages.Add(new { role = m.Role == "assistant" ? "assistant" : "user", content = m.Content });
+                    string role = m.Role == "assistant" ? "assistant" : "user";
+                    if (i == lastUserIdx && b64Screen != null)
+                    {
+                        if (anthropic)
+                        {
+                            messages.Add(new
+                            {
+                                role = "user",
+                                content = new object[]
+                                {
+                                    new { type = "image", source = new { type = "base64", media_type = "image/jpeg", data = b64Screen } },
+                                    new { type = "text", text = m.Content }
+                                }
+                            });
+                        }
+                        else
+                        {
+                            messages.Add(new
+                            {
+                                role = "user",
+                                content = new object[]
+                                {
+                                    new { type = "text", text = m.Content },
+                                    new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + b64Screen } }
+                                }
+                            });
+                        }
+                    }
+                    else
+                    {
+                        messages.Add(new { role, content = m.Content });
+                    }
                 }
             }
 
@@ -423,12 +626,21 @@ namespace OpenPixel.Services
         }
 
         private static async Task<string> CompleteGeminiAsync(
-            string baseUrl, string model, string key, int maxTokens, List<AiChatMessage> history)
+            string baseUrl, string model, string key, int maxTokens, List<AiChatMessage> history,
+            byte[] screenJpeg = null)
         {
             string root = (baseUrl ?? "").Trim().TrimEnd('/');
             if (root.Length == 0) root = "https://generativelanguage.googleapis.com/v1beta";
             string mName = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-flash" : model.Trim();
             string endpoint = $"{root}/models/{Uri.EscapeDataString(mName)}:generateContent?key={Uri.EscapeDataString(key ?? "")}";
+
+            string b64Screen = (screenJpeg != null && screenJpeg.Length > 0) ? Convert.ToBase64String(screenJpeg) : null;
+            int lastUserIdx = -1;
+            if (history != null && b64Screen != null)
+            {
+                for (int i = history.Count - 1; i >= 0; i--)
+                    if (history[i] != null && history[i].Role != "assistant") { lastUserIdx = i; break; }
+            }
 
             var contents = new List<object>();
             int start = Math.Max(0, (history?.Count ?? 0) - 16);
@@ -438,11 +650,26 @@ namespace OpenPixel.Services
                 {
                     var m = history[i];
                     if (m == null || string.IsNullOrWhiteSpace(m.Content)) continue;
-                    contents.Add(new
+                    if (i == lastUserIdx && b64Screen != null)
                     {
-                        role = m.Role == "assistant" ? "model" : "user",
-                        parts = new[] { new { text = m.Content } }
-                    });
+                        contents.Add(new
+                        {
+                            role = "user",
+                            parts = new object[]
+                            {
+                                new { inline_data = new { mime_type = "image/jpeg", data = b64Screen } },
+                                new { text = m.Content }
+                            }
+                        });
+                    }
+                    else
+                    {
+                        contents.Add(new
+                        {
+                            role = m.Role == "assistant" ? "model" : "user",
+                            parts = new[] { new { text = m.Content } }
+                        });
+                    }
                 }
             }
 
@@ -477,7 +704,8 @@ namespace OpenPixel.Services
 
         private const string SystemPrompt =
             "You are OpenPixel's built-in assistant inside a compact Windows notch app. " +
-            "Answer directly and concisely in plain text. Keep code short and complete.";
+            "Answer directly and concisely in plain text. Keep code short and complete. " +
+            "When a screenshot of the user's screen is attached, use it as read-only visual context to answer their question — never attempt to control the computer.";
 
         public static string EndpointFor(string provider, string baseUrl)
         {

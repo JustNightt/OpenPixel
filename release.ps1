@@ -114,7 +114,7 @@ if ($null -eq $builtVersion -or -not $builtVersion.ToString().StartsWith("$Versi
 
 Step "Publishing self-contained Windows bundle"
 if (Test-Path $BundleDir) { Remove-Item $BundleDir -Recurse -Force }
-& dotnet publish (Join-Path $Root "OpenPixel.csproj") -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o $BundleDir
+& dotnet publish (Join-Path $Root "OpenPixel.csproj") -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:PublishReadyToRun=true -o $BundleDir
 if ($LASTEXITCODE -ne 0) { Fail "dotnet publish failed." }
 if (-not (Test-Path (Join-Path $BundleDir "OpenPixel.exe"))) { Fail "Published bundle has no OpenPixel.exe." }
 if (-not (Test-Path (Join-Path $BundleDir "OpenPixel.dll"))) { Fail "Published bundle has no OpenPixel.dll." }

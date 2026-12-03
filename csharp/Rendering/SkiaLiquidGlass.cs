@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using OpenPixel.Core;
+using OpenPixel.Services;
 using SkiaSharp;
 
 namespace OpenPixel.Rendering
@@ -372,6 +373,14 @@ half4 main(float2 fragCoord) {
                         FillAmbientFallbackToCapBits(capW, capH, isCandy);
                 }
 
+                // Fast native Rust path (single-pass FNV-1a hash + perceptual luminance); falls back to C# if DLL absent
+                if (RustNativeBridge.TrySampleHashAndLuminance(_capBits, capW, capH, out ulong rustHash, out float rustLum))
+                {
+                    LastAverageLuminance = rustLum;
+                    inputHash = rustHash;
+                    return true;
+                }
+
                 int totalPixels = capW * capH;
                 int step = Math.Max(1, totalPixels / 48);
 
@@ -480,48 +489,52 @@ half4 main(float2 fragCoord) {
                     _lastTintKey = tintKey;
                     _lastRecomputeMs = now;
 
-                    var rawInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Opaque);
-                    var outInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Premul);
                     if (_outputBitmap == null || _outputBitmap.Width != capW || _outputBitmap.Height != capH)
                     {
                         _outputBitmap?.Dispose();
                         _outputBitmap = new Bitmap(capW, capH, PixelFormat.Format32bppPArgb);
                     }
 
-                    using SKImage rawImg = SKImage.FromPixels(rawInfo, _capBits, capW * 4);
-                    if (rawImg == null) return false;
-
                     float sigma = Math.Clamp(safeBlur * 0.34f, 1.2f, 16.0f);
                     BitmapData bd = _outputBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                     try
                     {
-                        // Blur into a scratch surface first, then composite the snapshot
-                        // normally. Drawing an ImageFilter directly onto the output surface
-                        // makes Skia replace the opaque backdrop with the filter's
-                        // transparent output, which turned the Settings glass into a clear
-                        // tint with no blur at all.
-                        using SKSurface blurSurf = SKSurface.Create(outInfo);
-                        if (blurSurf == null) return false;
-                        blurSurf.Canvas.Clear(SKColors.Transparent);
-                        using (SKImageFilter blurFilter = SKImageFilter.CreateBlur(sigma, sigma))
-                        using (var blurPaint = new SKPaint { ImageFilter = blurFilter })
+                        // Fast native Rust 3-pass separable blur + premultiplied tint; automatically falls back to SkiaSharp if DLL absent
+                        if (bd.Stride != capW * 4 || !RustNativeBridge.TryGlassBlurAndTint(_capBits, bd.Scan0, capW, capH, sigma, tintOverlay))
                         {
-                            blurSurf.Canvas.DrawImage(rawImg, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), blurPaint);
-                        }
-                        blurSurf.Flush();
-                        using SKImage blurred = blurSurf.Snapshot();
+                            var rawInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                            var outInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Premul);
+                            using SKImage rawImg = SKImage.FromPixels(rawInfo, _capBits, capW * 4);
+                            if (rawImg == null) return false;
 
-                        using SKSurface outSurf = SKSurface.Create(outInfo, bd.Scan0, bd.Stride);
-                        outSurf.Canvas.Clear(SKColors.Black);
-                        using (var compositePaint = new SKPaint())
-                        {
-                            outSurf.Canvas.DrawImage(blurred, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), compositePaint);
+                            // Blur into a scratch surface first, then composite the snapshot
+                            // normally. Drawing an ImageFilter directly onto the output surface
+                            // makes Skia replace the opaque backdrop with the filter's
+                            // transparent output, which turned the Settings glass into a clear
+                            // tint with no blur at all.
+                            using SKSurface blurSurf = SKSurface.Create(outInfo);
+                            if (blurSurf == null) return false;
+                            blurSurf.Canvas.Clear(SKColors.Transparent);
+                            using (SKImageFilter blurFilter = SKImageFilter.CreateBlur(sigma, sigma))
+                            using (var blurPaint = new SKPaint { ImageFilter = blurFilter })
+                            {
+                                blurSurf.Canvas.DrawImage(rawImg, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), blurPaint);
+                            }
+                            blurSurf.Flush();
+                            using SKImage blurred = blurSurf.Snapshot();
+
+                            using SKSurface outSurf = SKSurface.Create(outInfo, bd.Scan0, bd.Stride);
+                            outSurf.Canvas.Clear(SKColors.Black);
+                            using (var compositePaint = new SKPaint())
+                            {
+                                outSurf.Canvas.DrawImage(blurred, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), compositePaint);
+                            }
+                            using (var tintPaint = new SKPaint { Color = new SKColor(tintOverlay.R, tintOverlay.G, tintOverlay.B, tintOverlay.A) })
+                            {
+                                outSurf.Canvas.DrawRect(0, 0, capW, capH, tintPaint);
+                            }
+                            outSurf.Flush();
                         }
-                        using (var tintPaint = new SKPaint { Color = new SKColor(tintOverlay.R, tintOverlay.G, tintOverlay.B, tintOverlay.A) })
-                        {
-                            outSurf.Canvas.DrawRect(0, 0, capW, capH, tintPaint);
-                        }
-                        outSurf.Flush();
                     }
                     finally
                     {
@@ -619,10 +632,14 @@ half4 main(float2 fragCoord) {
                     return true;
                 }
 
-                // Compute a persistent full-zone capture rect covering both collapsed pill and expanded notch
+                // Compute a persistent full-zone capture rect covering both collapsed pill and ALL expanded notch panels
+                // (including wide/tall panels like Terminal 640x390, GitHub 680x296, AI Chat 456x344 even at 125-140% DPI)
+                // so switching tabs never triggers mid-spring zone re-allocation or refraction UV flicker.
                 int centerX = screenRect.Left + screenRect.Width / 2;
-                int zoneW = Math.Clamp(Math.Max(screenRect.Width + 64, 620), 64, 1920);
-                int zoneH = Math.Clamp(Math.Max(screenRect.Height + 48, 340), 32, 1080);
+                int zoneW = Math.Clamp(Math.Max(screenRect.Width + 64, 960), 64, 1920);
+                int zoneH = Math.Clamp(Math.Max(screenRect.Height + 48, 560), 32, 1080);
+                if (_zoneBitmap != null && _zoneRect.Width > zoneW) zoneW = Math.Min(_zoneRect.Width, 1920);
+                if (_zoneBitmap != null && _zoneRect.Height > zoneH) zoneH = Math.Min(_zoneRect.Height, 1080);
                 Rectangle mon = Screen.FromPoint(new Point(centerX, Math.Max(0, screenRect.Top))).Bounds;
                 int zx = Math.Clamp(centerX - zoneW / 2, mon.Left, Math.Max(mon.Left, mon.Right - zoneW));
                 int zy = Math.Clamp(screenRect.Top, mon.Top, Math.Max(mon.Top, mon.Bottom - zoneH));

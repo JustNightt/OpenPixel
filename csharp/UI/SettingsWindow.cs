@@ -1125,14 +1125,18 @@ namespace OpenPixel.UI
                     case SettingsCategory.Island:
                     {
                         Section("PLACEMENT", paneX, ref py, contentTheme);
-                        float placementH = CardHeight(SegH, SegH, SliderH, ToggleRowH);
+                        float placementH = CardHeight(SegH, SegH, SliderH, ToggleRowH, ToggleRowH);
                         Card(py, placementH, paneX, paneW, cardBg, hairline);
                         float cy = py + 14.0f;
                         Segmented("Edge", "Top centre or a side edge", paneX + 16, ref cy, paneW - 32,
                             new[] { "Top centre", "Left edge", "Right edge" }, (int)s.Edge, "edge", contentTheme,
                             idx => { s.Edge = (EdgePlacement)idx; NotifyChanged(); });
-                        Segmented("Monitor", "Display that hosts the island", paneX + 16, ref cy, paneW - 32,
-                            new[] { "Primary", "Display 2", "Display 3" }, Math.Clamp(s.MonitorIndex, 0, 2), "monitor", contentTheme,
+                        Screen[] allDisplays = Screen.AllScreens;
+                        int dispCount = Math.Max(1, allDisplays.Length);
+                        string[] dispLabels = new string[dispCount];
+                        for (int di = 0; di < dispCount; ++di) dispLabels[di] = di == 0 ? "Primary" : $"Display {di + 1}";
+                        Segmented("Monitor", $"Display that hosts the island ({dispCount} detected)", paneX + 16, ref cy, paneW - 32,
+                            dispLabels, Math.Clamp(s.MonitorIndex, 0, dispCount - 1), "monitor", contentTheme,
                             idx => { s.MonitorIndex = idx; NotifyChanged(); });
                         Slider("Hover open delay", $"{s.HoverOpenDelaySec:F2}s", paneX + 16, ref cy, paneW - 32,
                             s.HoverOpenDelaySec / 1.5f, "hoverdelay", contentTheme,
@@ -1140,6 +1144,18 @@ namespace OpenPixel.UI
                         ToggleRow("Show song title in the closed island", "Track name between cover and bars", paneX + 16, ref cy, paneW - 32,
                             s.ShowSongTitleInClosedPill, "songtitle", contentTheme,
                             () => { s.ShowSongTitleInClosedPill = !s.ShowSongTitleInClosedPill; NotifyChanged(); });
+                        ToggleRow("Show live lyrics on resting notch", "Always-On required · rises up smoothly with synced Spotify lyrics", paneX + 16, ref cy, paneW - 32,
+                            s.ShowLyricsOnRestingNotch, "restinglyrics", contentTheme,
+                            () =>
+                            {
+                                s.ShowLyricsOnRestingNotch = !s.ShowLyricsOnRestingNotch;
+                                if (s.ShowLyricsOnRestingNotch)
+                                {
+                                    // Always-On resting notch must be enabled for live resting lyrics
+                                    s.NotchAutoHide = false;
+                                }
+                                NotifyChanged();
+                            });
                         py += placementH + 20.0f;
 
                         Section("PRIVACY", paneX, ref py, contentTheme);
@@ -1495,6 +1511,58 @@ namespace OpenPixel.UI
                         ToggleCard("Clipboard history", "Remember what you copy so you can paste it again locally", paneX, ref py, paneW,
                             s.ClipboardHistoryEnabled, "cliphist", cardBg, hairline, contentTheme,
                             () => { s.ClipboardHistoryEnabled = !s.ClipboardHistoryEnabled; NotifyChanged(); });
+
+                        py += 8.0f;
+                        Section("EXCLUDED NOTIFICATION APPS", paneX, ref py, contentTheme);
+                        s.ExcludedNotificationApps ??= new List<string>();
+                        if (IsRowVisible(py, 44.0f))
+                        {
+                            _renderer.DrawTextStr("Block notifications from specific apps (e.g. Discord, Chrome, Slack)",
+                                new RectangleF(paneX, py + 8, paneW - 120, 20), 9.6f, false, contentTheme.TextMuted);
+                            AccentButton("+ Add app", paneX + paneW - 108, py + 2, 108, contentTheme, () =>
+                            {
+                                string app = TextPromptForm.Ask("Exclude notification app",
+                                    "Enter the app name to mute in OpenPixel notifications (e.g. Discord, Slack, Chrome):", "");
+                                if (!string.IsNullOrWhiteSpace(app))
+                                {
+                                    string clean = app.Trim();
+                                    if (!s.ExcludedNotificationApps.Exists(x => x.Equals(clean, StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        s.ExcludedNotificationApps.Add(clean);
+                                        NotifyChanged();
+                                    }
+                                }
+                            });
+                        }
+                        py += 44.0f;
+                        if (s.ExcludedNotificationApps.Count == 0)
+                        {
+                            if (IsRowVisible(py, 26.0f))
+                                _renderer.DrawTextStr("No excluded apps yet — all notifications are shown.", new RectangleF(paneX, py + 2, paneW, 20), 9.4f, false, contentTheme.TextFaint);
+                            py += 28.0f;
+                        }
+                        else
+                        {
+                            for (int ei = 0; ei < s.ExcludedNotificationApps.Count; ei++)
+                            {
+                                string exApp = s.ExcludedNotificationApps[ei];
+                                if (IsRowVisible(py, 36.0f))
+                                {
+                                    _renderer.DrawTextStr(exApp, new RectangleF(paneX + 4, py + 6, paneW - 96, 20), 10.6f, true, contentTheme.TextPrimary);
+                                    int capEi = ei;
+                                    SmallButton("Remove", paneX + paneW - 84, py + 2, 80, contentTheme, () =>
+                                    {
+                                        if (capEi >= 0 && capEi < s.ExcludedNotificationApps.Count)
+                                        {
+                                            s.ExcludedNotificationApps.RemoveAt(capEi);
+                                            NotifyChanged();
+                                        }
+                                    });
+                                    _renderer.DrawLine(paneX, py + 34, paneX + paneW, py + 34, Color.FromArgb(18, 255, 255, 255), 1.0f);
+                                }
+                                py += 36.0f;
+                            }
+                        }
                         break;
                     }
 
@@ -1502,6 +1570,14 @@ namespace OpenPixel.UI
                     {
                         Section("WIDGETS", paneX, ref py, contentTheme);
                         s.IslandWidgets ??= new List<string> { "calendar", "focus", "weather", "stats" };
+                        FlatToggleRow(
+                            "Individual widget tabs in the notch",
+                            "Give each widget its own full-size tab/page inside the Widgets panel instead of grouping 4 into a 2x2 grid.",
+                            paneX, ref py, paneW, s.WidgetsTabbedMode, "wtabs-mode", contentTheme, 56.0f, true, () =>
+                            {
+                                s.WidgetsTabbedMode = !s.WidgetsTabbedMode;
+                                NotifyChanged();
+                            });
                         _renderer.DrawTextStr(
                             $"{s.IslandWidgets.Count} of 4 on the island. Click a widget to add or remove it; pin any widget (including Custom date) to your desktop.",
                             new RectangleF(paneX, py, paneW, 24), 10.0f, false, contentTheme.TextMuted);
@@ -1736,6 +1812,33 @@ namespace OpenPixel.UI
                         AccentButton("Simulate AI alert", paneX + 16, cy, 180, contentTheme, () =>
                         {
                             WindowsSystemHooks.UpsertAgentSession(_state, "NotchAI", "Task ready for review", "Needs input", 94, true, true);
+                            long nowMs = ConfigManager.GetTickMs();
+                            lock (_state.SyncRoot)
+                            {
+                                _state.ToastPopupType = TopPopupType.AgentNudge;
+                                _state.ToastAppName = "Antigravity";
+                                _state.ToastTitle = "Antigravity finished";
+                                _state.ToastSubtitle = "Task ready for review";
+                                _state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
+                                _state.ToastIsReminder = false;
+                                _state.ToastStartMs = nowMs;
+                                _state.ToastExpireMs = nowMs + 3800;
+                                _state.ToastActive = true;
+                                _state.Notifications.Insert(0, new NotificationItem
+                                {
+                                    Id = nowMs,
+                                    AppName = "NotchAI",
+                                    Title = "NotchAI finished",
+                                    Body = "Task ready for review",
+                                    TimeStr = DateTime.Now.ToString(_state.Settings.Use24HourClock ? "HH:mm" : "h:mm tt"),
+                                    RelativeStr = "now",
+                                    AccentColor = Color.FromArgb(255, 48, 209, 88),
+                                    ProcessId = 0,
+                                    TargetUrl = ""
+                                });
+                                if (_state.Notifications.Count > 24) _state.Notifications.RemoveAt(_state.Notifications.Count - 1);
+                            }
+                            WindowsSystemHooks.RequestUiWake();
                             NotifyChanged();
                         });
                         py += agentH + 16.0f;
@@ -2504,7 +2607,13 @@ namespace OpenPixel.UI
             s.IslandWidgets ??= new List<string> { "calendar", "focus", "weather", "stats" };
             (string Id, string Title, string Desc, WidgetType? DesktopType)[] cards =
             {
-                ("dayclock",   "Custom date",  "Spaced weekday, date and time on desktop or island.", WidgetType.DayClock),
+                ("dayclock",    "Custom date",   "Spaced weekday, date and time on desktop or island.", WidgetType.DayClock),
+                ("nowplaying",  "Now Playing",   "Album art, song name, artist and play/pause matching your theme or song gradient.", WidgetType.NowPlaying),
+                ("analogclock", "Analog clock",  "Smooth sweeping analog clock with live moving hands.", WidgetType.AnalogClock),
+                ("flipclock",   "Flip clock",    "Retro split-flap digital clock cards with live seconds.", WidgetType.FlipClock),
+                ("netspeed",    "Net speed",     "Live download and upload bandwidth with sparkline.", WidgetType.NetSpeed),
+                ("countdown",   "Countdown",     "Live countdown to your next reminder or milestone.", WidgetType.Countdown),
+                ("quote",       "Daily quote",   "Minimal aesthetic quote card — click to cycle.", WidgetType.DailyQuote),
                 ("calendar",   "Today",        "The date and current week.",                       WidgetType.Calendar),
                 ("focus",      "Focus timer",  "A Pomodoro timer you start on the island.",        WidgetType.FocusTimer),
                 ("weather",    "Weather",      "Now, and today's high and low.",                   WidgetType.MinimalWeather),
@@ -3266,6 +3375,7 @@ namespace OpenPixel.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            _renderer.ClearActiveDrag();
             bool wasDraggingTitle = _draggingTitlebar;
             _draggingTitlebar = false;
             _draggingWheel = false;

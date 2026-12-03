@@ -153,7 +153,12 @@ namespace OpenPixel.Core
         AnalogClock = 10,
         PlainWeather = 11,
         CustomTile = 12,
-        StockPrices = 13
+        StockPrices = 13,
+        NowPlaying = 14,
+        FlipClock = 15,
+        NetSpeed = 16,
+        Countdown = 17,
+        DailyQuote = 18
     }
 
     public enum TopPopupType
@@ -166,7 +171,11 @@ namespace OpenPixel.Core
         ColorPicker = 5,
         AgentNudge = 6,
         Reminder = 7,
-        Notice = 8
+        Notice = 8,
+        Usb = 9,
+        Charging = 10,
+        Wifi = 11,
+        Bluetooth = 12
     }
 
     public sealed class ThemeSpec
