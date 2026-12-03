@@ -45,8 +45,8 @@
     <EmbeddedResource Include="assets\fonts\*.otf">
       <LogicalName>OpenPixel.Fonts.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <!-- Native Rust accelerator DLL (automatic C# fallback if absent) -->
-    <None Include="openpixel_native.dll" Condition="Exists('openpixel_native.dll')" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Native Rust accelerator DLL (embedded in single-file publish; automatic C# fallback if absent) -->
+    <Content Include="openpixel_native.dll" Condition="Exists('openpixel_native.dll')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

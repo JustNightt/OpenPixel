@@ -11,15 +11,16 @@
 <p align="center">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white" />
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" />
+  <img alt="Rust Native" src="https://img.shields.io/badge/Rust-Native%20Engine-DEA584?logo=rust&logoColor=black" />
   <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
   <a href="https://github.com/JustNightt/OpenPixel"><img alt="Star on GitHub" src="https://img.shields.io/badge/Star%20on%20GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
 </p>
 
 <p align="center">
-  Windows app <code>v0.5.141</code> &nbsp;·&nbsp; Android deck <code>v0.5.138</code>
+  Windows app <code>v0.5.142</code> &nbsp;·&nbsp; Android deck <code>v0.5.138</code>
 </p>
 
-**OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in C# / .NET 10, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
+**OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in **C# / .NET 10 + Rust** (`openpixel_native` + `PublishReadyToRun`) for ultra-fast cold boot times, crisp high-framerate animations, and lower CPU usage, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
 
 > **Automatic Updates Built-In (`v0.5.138+`):** Install the Windows setup or Android APK **once**. Both apps check GitHub Releases and update themselves in place from then on—there is no need to manually download future installers or APKs.
 
@@ -36,11 +37,24 @@
 
 ## Showcase
 
-### Dynamic Notch & Media Controls
+### Dynamic Notch, Live Synced Lyrics & Fullscreen Lyrics Mode
 
 <p align="center">
   <img src="Images/showcase-notch.jpg" alt="OpenPixel Dynamic Notch" width="100%" />
 </p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Seamless In-Notch Karaoke Lyrics &amp; Animated Gradient</strong><br />
+      <img src="Images/showcase-lyrics-notch.jpg" alt="OpenPixel In-Notch Synced Lyrics" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Built-In Fullscreen BetterLyrics Mode (Horizontal &amp; Vertical Monitors)</strong><br />
+      <img src="Images/showcase-lyrics-fullscreen.jpg" alt="OpenPixel Fullscreen Synced Lyrics" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ### Live Interactive Settings & Appearance
 
@@ -92,9 +106,10 @@
 
 ## Highlights
 
+- **Rust Native Accelerator + ReadyToRun**: Offloads backdrop hashing, perceptual luminance sampling, and frosted glass blur into a zero-dependency native Rust engine (`openpixel_native`) paired with `.NET 10 PublishReadyToRun` — delivering dramatically faster cold boot times, smoother high-framerate animations, and sharper visual quality.
+- **Single-File Portable Windows Executable**: Everything (including the `.NET 10` runtime, SkiaSharp, and the Rust native engine) is bundled cleanly inside one self-contained `OpenPixel.exe` — zero separate `.NET` download or loose DLL clutter required.
 - **100% Local-First & Private**: Zero accounts, zero cloud servers, zero telemetry. All settings, clipboard history, paired device tokens, and TLS certificates stay on your PC and phone.
 - **Native Windows App + Custom Uninstaller**: Registers directly in your **Windows Start Menu** and **Settings → Apps → Installed apps** so you can open OpenPixel anytime, and ships with a built-in custom **OpenPixel Uninstaller** (`OpenPixel.exe --uninstall`).
-- **Self-Contained Windows Bundle**: Includes the `.NET 10` runtime and all native DLLs—no separate `.NET` download required, with accurate runtime detection built in.
 - **Automatic OTA Updates**: Checks GitHub Releases automatically on both Windows and Android (zero Google Play Store dependency).
 
 ---

@@ -221,15 +221,23 @@ namespace OpenPixel.UI
             {
                 int w = bmp.Width, h = bmp.Height;
                 using var clone = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-                using (var g = Graphics.FromImage(clone)) g.DrawImage(bmp, 0, 0, w, h);
+                using (var g = Graphics.FromImage(clone))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(bmp, 0, 0, w, h);
+                }
+                var skBmp = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
                 BitmapData bd = clone.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
                 try
                 {
-                    var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
-                    using var tmp = SKImage.FromPixels(info, bd.Scan0, bd.Stride);
-                    _cachedSkArt = tmp?.ToRasterImage();
+                    int bytes = Math.Abs(bd.Stride) * h;
+                    byte[] tmpBuf = new byte[bytes];
+                    Marshal.Copy(bd.Scan0, tmpBuf, 0, bytes);
+                    Marshal.Copy(tmpBuf, 0, skBmp.GetPixels(), bytes);
                 }
                 finally { clone.UnlockBits(bd); }
+                _cachedSkArt = SKImage.FromBitmap(skBmp);
+                skBmp.Dispose();
             }
             catch { _cachedSkArt = null; }
             return _cachedSkArt;
