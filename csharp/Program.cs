@@ -2522,6 +2522,9 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             Check("Real CoreAudio Volume Hook + Device-Switch Guard: No false pop-up on audio device shift",
                   !state.ToastActive);
 
+            Check("CoreAudio device-change callback and UI meter reads never wait on the audio lock",
+                  CoreAudioInterop.AudioStaysNonBlockingForTest());
+
             bool brReadOk = WindowsSystemHooks.ReadMonitorBrightnessLevel(state, out float liveBr);
             bool ddcScaleOk = WindowsSystemHooks.ScaleDdcBrightness(50.0f, 20, 120) == 70 &&
                               WindowsSystemHooks.ScaleDdcBrightness(0.0f, 20, 120) == 20 &&

@@ -5517,16 +5517,22 @@ namespace OpenPixel.Services
             {
                 var st = _boundState;
                 if (st == null) return 0;
+                // IMMNotificationClient callbacks must not block, wait on locks or release MMDevice
+                // objects: rebinding here can deadlock Windows audio when an endpoint disappears
+                // (Bluetooth switched off), freezing the whole app. Do the work on the thread pool.
                 if (flow == 0 && role == 1) // eRender, eMultimedia
                 {
                     _lastRenderSwitchMs = ConfigManager.GetTickMs();
-                    lock (st.SyncRoot) st.ActiveAudioRenderDeviceId = pwstrDefaultDeviceId ?? "";
-                    RebindRenderCallback();
-                    WindowsSystemHooks.SyncSystemAudioState(st, allowPopup: false);
+                    System.Threading.Tasks.Task.Run(() =>
+                    {
+                        lock (st.SyncRoot) st.ActiveAudioRenderDeviceId = pwstrDefaultDeviceId ?? "";
+                        RebindRenderCallback();
+                        WindowsSystemHooks.SyncSystemAudioState(st, allowPopup: false);
+                    });
                 }
                 else if (flow == 1) // eCapture
                 {
-                    RebindCaptureMeter();
+                    System.Threading.Tasks.Task.Run(RebindCaptureMeter);
                     ReapplyMicMuteIfNeeded();
                 }
                 return 0;
@@ -5538,15 +5544,13 @@ namespace OpenPixel.Services
             {
                 var st = _boundState;
                 if (st == null) return;
-                bool muted;
-                lock (st.SyncRoot) muted = st.GlobalMicMuted;
-                if (muted)
+                System.Threading.Tasks.Task.Run(() =>
                 {
-                    System.Threading.Tasks.Task.Run(() =>
-                    {
-                        try { TrySetAllCaptureEndpointsMute(true); } catch { }
-                    });
-                }
+                    bool muted;
+                    lock (st.SyncRoot) muted = st.GlobalMicMuted;
+                    if (!muted) return;
+                    try { TrySetAllCaptureEndpointsMute(true); } catch { }
+                });
             }
         }
 
@@ -5674,9 +5678,11 @@ namespace OpenPixel.Services
             catch { }
         }
 
+        // The meters are read every animation frame on the UI thread, so they never wait for the lock:
+        // while a device is being rebound the frame just shows silence.
         public static float TryGetCapturePeakLevel()
         {
-            lock (AudioLock)
+            if (Monitor.TryEnter(AudioLock))
             {
                 try
                 {
@@ -5685,13 +5691,14 @@ namespace OpenPixel.Services
                         return Math.Clamp(peak, 0.0f, 1.0f);
                 }
                 catch { _captureMeter = null; }
+                finally { Monitor.Exit(AudioLock); }
             }
             return 0.0f;
         }
 
         public static float TryGetRenderPeakLevel()
         {
-            lock (AudioLock)
+            if (Monitor.TryEnter(AudioLock))
             {
                 try
                 {
@@ -5713,8 +5720,27 @@ namespace OpenPixel.Services
                         return Math.Clamp(peak, 0.0f, 1.0f);
                 }
                 catch { _renderMeter = null; }
+                finally { Monitor.Exit(AudioLock); }
             }
             return 0.0f;
+        }
+
+        // Self-test hook: with the audio lock held elsewhere (a rebind in flight), neither the
+        // device-change callback nor the UI thread's meter reads may wait for it.
+        internal static bool AudioStaysNonBlockingForTest()
+        {
+            lock (AudioLock)
+            {
+                var caller = System.Threading.Tasks.Task.Run(() =>
+                {
+                    var client = new NotificationClient();
+                    client.OnDefaultDeviceChanged(0, 1, "");
+                    client.OnDefaultDeviceChanged(1, 2, "");
+                    TryGetRenderPeakLevel();
+                    TryGetCapturePeakLevel();
+                });
+                return caller.Wait(1000);
+            }
         }
 
         private static IMMDeviceEnumerator GetOrCreateEnumerator()
