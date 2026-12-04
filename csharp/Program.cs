@@ -2743,6 +2743,14 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 Check("Animated custom Start menu opens and renders cleanly", startOk);
             }
 
+            var grouped = new List<TaskbarApp> { new() { Label = "Firefox", LaunchPath = "Firefox.lnk" } };
+            TaskbarApps.Place(grouped, 1, 10, "firefox", "A - Mozilla Firefox", false);
+            TaskbarApps.Place(grouped, 2, 10, "firefox", "B - Mozilla Firefox", true);
+            TaskbarApps.Place(grouped, 3, 11, "notepad", "one.txt - Notepad", false);
+            TaskbarApps.Place(grouped, 4, 12, "notepad", "two.txt - Notepad", false);
+            Check("Taskbar keeps one button per app holding all of its windows",
+                grouped.Count == 2 && grouped[0].Windows.Count == 2 && grouped[0].IsActive && grouped[1].Windows.Count == 2);
+
             // 5. Closeable Spacious 13-Category Settings Window & Memory Footprint
                 Check("Settings contains all 13 OpenPixel categories (General..About)",
                       Enum.GetValues(typeof(SettingsCategory)).Length == 13);
