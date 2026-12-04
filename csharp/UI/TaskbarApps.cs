@@ -6,6 +6,7 @@ using System.IO;
 using System.Text;
 using OpenPixel.Core;
 using OpenPixel.Rendering;
+using OpenPixel.Services;
 
 namespace OpenPixel.UI
 {
@@ -129,6 +130,7 @@ namespace OpenPixel.UI
                         long exStyle = Win32Layered.GetWindowLongPtr(hwnd, -20).ToInt64();
                         if ((exStyle & 0x80L) != 0) return true;        // WS_EX_TOOLWINDOW
                         if ((exStyle & 0x08000000L) != 0) return true;  // WS_EX_NOACTIVATE
+                        if (WindowsSystemHooks.IsCloaked(hwnd)) return true;
 
                         Win32Layered.GetWindowThreadProcessId(hwnd, out uint pid);
                         if (pid == 0 || (int)pid == ownPid) return true;
