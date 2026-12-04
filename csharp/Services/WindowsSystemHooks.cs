@@ -640,6 +640,11 @@ namespace OpenPixel.Services
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
+        // "Visible" windows that DWM keeps off screen: suspended UWP hosts such as the
+        // Windows Input Experience, and windows parked on other virtual desktops.
+        public static bool IsCloaked(IntPtr hwnd)
+            => DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+
         public static void OpenNotificationTarget(NotificationItem n)
         {
             if (n == null) return;

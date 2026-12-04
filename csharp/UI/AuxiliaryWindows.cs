@@ -790,9 +790,6 @@ namespace OpenPixel.UI
         [DllImport("shell32.dll")]
         private static extern uint SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
 
-        [DllImport("user32.dll")]
-        private static extern bool IsZoomed(IntPtr hWnd);
-
         private bool _appBarRegistered;
         private Rectangle _appBarMonitor = Rectangle.Empty;
         private float _hideSlide01;       // 0 = docked visible, 1 = slid down off-screen
@@ -995,8 +992,8 @@ namespace OpenPixel.UI
             bool autoHideSetting = _state.Settings.TaskbarAutoHideMaximized;
             SyncAppBarReservation(!autoHideSetting);
 
-            bool maximized = autoHideSetting && IsForegroundMaximized();
-            if (!maximized)
+            bool covered = autoHideSetting && IsScreenCovered();
+            if (!covered)
             {
                 _autoHideRevealed = false;
                 _autoHideLeaveMs = 0;
@@ -1047,29 +1044,41 @@ namespace OpenPixel.UI
             }
         }
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
-
-        [DllImport("user32.dll")]
-        private static extern bool IsWindowVisible(IntPtr hWnd);
-
-        private bool IsForegroundMaximized()
+        // True when app windows leave no desktop showing on the taskbar's monitor: one
+        // maximized or fullscreen window, or several snapped side by side or in quarters.
+        private bool IsScreenCovered()
         {
-            IntPtr fg = Win32Layered.GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == Handle || !IsWindowVisible(fg)) return false;
-            Win32Layered.GetWindowThreadProcessId(fg, out uint pid);
-            if (pid == (uint)Environment.ProcessId) return false;
-            var cls = new System.Text.StringBuilder(64);
-            GetClassName(fg, cls, cls.Capacity);
-            string cname = cls.ToString();
-            if (cname == "Progman" || cname == "WorkerW" || cname == "Shell_TrayWnd" ||
-                cname == "Shell_SecondaryTrayWnd" || cname == "NotifyIconOverflowWindow" ||
-                cname == "tooltips_class32" || cname == "Windows.UI.Core.CoreWindow")
-                return false;
-            if (IsZoomed(fg)) return true;
-            if (!Win32Layered.GetWindowRect(fg, out Win32Layered.RECT r)) return false;
-            Rectangle b = TargetMonitor().Bounds;
-            return r.left <= b.Left + 4 && r.top <= b.Top + 4 && r.right >= b.Right - 4 && r.bottom >= b.Bottom - 4;
+            var windows = new List<Rectangle>();
+            Win32Layered.EnumWindows((hwnd, _) =>
+            {
+                if (!Win32Layered.IsWindowVisible(hwnd) || Win32Layered.IsIconic(hwnd) ||
+                    Win32Layered.GetWindowTextLengthW(hwnd) <= 0) return true;
+                // Tool windows (the desktop itself included), no-activate and click-through overlays.
+                long exStyle = Win32Layered.GetWindowLongPtr(hwnd, -20).ToInt64();
+                if ((exStyle & (0x80L | 0x08000000L | 0x20L)) != 0) return true;
+                Win32Layered.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == (uint)Environment.ProcessId || WindowsSystemHooks.IsCloaked(hwnd)) return true;
+                if (Win32Layered.GetWindowRect(hwnd, out Win32Layered.RECT r))
+                    windows.Add(Rectangle.FromLTRB(r.left, r.top, r.right, r.bottom));
+                return true;
+            }, IntPtr.Zero);
+            return CoversArea(windows, Screen.FromRectangle(TargetMonitor().Bounds).WorkingArea);
+        }
+
+        // ponytail: samples a 16x12 grid, so a desktop sliver under ~1/32 of a side counts
+        // as covered (which also forgives gaps between tiled windows). Use region math if not.
+        internal static bool CoversArea(IReadOnlyList<Rectangle> windows, Rectangle area)
+        {
+            const int cols = 16, rows = 12;
+            for (int i = 0; i < cols * rows; ++i)
+            {
+                var p = new Point(area.Left + (2 * (i % cols) + 1) * area.Width / (2 * cols),
+                                  area.Top + (2 * (i / cols) + 1) * area.Height / (2 * rows));
+                bool hit = false;
+                for (int w = 0; w < windows.Count && !hit; ++w) hit = windows[w].Contains(p);
+                if (!hit) return false;
+            }
+            return true;
         }
 
         protected override CreateParams CreateParams
