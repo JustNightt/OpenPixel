@@ -1509,7 +1509,7 @@ namespace OpenPixel.UI
                         ToggleCard("Clock timestamps in notifications", "Show 14:32 instead of relative time", paneX, ref py, paneW,
                             s.ClockTimestampsInNotifications, "timestamps", cardBg, hairline, contentTheme,
                             () => { s.ClockTimestampsInNotifications = !s.ClockTimestampsInNotifications; NotifyChanged(); });
-                        ToggleCard("Volume in the island", "Show volume level in the island popup", paneX, ref py, paneW,
+                        ToggleCard("Volume in the island", "Show volume and brightness in the island, not in the Windows popup", paneX, ref py, paneW,
                             s.VolumeInIsland, "volisland", cardBg, hairline, contentTheme,
                             () => { s.VolumeInIsland = !s.VolumeInIsland; NotifyChanged(); });
                         ToggleCard("Clipboard history", "Remember what you copy so you can paste it again locally", paneX, ref py, paneW,

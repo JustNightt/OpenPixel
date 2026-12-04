@@ -190,6 +190,7 @@ namespace OpenPixel.Services
         {
             try { StopScreenRecording(state); } catch { }
             try { CoreAudioInterop.Shutdown(); } catch { }
+            try { _brightnessWatcher?.Dispose(); _brightnessWatcher = null; } catch { }
             try { _lyricsCts?.Cancel(); } catch { }
             try
             {
@@ -489,12 +490,7 @@ namespace OpenPixel.Services
         public static void SetMasterVolume(GlobalAppState state, float volume0to100, bool showPopup = true)
         {
             float clamped = MathF.Round(Math.Clamp(volume0to100, 0.0f, 100.0f));
-            try
-            {
-                CoreAudioInterop.TrySetDefaultEndpointVolume(isCapture: false, clamped / 100.0f, unmuteIfPositive: clamped > 0.0f);
-            }
-            catch { }
-
+            // State and popup first and together, so no frame animates the level before the popup exists.
             lock (state.SyncRoot)
             {
                 state.MasterVolume = clamped;
@@ -505,23 +501,24 @@ namespace OpenPixel.Services
                     ShowVolumeToastLocked(state, clamped, state.MasterOutputMuted);
                 }
             }
+
+            try
+            {
+                CoreAudioInterop.TrySetDefaultEndpointVolume(isCapture: false, clamped / 100.0f, unmuteIfPositive: clamped > 0.0f);
+            }
+            catch { }
         }
 
         public static void ToggleMasterOutputMute(GlobalAppState state, bool showPopup = false)
         {
             bool nextMute;
-            float vol;
             lock (state.SyncRoot)
             {
                 nextMute = !state.MasterOutputMuted;
                 state.MasterOutputMuted = nextMute;
-                vol = state.MasterVolume;
+                if (showPopup && !state.IslandOpen) ShowVolumeToastLocked(state, state.MasterVolume, nextMute);
             }
             try { CoreAudioInterop.TrySetDefaultEndpointMute(isCapture: false, nextMute); } catch { }
-            if (showPopup && !state.IslandOpen)
-            {
-                lock (state.SyncRoot) ShowVolumeToastLocked(state, vol, nextMute);
-            }
         }
 
         public static void SetGlobalMicMute(GlobalAppState state, bool mute, bool showNotice = true)
@@ -768,28 +765,138 @@ namespace OpenPixel.Services
         public static void SetMonitorBrightnessLevel(GlobalAppState state, float brightness0to100, bool showPopup = true)
         {
             float clamped = MathF.Round(Math.Clamp(brightness0to100, 0.0f, 100.0f));
-            Screen target = GetTargetScreen(state);
-
-            bool written = TryWriteDdcBrightness(target, clamped);
-            if (!written) written = TryWriteWmiBrightness(target, (byte)clamped);
-            else TryWriteWmiBrightnessIfMatched(target, (byte)clamped);
+            QueueBrightnessWrite(state, GetTargetScreen(state), clamped);
 
             lock (state.SyncRoot)
             {
                 state.MonitorBrightness = clamped;
-                if (written) state.BrightnessSupported = true;
-                if (showPopup && !state.IslandOpen)
-                {
-                    state.ToastPopupType = TopPopupType.Brightness;
-                    state.ToastProgress01 = clamped / 100.0f;
-                    state.ToastTitle = $"{(int)clamped}%";
-                    state.ToastSubtitle = "Brightness";
-                    state.ToastAccent = Color.FromArgb(255, 239, 237, 232);
-                    state.ToastIsReminder = false;
-                    state.ToastActive = true;
-                    state.ToastExpireMs = ConfigManager.GetTickMs() + 2200;
-                }
+                if (showPopup && !state.IslandOpen) ShowBrightnessToastLocked(state, clamped);
             }
+        }
+
+        private static void ShowBrightnessToastLocked(GlobalAppState state, float level)
+        {
+            state.ToastPopupType = TopPopupType.Brightness;
+            state.ToastProgress01 = level / 100.0f;
+            state.ToastTitle = $"{(int)level}%";
+            state.ToastSubtitle = "Brightness";
+            state.ToastAccent = Color.FromArgb(255, 239, 237, 232);
+            state.ToastIsReminder = false;
+            state.ToastActive = true;
+            state.ToastExpireMs = ConfigManager.GetTickMs() + 2200;
+        }
+
+        private static ManagementEventWatcher _brightnessWatcher;
+        private static long _brightnessWrittenMs = -10_000;
+
+        // Laptop brightness keys never reach a keyboard hook; the panel driver reports the new level over WMI.
+        internal static void StartBrightnessKeyWatcher(GlobalAppState state)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    var watcher = new ManagementEventWatcher("root/wmi", "SELECT * FROM WmiMonitorBrightnessEvent");
+                    watcher.EventArrived += (_, e) =>
+                    {
+                        try { OnPanelBrightnessChanged(state, Convert.ToSingle(e.NewEvent["Brightness"])); } catch { }
+                    };
+                    watcher.Start();
+                    _brightnessWatcher = watcher;
+                }
+                catch { } // desktops have no WMI-controlled panel
+            });
+        }
+
+        // ponytail: WMI does not say who changed the level, so dimming by Windows itself
+        // (idle, ambient light sensor) shows the popup too.
+        internal static void OnPanelBrightnessChanged(GlobalAppState state, float level)
+        {
+            lock (BrightnessLock)
+            {
+                // Our own writes echo back here and must not pop up or rewind a slider drag.
+                if (_brightnessWriting || ConfigManager.GetTickMs() - _brightnessWrittenMs < 500) return;
+                _brightnessWriteCount++; // drops a slower read that is still in flight
+            }
+            lock (state.SyncRoot)
+            {
+                state.MonitorBrightness = level;
+                state.BrightnessSupported = true;
+                if (state.Settings.VolumeInIsland && !state.IslandOpen) ShowBrightnessToastLocked(state, level);
+            }
+            NotifyUiWake();
+        }
+
+        // With the Windows popup hidden, a volume key pressed at 0% or 100% changes nothing,
+        // so no audio callback would answer it.
+        internal static void ShowVolumeKeyPopup(GlobalAppState state)
+        {
+            lock (state.SyncRoot)
+            {
+                if (!state.IslandOpen) ShowVolumeToastLocked(state, state.MasterVolume, state.MasterOutputMuted);
+            }
+            NotifyUiWake();
+        }
+
+        private static readonly object BrightnessLock = new();
+        private static (Screen Target, float Level)? _brightnessWanted;
+        private static bool _brightnessWriting;
+        private static int _brightnessWriteCount;
+
+        // A DDC/CI or WMI write takes tens of milliseconds and a slider drag asks for one per mouse
+        // move, so a single background writer applies only the newest requested level.
+        private static void QueueBrightnessWrite(GlobalAppState state, Screen target, float level)
+        {
+            lock (BrightnessLock)
+            {
+                _brightnessWanted = (target, level);
+                _brightnessWriteCount++;
+                if (_brightnessWriting) return;
+                _brightnessWriting = true;
+            }
+            _ = Task.Run(() =>
+            {
+                while (true)
+                {
+                    (Screen Target, float Level) next;
+                    lock (BrightnessLock)
+                    {
+                        if (_brightnessWanted is not { } wanted)
+                        {
+                            _brightnessWrittenMs = ConfigManager.GetTickMs();
+                            _brightnessWriting = false;
+                            return;
+                        }
+                        next = wanted;
+                        _brightnessWanted = null;
+                    }
+                    try
+                    {
+                        bool written = TryWriteDdcBrightness(next.Target, next.Level);
+                        if (!written) written = TryWriteWmiBrightness(next.Target, (byte)next.Level);
+                        else TryWriteWmiBrightnessIfMatched(next.Target, (byte)next.Level);
+                        if (written) lock (state.SyncRoot) state.BrightnessSupported = true;
+                    }
+                    catch { }
+                }
+            });
+        }
+
+        // Reading is just as slow. A result that overlaps a write is stale and is dropped.
+        private static void RefreshBrightnessInBackground(GlobalAppState state)
+        {
+            int writesBefore = Volatile.Read(ref _brightnessWriteCount);
+            _ = Task.Run(() =>
+            {
+                if (!ReadMonitorBrightnessLevel(state, out float level)) return;
+                // Only SyncRoot here: a caller may already hold it while queuing a write.
+                lock (state.SyncRoot)
+                {
+                    if (Volatile.Read(ref _brightnessWriting) || writesBefore != Volatile.Read(ref _brightnessWriteCount)) return;
+                    state.MonitorBrightness = level;
+                    state.BrightnessSupported = true;
+                }
+            });
         }
 
         private static IntPtr GetHMonitorForScreen(Screen scr)
@@ -3157,14 +3264,7 @@ namespace OpenPixel.Services
             {
                 _lastBrightnessMonitorIndex = curMonIdx;
                 _lastBrightnessRefreshMs = nowMs;
-                if (ReadMonitorBrightnessLevel(state, out float br))
-                {
-                    lock (state.SyncRoot)
-                    {
-                        state.MonitorBrightness = br;
-                        state.BrightnessSupported = true;
-                    }
-                }
+                RefreshBrightnessInBackground(state);
             }
 
             // 1. Check Caps / Num / Scroll Lock changes (suppressed over fullscreen games)
