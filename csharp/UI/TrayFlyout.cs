@@ -130,7 +130,7 @@ namespace OpenPixel.UI
         private void DrawChevron(float x, float y, float up, Color color)
         {
             float h = 1.5f * up;
-            using var pen = new Pen(color, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             using var path = new GraphicsPath();
             path.AddLine(x - 3.6f, y + h, x - 0.9f, y - h * 0.8f);
             path.AddBezier(x - 0.9f, y - h * 0.8f, x - 0.3f, y - h * 1.35f, x + 0.3f, y - h * 1.35f, x + 0.9f, y - h * 0.8f);
