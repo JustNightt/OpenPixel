@@ -109,17 +109,20 @@ namespace OpenPixel.UI
             r.DrawRoundedRect(field, radius,
                 active ? Color.FromArgb(165, theme.Accent.R, theme.Accent.G, theme.Accent.B) : FeatureBorder(theme), 1.0f);
 
-            string text = active ? (state.InlineInputText ?? "") : "";
-            string display = text.Length == 0 ? placeholder : TailText(text, mono ? 68 : 74);
-            Color ink = text.Length == 0 ? FeatureInk(theme, 115) : theme.TextPrimary;
+            string text = active ? (state.InlineInputText ?? "").Replace("\r", "").Replace('\n', ' ') : "";
             var textRect = new RectangleF(field.X + 12.0f, field.Y + 1.0f, field.Width - 22.0f, field.Height - 2.0f);
+            // Keep the end of long input (where the caret is) visible: drop from the head until it fits.
+            string typed = TailText(text, 160);
+            while (typed.Length > 2 && r.TextEndX(typed, textRect.X, 9.6f, mono) > textRect.Right - 2.0f)
+                typed = "…" + typed.Substring(2);
+            string display = text.Length == 0 ? placeholder : typed;
+            Color ink = text.Length == 0 ? FeatureInk(theme, 115) : theme.TextPrimary;
             r.DrawTextStr(display, textRect, 9.6f, false, ink, mono: mono);
 
-            if (active && (ConfigManager.GetTickMs() / 530) % 2 == 0)
+            // The blink phase restarts on every keystroke, so the caret stays solid while typing.
+            if (active && ((ConfigManager.GetTickMs() - state.InlineInputFocusMs) / 530) % 2 == 0)
             {
-                float charW = mono ? 5.35f : 5.05f;
-                float caretX = field.X + 12.0f + Math.Min(display.Length, mono ? 68 : 74) * charW;
-                caretX = Math.Min(caretX, field.Right - 12.0f);
+                float caretX = r.TextEndX(typed, textRect.X, 9.6f, mono);
                 r.DrawLine(caretX, field.Y + 8.0f, caretX, field.Bottom - 8.0f,
                     Color.FromArgb(210, theme.Accent.R, theme.Accent.G, theme.Accent.B), 1.4f);
             }

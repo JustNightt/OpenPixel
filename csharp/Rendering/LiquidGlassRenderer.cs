@@ -849,17 +849,21 @@ namespace OpenPixel.Rendering
                 SpringPresets.SnapDipToWholePixel(y2, _dpiScale));
         }
 
-        public void DrawTextStr(
-            string text, RectangleF rect, float fontSizeDip, bool bold, Color color,
-            bool mono = false, StringAlignment hAlign = StringAlignment.Near,
-            StringAlignment vAlign = StringAlignment.Center, bool noWrap = true)
+        // X where text drawn by DrawTextStr (left-aligned, single line) in a rect starting
+        // at x ends, trailing spaces included. This is where a typing caret belongs.
+        public float TextEndX(string text, float x, float fontSizeDip, bool mono = false)
         {
-            if (_g == null || string.IsNullOrEmpty(text) || rect.Width <= 1 || rect.Height <= 1) return;
-            rect = new RectangleF(
-                SpringPresets.SnapDipToWholePixel(rect.X, _dpiScale),
-                SpringPresets.SnapDipToWholePixel(rect.Y, _dpiScale),
-                Math.Max(2.0f, SpringPresets.SnapDipToWholePixel(rect.Width, _dpiScale)),
-                Math.Max(2.0f, SpringPresets.SnapDipToWholePixel(rect.Height, _dpiScale)));
+            x = SpringPresets.SnapDipToWholePixel(x, _dpiScale);
+            if (_g == null || string.IsNullOrEmpty(text)) return x + 1.0f;
+            using var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
+            sf.SetMeasurableCharacterRanges(new[] { new CharacterRange(0, text.Length) });
+            using Region region = _g.MeasureCharacterRanges(text, TextFont(fontSizeDip, false, mono),
+                new RectangleF(x, 0.0f, 100000.0f, 100.0f), sf)[0];
+            return region.GetBounds(_g).Right;
+        }
+
+        private Font TextFont(float fontSizeDip, bool bold, bool mono)
+        {
             float scale = Math.Clamp(GlobalAppState.Instance.Settings.TextScale, 0.85f, 1.5f);
             // fontSizeDip is DIPs: at 96 DPI one DIP is one pixel, so convert through the
             // surface's real DPI. Without this, text renders 25% larger on a 125% display
@@ -883,6 +887,21 @@ namespace OpenPixel.Rendering
                 font = UiFonts.Get(fontKey.Size, bold, mono);
                 _fontCache[fontKey] = font;
             }
+            return font;
+        }
+
+        public void DrawTextStr(
+            string text, RectangleF rect, float fontSizeDip, bool bold, Color color,
+            bool mono = false, StringAlignment hAlign = StringAlignment.Near,
+            StringAlignment vAlign = StringAlignment.Center, bool noWrap = true)
+        {
+            if (_g == null || string.IsNullOrEmpty(text) || rect.Width <= 1 || rect.Height <= 1) return;
+            rect = new RectangleF(
+                SpringPresets.SnapDipToWholePixel(rect.X, _dpiScale),
+                SpringPresets.SnapDipToWholePixel(rect.Y, _dpiScale),
+                Math.Max(2.0f, SpringPresets.SnapDipToWholePixel(rect.Width, _dpiScale)),
+                Math.Max(2.0f, SpringPresets.SnapDipToWholePixel(rect.Height, _dpiScale)));
+            Font font = TextFont(fontSizeDip, bold, mono);
 
             var formatKey = (H: hAlign, V: vAlign, NoWrap: noWrap);
             if (!_formatCache.TryGetValue(formatKey, out StringFormat sf))
