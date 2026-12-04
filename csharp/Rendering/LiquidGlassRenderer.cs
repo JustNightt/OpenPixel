@@ -787,6 +787,79 @@ namespace OpenPixel.Rendering
             _g.FillEllipse(_paintBrush, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
         }
 
+        // Runs draw clipped to the horizontal band between top and bottom.
+        public void DrawInBand(float top, float bottom, Action draw)
+        {
+            if (_g == null || bottom <= top) return;
+            var saved = _g.Save();
+            _g.IntersectClip(new RectangleF(-10000.0f, top, 20000.0f, bottom - top));
+            draw();
+            _g.Restore(saved);
+        }
+
+        // Speaker on a 24-unit grid: waves fade and grow in with the level; slash01 draws the mute stroke.
+        public void DrawVolumeLevelIcon(float cx, float cy, float sizeDip, float level01, float slash01, Color color)
+        {
+            if (_g == null) return;
+            float u = sizeDip / 24.0f;
+            PointF At(float x, float y) => new(cx + (x - 12.0f) * u, cy + (y - 12.0f) * u);
+            float slash = Math.Clamp(slash01, 0.0f, 1.0f);
+            PointF from = At(2.0f, 3.0f);
+            PointF to = At(2.0f + 17.0f * slash, 3.0f + 18.0f * slash);
+
+            var saved = _g.Save();
+            if (slash > 0.05f)
+            {
+                // Leave a gap around the slash so it stays readable over the speaker.
+                using var gap = new GraphicsPath();
+                gap.AddLine(from, to);
+                using var wide = new Pen(Color.Black, 5.0f * u);
+                gap.Widen(wide);
+                using var cut = new Region(gap);
+                _g.ExcludeClip(cut);
+            }
+            var body = new[] { At(2.5f, 9), At(6, 9), At(11, 4.5f), At(11, 19.5f), At(6, 15), At(2.5f, 15) };
+            _paintBrush.Color = ApplyOpacity(color);
+            _g.FillPolygon(_paintBrush, body);
+            using (var edge = new Pen(ApplyOpacity(color), 1.4f * u) { LineJoin = LineJoin.Round })
+                _g.DrawPolygon(edge, body);
+            _g.Restore(saved);
+
+            for (int i = 0; i < 3; ++i)
+            {
+                float shown = Math.Clamp((level01 - i / 3.0f) / 0.12f, 0.0f, 1.0f);
+                if (shown <= 0.01f) continue;
+                float radius = (3.3f + 3.4f * i) * u * (0.75f + 0.25f * shown);
+                using var wave = new Pen(ApplyOpacity(Color.FromArgb((int)(color.A * shown), color)), 1.9f * u)
+                    { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                PointF c = At(11.2f, 12.0f);
+                _g.DrawArc(wave, c.X - radius, c.Y - radius, radius * 2.0f, radius * 2.0f, -42.0f, 84.0f);
+            }
+            if (slash > 0.05f)
+            {
+                using var line = new Pen(ApplyOpacity(color), 1.9f * u) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                _g.DrawLine(line, from, to);
+            }
+        }
+
+        // Sun whose core and rays grow, turning slightly, as the brightness rises.
+        public void DrawBrightnessLevelIcon(float cx, float cy, float sizeDip, float level01, Color color)
+        {
+            if (_g == null) return;
+            float u = sizeDip / 24.0f;
+            float core = (3.0f + 1.6f * level01) * u;
+            FillCircle(cx, cy, core, color);
+            float inner = core + 2.4f * u;
+            float outer = inner + (0.2f + 3.0f * level01) * u;
+            using var ray = new Pen(ApplyOpacity(color), 1.9f * u) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            for (int i = 0; i < 8; ++i)
+            {
+                float angle = (i * 45.0f + level01 * 45.0f) * MathF.PI / 180.0f;
+                float dx = MathF.Cos(angle), dy = MathF.Sin(angle);
+                _g.DrawLine(ray, cx + dx * inner, cy + dy * inner, cx + dx * outer, cy + dy * outer);
+            }
+        }
+
         // Idle indicator: three dots that breathe and morph between circle,
         // squircle and diamond, exactly the kind of motion the site's HUD uses.
         public void DrawMorphingDots(float rightCenterX, float cy, float timeSec, Color color, int count = 3, float spacing = 6.4f)

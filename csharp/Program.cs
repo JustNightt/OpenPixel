@@ -811,6 +811,7 @@ namespace OpenPixel
                 moving |= _state.PillHeightSpring.Step(dt, in pillMorphSpec, speed, red);
                 _state.ToastSpring.SetTarget(_state.ToastActive ? 100.0f : 0.0f, red);
                 moving |= _state.ToastSpring.Step(dt, in SpringPresets.Fade, speed, red);
+                moving |= _state.StepVolumeAndBrightness(dt, speed, red);
                 moving |= _state.IsThemeBlending;
 
                 float hoverLerp = red ? 1.0f : 1.0f - MathF.Exp(-dt * 12.0f * speed);
@@ -2528,6 +2529,26 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                               WindowsSystemHooks.ScaleDdcBrightness(100.0f, 20, 120) == 120;
             Check("Display Brightness: WMI/DDC read works & DDC/CI scales strictly into [minB..maxB]",
                   ddcScaleOk && (brReadOk ? (liveBr >= 0.0f && liveBr <= 100.0f) : true));
+
+            var lv = new GlobalAppState { MasterVolume = 80.0f };
+            lv.VolumeLevel.Snap(0.2f);
+            bool gliding = lv.StepVolumeAndBrightness(0.016f, 1.0f, false) && lv.VolumeLevel.Value > 0.2f && lv.VolumeLevel.Value < 0.8f;
+            for (int i = 0; i < 60; i++) lv.StepVolumeAndBrightness(0.016f, 1.0f, false);
+            bool arrived = lv.VolumeLevel.Value == 0.8f;
+            lv.MasterOutputMuted = true;
+            lv.StepVolumeAndBrightness(0.016f, 1.0f, true);
+            Check("Volume level glides between steps, settles exactly, and snaps to mute with Reduce Motion",
+                  gliding && arrived && lv.VolumeLevel.Value == 0.0f);
+
+            var unfold = new GlobalAppState { MasterVolume = 80.0f, MasterOutputMuted = true, ToastActive = true };
+            unfold.VolumeLevel.Snap(0.8f);
+            unfold.ToastSpring.Value = 30.0f;
+            unfold.StepVolumeAndBrightness(0.016f, 1.0f, false);
+            bool held = unfold.VolumeLevel.Value == 0.8f;
+            unfold.ToastSpring.Value = 100.0f;
+            unfold.StepVolumeAndBrightness(0.016f, 1.0f, false);
+            Check("Volume level waits for the popup to unfold before animating",
+                  held && unfold.VolumeLevel.Value < 0.8f);
 
             var parsedLrc = WindowsSystemHooks.ParseLrcLyrics("[00:12.50] First line\n[00:25.00] Second line");
             Check("WinRT SMTC & LRCLIB LRC Parser: Parses [mm:ss.xx] timestamps in order",

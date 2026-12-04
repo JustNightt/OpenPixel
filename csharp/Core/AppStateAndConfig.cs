@@ -496,6 +496,24 @@ namespace OpenPixel.Core
         public readonly Spring PillWidthSpring = new(DipMetrics.PillW);
         public readonly Spring PillHeightSpring = new(DipMetrics.PillH);
         public readonly Spring ToastSpring = new(0.0f);
+        // Volume and brightness as drawn (0..1); they glide toward the real levels below.
+        public readonly Spring VolumeLevel = new(0.5f);
+        public readonly Spring BrightnessLevel = new(0.8f);
+        public readonly Spring MuteSlash = new(0.0f); // how much of the speaker's slash is drawn
+
+        public bool StepVolumeAndBrightness(float dt, float speed, bool reduceMotion)
+        {
+            // A popup that is still unfolding keeps the old level, so the change plays where it can be seen.
+            if (!ToastActive || (ToastSpring.Value >= 90.0f && SlimIdleSpring.Value <= 20.0f))
+            {
+                VolumeLevel.SetTarget(MasterOutputMuted ? 0.0f : MasterVolume / 100.0f, reduceMotion);
+                BrightnessLevel.SetTarget(MonitorBrightness / 100.0f, reduceMotion);
+                MuteSlash.SetTarget(VolumeLevel.Target <= 0.0f ? 1.0f : 0.0f, reduceMotion);
+            }
+            return VolumeLevel.StepExponential(dt, 18.0f, speed, reduceMotion) |
+                   MuteSlash.StepExponential(dt, 14.0f, speed, reduceMotion) |
+                   BrightnessLevel.StepExponential(dt, 18.0f, speed, reduceMotion);
+        }
 
         // Smooth Hover Alphas (key -> 0..1)
         public readonly Dictionary<string, float> HoverAlphas = new();
