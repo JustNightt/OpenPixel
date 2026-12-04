@@ -819,6 +819,9 @@ namespace OpenPixel.UI
         private TaskbarHoverPopupForm _hoverPopup;
         private string _lastHoverKey = "";
         private bool _trayExpanded;
+        private float _chevronCenterX;
+        private TrayOverflowPopupForm _trayPopup;
+        private bool _trayOpening;
         private long _lastAnimMs;
         private long _lastPaintMs;
         private bool _paintPending;
@@ -1304,6 +1307,7 @@ namespace OpenPixel.UI
             _hoverZones.Add((chevron, _trayExpanded ? "Hide extra tray icons" : "Show hidden icons", null));
             _renderer.DrawTextStr(_trayExpanded ? "\u203A" : "\u2039", chevron, 15.0f, true, theme.TextMuted, hAlign: StringAlignment.Center);
             _renderer.AddHitRegion("tb-overflow", chevron, ToggleTrayOverflow);
+            _chevronCenterX = chevron.X + chevron.Width / 2;
             cursor += 24;
 
             // Status cluster: Wi-Fi / Ethernet, volume, battery -> Native Windows Quick Settings (Win+A)
@@ -1391,6 +1395,17 @@ namespace OpenPixel.UI
 
         private void ToggleTrayOverflow()
         {
+            // Windows 11 popup: clicking the bar light-dismisses the native flyout first, so a popup
+            // that closed a moment ago counts as open and this click just closes it.
+            if (_trayPopup != null && (_trayPopup.Visible || Environment.TickCount64 - _trayPopup.LastClosedMs < 400))
+            {
+                _trayPopup.Dismiss(true);
+                _trayExpanded = false;
+                RenderNow();
+                return;
+            }
+            if (_trayOpening) return;
+
             _trayExpanded = !_trayExpanded;
             RenderNow();
             if (_trayExpanded)
@@ -1406,9 +1421,49 @@ namespace OpenPixel.UI
                         Win32Layered.ShowWindow(overflow, 4);
                         SetForegroundWindow(overflow);
                     }
+                    else
+                    {
+                        OpenWin11TrayOverflow();
+                    }
                 }
                 catch { }
             }
+        }
+
+        private void OpenWin11TrayOverflow()
+        {
+            Rectangle monitor = TargetMonitor().Bounds;
+            int anchorX = Left + (int)_chevronCenterX;
+            int bottomY = monitor.Bottom - BarHeight - BottomMargin - 8;
+            _trayOpening = true;
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                IntPtr flyout = IntPtr.Zero;
+                Rectangle bounds = Rectangle.Empty;
+                List<TrayOverflowItem> items = null;
+                try { flyout = TrayOverflow.Open(anchorX, bottomY, monitor, out bounds, out items); }
+                catch { }
+                try
+                {
+                    BeginInvoke(() =>
+                    {
+                        _trayOpening = false;
+                        if (flyout == IntPtr.Zero)
+                        {
+                            _trayExpanded = false;
+                            RenderNow();
+                            return;
+                        }
+                        if (_trayPopup == null || _trayPopup.IsDisposed)
+                        {
+                            _trayPopup = new TrayOverflowPopupForm();
+                            _trayPopup.Dismissed += () => { _trayExpanded = false; RenderNow(); };
+                        }
+                        _trayPopup.ShowFor(flyout, bounds, items);
+                    });
+                }
+                catch { _trayOpening = false; }
+            });
         }
 
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -1768,6 +1823,7 @@ namespace OpenPixel.UI
                 _dragHoverTimer.Dispose();
                 _hoverPopup?.Dispose();
                 _startMenu?.Dispose();
+                _trayPopup?.Dispose();
                 _renderer.Dispose();
             }
             base.Dispose(disposing);
