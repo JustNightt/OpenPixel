@@ -190,6 +190,7 @@ namespace OpenPixel.Services
         {
             try { StopScreenRecording(state); } catch { }
             try { CoreAudioInterop.Shutdown(); } catch { }
+            try { _brightnessWatcher?.Dispose(); _brightnessWatcher = null; } catch { }
             try { _lyricsCts?.Cancel(); } catch { }
             try
             {
@@ -769,18 +770,72 @@ namespace OpenPixel.Services
             lock (state.SyncRoot)
             {
                 state.MonitorBrightness = clamped;
-                if (showPopup && !state.IslandOpen)
-                {
-                    state.ToastPopupType = TopPopupType.Brightness;
-                    state.ToastProgress01 = clamped / 100.0f;
-                    state.ToastTitle = $"{(int)clamped}%";
-                    state.ToastSubtitle = "Brightness";
-                    state.ToastAccent = Color.FromArgb(255, 239, 237, 232);
-                    state.ToastIsReminder = false;
-                    state.ToastActive = true;
-                    state.ToastExpireMs = ConfigManager.GetTickMs() + 2200;
-                }
+                if (showPopup && !state.IslandOpen) ShowBrightnessToastLocked(state, clamped);
             }
+        }
+
+        private static void ShowBrightnessToastLocked(GlobalAppState state, float level)
+        {
+            state.ToastPopupType = TopPopupType.Brightness;
+            state.ToastProgress01 = level / 100.0f;
+            state.ToastTitle = $"{(int)level}%";
+            state.ToastSubtitle = "Brightness";
+            state.ToastAccent = Color.FromArgb(255, 239, 237, 232);
+            state.ToastIsReminder = false;
+            state.ToastActive = true;
+            state.ToastExpireMs = ConfigManager.GetTickMs() + 2200;
+        }
+
+        private static ManagementEventWatcher _brightnessWatcher;
+        private static long _brightnessWrittenMs = -10_000;
+
+        // Laptop brightness keys never reach a keyboard hook; the panel driver reports the new level over WMI.
+        internal static void StartBrightnessKeyWatcher(GlobalAppState state)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    var watcher = new ManagementEventWatcher("root/wmi", "SELECT * FROM WmiMonitorBrightnessEvent");
+                    watcher.EventArrived += (_, e) =>
+                    {
+                        try { OnPanelBrightnessChanged(state, Convert.ToSingle(e.NewEvent["Brightness"])); } catch { }
+                    };
+                    watcher.Start();
+                    _brightnessWatcher = watcher;
+                }
+                catch { } // desktops have no WMI-controlled panel
+            });
+        }
+
+        // ponytail: WMI does not say who changed the level, so dimming by Windows itself
+        // (idle, ambient light sensor) shows the popup too.
+        internal static void OnPanelBrightnessChanged(GlobalAppState state, float level)
+        {
+            lock (BrightnessLock)
+            {
+                // Our own writes echo back here and must not pop up or rewind a slider drag.
+                if (_brightnessWriting || ConfigManager.GetTickMs() - _brightnessWrittenMs < 500) return;
+                _brightnessWriteCount++; // drops a slower read that is still in flight
+            }
+            lock (state.SyncRoot)
+            {
+                state.MonitorBrightness = level;
+                state.BrightnessSupported = true;
+                if (state.Settings.VolumeInIsland && !state.IslandOpen) ShowBrightnessToastLocked(state, level);
+            }
+            NotifyUiWake();
+        }
+
+        // With the Windows popup hidden, a volume key pressed at 0% or 100% changes nothing,
+        // so no audio callback would answer it.
+        internal static void ShowVolumeKeyPopup(GlobalAppState state)
+        {
+            lock (state.SyncRoot)
+            {
+                if (!state.IslandOpen) ShowVolumeToastLocked(state, state.MasterVolume, state.MasterOutputMuted);
+            }
+            NotifyUiWake();
         }
 
         private static readonly object BrightnessLock = new();
@@ -806,7 +861,12 @@ namespace OpenPixel.Services
                     (Screen Target, float Level) next;
                     lock (BrightnessLock)
                     {
-                        if (_brightnessWanted is not { } wanted) { _brightnessWriting = false; return; }
+                        if (_brightnessWanted is not { } wanted)
+                        {
+                            _brightnessWrittenMs = ConfigManager.GetTickMs();
+                            _brightnessWriting = false;
+                            return;
+                        }
                         next = wanted;
                         _brightnessWanted = null;
                     }

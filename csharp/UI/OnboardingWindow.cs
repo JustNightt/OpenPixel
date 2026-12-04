@@ -653,7 +653,7 @@ namespace OpenPixel.UI
             // 4. Volume in the island (default ON)
             DrawToggleRow(
                 "Volume in the island",
-                "Shows the volume level in the island and hides the Windows volume popup.",
+                "Shows volume and brightness in the island and hides the Windows popup.",
                 padX, ref y, contentW,
                 s.VolumeInIsland, "extra-volume",
                 textPrimary, textSecondary,

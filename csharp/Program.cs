@@ -173,6 +173,10 @@ namespace OpenPixel
                 bool prevDesktop = _state.IsDesktopForeground;
                 WindowsSystemHooks.Tick10HzTelemetryAndSensors(_state);
                 WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
+                // Windows keeps its own popup whenever ours cannot be seen.
+                bool replaceOsd = _state.Settings.VolumeInIsland && !_state.IslandHidden;
+                if (replaceOsd) AuxiliaryWindows.SpawnTaskbarWatchdogProcess(); // restores it if we are killed
+                NativeOsd.SetHidden(replaceOsd);
                 TelemetryMs += Stopwatch.GetElapsedTime(profStart).TotalMilliseconds;
                 ++TelemetryTicks;
                 bool windowStateChanged = prevFs != _state.IsFullscreenGameActive ||
@@ -253,6 +257,7 @@ namespace OpenPixel
                     StartAnimTimer();
             };
             _telemetryTimer.Start();
+            WindowsSystemHooks.StartBrightnessKeyWatcher(_state);
 
             _oneHzTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _oneHzTimer.Tick += (_, _) =>
@@ -1599,6 +1604,8 @@ namespace OpenPixel
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             StopAnimTimer();
+            _telemetryTimer?.Stop();
+            NativeOsd.SetHidden(false);
             Win32Layered.RemoveClipboardFormatListener(Handle);
             Win32Layered.UnregisterHotKey(Handle, HK_OPEN_ISLAND);
             Win32Layered.UnregisterHotKey(Handle, HK_PLAY_PAUSE);
@@ -2106,6 +2113,7 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                     }
                     catch { }
                     AuxiliaryWindows.RestoreWindowsNativeTaskbar();
+                    NativeOsd.SetHidden(false);
                     return 0;
                 }
                 if (args[i] == "--self-test")
@@ -2549,6 +2557,12 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             unfold.StepVolumeAndBrightness(0.016f, 1.0f, false);
             Check("Volume level waits for the popup to unfold before animating",
                   held && unfold.VolumeLevel.Value < 0.8f);
+
+            var keys = new GlobalAppState();
+            WindowsSystemHooks.OnPanelBrightnessChanged(keys, 40.0f);
+            Check("Brightness keys pop up the island, and only explorer's untitled no-activate island is hidden",
+                  keys.ToastActive && keys.ToastPopupType == TopPopupType.Brightness && keys.MonitorBrightness == 40.0f &&
+                  NativeOsd.IsPopupWindow(0, 0x08200088) && !NativeOsd.IsPopupWindow(0, 0x00200088) && !NativeOsd.IsPopupWindow(12, 0x08200088));
 
             var parsedLrc = WindowsSystemHooks.ParseLrcLyrics("[00:12.50] First line\n[00:25.00] Second line");
             Check("WinRT SMTC & LRCLIB LRC Parser: Parses [mm:ss.xx] timestamps in order",

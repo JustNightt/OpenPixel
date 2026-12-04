@@ -394,6 +394,10 @@ namespace OpenPixel.UI
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            // vkCode is the first field of the struct; 0xAE/0xAF are the volume down/up keys.
+            if (nCode >= 0 && wParam.ToInt32() == WM_KEYDOWN && Marshal.ReadInt32(lParam) is 0xAE or 0xAF)
+                MarshalToUi(() => WindowsSystemHooks.ShowVolumeKeyPopup(_state));
+
             if (nCode >= 0 && _state.Settings.RadialConverterEnabled)
             {
                 int msg = wParam.ToInt32();
