@@ -1138,11 +1138,12 @@ namespace OpenPixel.UI
                 int maxFitApps = Math.Max(4, Math.Min(16, (monitor.Width - 440) / 46));
                 _cachedDockApps = TaskbarApps.DockItems(maxFitApps);
             }
-            List<TrayIcon> tray = PinnedTrayIcons(_cachedTray);
-            int trayCount = tray.Count;
+            List<TrayIcon> tray = TrayBarLayout(_cachedTray, out int trayGap);
+            float trayWidth = Animate("tray-width", (tray.Count + (trayGap >= 0 ? 1 : 0)) * TraySlot);
             List<TaskbarApp> dockApps = _cachedDockApps;
 
-            int width = MeasureWidth(dockApps.Count, trayCount);
+            // Even steps, so the centred bar does not shimmer by a pixel while the tray resizes.
+            int width = MeasureWidth(dockApps.Count, 0) + 2 * (int)MathF.Round(trayWidth * 0.5f);
             int x = monitor.Left + (monitor.Width - width) / 2;
             int slideOffset = (int)MathF.Round(_hideSlide01 * (BarHeight + 2));
             int y = monitor.Bottom - BarHeight - BottomMargin + slideOffset;
@@ -1317,31 +1318,7 @@ namespace OpenPixel.UI
             _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(40, 255, 255, 255), 1.0f);
             cursor += 1 + 8;
 
-            // Overflow chevron (hidden icons), then the icons the user keeps on the bar
-            var chevron = new RectangleF(cursor, cy - 12, 22, 24);
-            _chevron = chevron;
-            bool trayOpen = _trayFlyout is { Visible: true };
-            float chevHov = Animate("tb-chev", trayOpen || _renderer.IsHovered(chevron, _mouseX, _mouseY) ? 1.0f : 0.0f);
-            if (chevHov > 0.01f) _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(34 * chevHov), 255, 255, 255));
-            if (!trayOpen) _hoverZones.Add((chevron, "Show hidden icons", null));
-            float tip0 = cy + (trayOpen ? 2.5f : -2.5f), arm = cy + (trayOpen ? -2.5f : 2.5f);
-            _renderer.DrawLine(chevron.X + 6.5f, arm, chevron.X + 11, tip0, theme.TextPrimary, 1.6f);
-            _renderer.DrawLine(chevron.X + 11, tip0, chevron.X + 15.5f, arm, theme.TextPrimary, 1.6f);
-            _renderer.AddHitRegion("tb-overflow", chevron, ToggleTrayOverflow);
-            cursor += 24;
-
-            for (int i = 0; i < trayCount; ++i)
-            {
-                TrayIcon icon = tray[i];
-                var zone = new RectangleF(cursor, cy - 13, 26, 26);
-                float iconHover = Animate($"tray-{i}", _renderer.IsHovered(zone, _mouseX, _mouseY) ? 1.0f : 0.0f);
-                if (iconHover > 0.01f) _renderer.FillRoundedRect(zone, 7, Color.FromArgb((int)(34 * iconHover), 255, 255, 255));
-                TrayIcons.Draw(g, icon, new RectangleF(zone.X + 4.5f, zone.Y + 4.5f, 17, 17));
-                _trayZones.Add((zone, icon));
-                string tip = icon.Tip.Split('\n')[0].Trim();
-                if (tip.Length > 0) _hoverZones.Add((zone, tip, null));
-                cursor += 26;
-            }
+            DrawTray(ref cursor, cy, theme, tray, trayGap, trayWidth);
 
             // Status cluster: Wi-Fi / Ethernet, volume, battery -> Native Windows Quick Settings (Win+A)
             RefreshNetworkState();
