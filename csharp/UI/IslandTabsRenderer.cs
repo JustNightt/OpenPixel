@@ -1515,9 +1515,11 @@ namespace OpenPixel.UI
                         ? (float)(state.Media.PositionSec / state.Media.DurationSec) : 0.0f;
                     RenderProgressBar(r, state, L + 22.0f, top + 124.0f, progW, prog, musicTheme, timeSec);
                     Color timeCol = Color.FromArgb(205, musicInk.R, musicInk.G, musicInk.B);
-                    r.DrawTextStr(FormatTimeSec(state.Media.PositionSec), new RectangleF(L + 22.0f, top + 139.0f - 10.0f, 48.0f, 18), 11.2f, false, timeCol, mono: true);
+                    // Centre of the row under the seek bar, low enough to clear its 14-16 DIP handle.
+                    float ctlY = top + 149.0f;
+                    r.DrawTextStr(FormatTimeSec(state.Media.PositionSec), new RectangleF(L + 22.0f, ctlY - 10.0f, 52.0f, 18), 11.2f, false, timeCol, mono: true);
                     double remain = Math.Max(0.0, state.Media.DurationSec - state.Media.PositionSec);
-                    r.DrawTextStr("-" + FormatTimeSec(remain), new RectangleF(L + width - 70.0f, top + 139.0f - 10.0f, 48.0f, 18), 11.2f, false, timeCol, mono: true, hAlign: StringAlignment.Far);
+                    r.DrawTextStr("-" + FormatTimeSec(remain), new RectangleF(L + width - 86.0f, ctlY - 10.0f, 64.0f, 18), 11.2f, false, timeCol, mono: true, hAlign: StringAlignment.Far);
 
                     // volume + Loop + Lyrics + Palette cleanly laid out in the bottom control bar
                     // (completely below the top tab bar so nothing ever overlaps Settings gear or tabs!)
@@ -1525,21 +1527,21 @@ namespace OpenPixel.UI
                     if (isLocalMedia && state.ShowLyricsInIsland) state.ShowLyricsInIsland = false;
 
                     float vx = L + 74.0f;
-                    var muteBtn = new RectangleF(vx - 3.0f, top + 128.0f, 24.0f, 22.0f);
+                    var muteBtn = new RectangleF(vx - 3.0f, ctlY - 11.0f, 24.0f, 22.0f);
                     float muteHov = EaseHover(state, "m-mute", r.IsHovered(muteBtn, state.PointerDipX, state.PointerDipY));
                     bool muted = state.MasterOutputMuted;
                     float level = muted ? 0.0f : Math.Clamp(state.MasterVolume / 100.0f, 0.0f, 1.0f);
                     r.DrawLucideIcon(level <= 0.001f ? "volume-x" : level > 0.5f ? "volume-2" : "volume1",
-                        vx + 9.0f, top + 139.0f, 15.0f,
+                        vx + 9.0f, ctlY, 15.0f,
                         Color.FromArgb((int)((0.78f + 0.22f * muteHov) * 255), musicInk.R, musicInk.G, musicInk.B));
                     Color sliderCol = ResolveMusicSliderColor(state, theme);
-                    var volTrack = new RectangleF(vx + 24.0f, top + 130.0f, 76.0f, 18.0f);
+                    var volTrack = new RectangleF(vx + 24.0f, ctlY - 9.0f, 76.0f, 18.0f);
                     float vk = EaseHover(state, "m-vol", r.IsHovered(volTrack, state.PointerDipX, state.PointerDipY));
                     float vh = 3.2f + 3.0f * vk;
-                    r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, 76.0f, vh), vh * 0.5f,
+                    r.FillRoundedRect(new RectangleF(vx + 24.0f, ctlY - vh * 0.5f, 76.0f, vh), vh * 0.5f,
                         Color.FromArgb(62, 255, 255, 255));
                     if (level > 0.0f)
-                        r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, Math.Max(vh, 76.0f * level), vh), vh * 0.5f, sliderCol);
+                        r.FillRoundedRect(new RectangleF(vx + 24.0f, ctlY - vh * 0.5f, Math.Max(vh, 76.0f * level), vh), vh * 0.5f, sliderCol);
                     r.AddHitRegion("m-vol", volTrack, null, normX => WindowsSystemHooks.SetMasterVolume(state, normX * 100.0f, showPopup: false));
                     r.AddHitRegion("m-mute", muteBtn, () => WindowsSystemHooks.ToggleMasterOutputMute(state, showPopup: false));
 
@@ -1547,7 +1549,7 @@ namespace OpenPixel.UI
                     bool loopOn = state.MediaLoopEnabled;
                     string loopLabel = loopOn ? "\u21BB On" : "\u21BB Loop";
                     float loopW = MeasureButtonWidth(r, state, loopLabel, 10.0f, true, 18.0f, 56.0f, 108.0f);
-                    var loopBtn = new RectangleF(volTrack.Right + 10.0f, top + 128.0f, loopW, 22.0f);
+                    var loopBtn = new RectangleF(volTrack.Right + 10.0f, ctlY - 11.0f, loopW, 22.0f);
                     float loopHov = EaseHover(state, "m-loop", r.IsHovered(loopBtn, state.PointerDipX, state.PointerDipY));
                     r.FillRoundedRect(loopBtn, 11.0f, loopOn
                         ? musicInk
@@ -1559,7 +1561,7 @@ namespace OpenPixel.UI
                     // Palette button (album gradient toggle) positioned in the bottom control row, clear of the tab bar
                     bool albumBg = s.CardBackground == CardBackgroundMode.AlbumColours;
                     float palX = loopBtn.Right + 8.0f;
-                    var palBtn = new RectangleF(palX, top + 127.0f, 24.0f, 24.0f);
+                    var palBtn = new RectangleF(palX, ctlY - 12.0f, 24.0f, 24.0f);
                     float palHov = EaseHover(state, "m-pal", r.IsHovered(palBtn, state.PointerDipX, state.PointerDipY));
                     if (albumBg)
                     {
@@ -1583,7 +1585,7 @@ namespace OpenPixel.UI
                     // Lyrics button + Fullscreen BetterLyrics button right next to it (hidden for local media files)
                     if (!isLocalMedia)
                     {
-                        var lyrBtn = new RectangleF(palBtn.Right + 6.0f, top + 127.0f, 24.0f, 24.0f);
+                        var lyrBtn = new RectangleF(palBtn.Right + 6.0f, ctlY - 12.0f, 24.0f, 24.0f);
                         r.FillRoundedRect(lyrBtn, 8.0f, state.ShowLyricsInIsland ? sliderCol : Color.FromArgb(28, musicInk.R, musicInk.G, musicInk.B));
                         r.DrawLucideIcon("message-circle", lyrBtn.X + 12.0f, lyrBtn.Y + 12.0f, 13.0f,
                             state.ShowLyricsInIsland ? ThemeSpec.AdaptiveInkForBackground(sliderCol) : musicInk);
@@ -1594,7 +1596,7 @@ namespace OpenPixel.UI
                         });
 
                         // Built-in Fullscreen BetterLyrics button right next to Lyrics
-                        var fsBtn = new RectangleF(lyrBtn.Right + 6.0f, top + 127.0f, 24.0f, 24.0f);
+                        var fsBtn = new RectangleF(lyrBtn.Right + 6.0f, ctlY - 12.0f, 24.0f, 24.0f);
                         bool fsOpen = FullscreenLyricsForm.IsOpen;
                         r.FillRoundedRect(fsBtn, 8.0f, fsOpen ? sliderCol : Color.FromArgb(28, musicInk.R, musicInk.G, musicInk.B));
                         r.DrawLucideIcon("maximize", fsBtn.X + 12.0f, fsBtn.Y + 12.0f, 12.5f,
@@ -1606,7 +1608,7 @@ namespace OpenPixel.UI
                     {
                         // Seamless, box-free lyrics directly on the unified Music card gradient
                         // with smooth top & bottom opacity fade so lines appear/dissolve out of nowhere.
-                        float lyrY = top + 154.0f;
+                        float lyrY = ctlY + 15.0f;
                         float lyrH = 136.0f;
                         var lyrBox = new RectangleF(bodyLeft - 4.0f, lyrY, bodyW + 8.0f, lyrH);
 
