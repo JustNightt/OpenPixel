@@ -2694,6 +2694,21 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                                   == "Microsoft.Web.WebView2.WinForms";
             Check("Embedded web view engine ships with the app (WebView2)", webViewShipped);
 
+            // Custom taskbar + Start menu mirror the real Windows taskbar.
+            TaskbarApps.Refresh();
+            using (var taskbarProbe = new BottomTaskbarForm(state))
+            {
+                bool taskbarOk = true;
+                try
+                {
+                    taskbarProbe.Show();
+                    taskbarProbe.RenderNow();
+                }
+                catch { taskbarOk = false; }
+                taskbarProbe.Hide();
+                Check("Custom bottom taskbar renders the synced pinned + running app list without crashing", taskbarOk);
+            }
+
             // A Shell_NotifyIcon packet (NIM_ADD with message, icon and tip) shows up in the tray.
             using (var owner = new Form())
             {
@@ -2708,21 +2723,6 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 TrayIcons.Apply(packet);
                 Check("Tray host records and removes Shell_NotifyIcon icons",
                     added && !TrayIcons.Snapshot().Any(i => i.Id == 7 && i.Tip == "probe"));
-            }
-
-            // Custom taskbar + Start menu mirror the real Windows taskbar.
-            TaskbarApps.Refresh();
-            using (var taskbarProbe = new BottomTaskbarForm(state))
-            {
-                bool taskbarOk = true;
-                try
-                {
-                    taskbarProbe.Show();
-                    taskbarProbe.RenderNow();
-                }
-                catch { taskbarOk = false; }
-                taskbarProbe.Hide();
-                Check("Custom bottom taskbar renders the synced pinned + running app list without crashing", taskbarOk);
             }
             using (var startProbe = new StartMenuForm(state))
             {
