@@ -73,7 +73,8 @@ Configuration and runtime state live under `%LOCALAPPDATA%\OpenPixel\`
 
 - Video decoding needs codecs installed in Windows; unsupported files fall back
   to the gradient backdrop instead of crashing.
-- Tray-icon enumeration is cross-process and may fail on some shells; the status
-  cluster is hidden rather than stubbed.
+- Tray icons are collected from `Shell_NotifyIcon` traffic by a hidden
+  `Shell_TrayWnd` window. Apps that ignore `TaskbarCreated` appear only after
+  their next update, and cannot be clicked until they re-send their callback.
 - Numeric taskbar badges are only shown from real notification state, which
   requires user consent; otherwise they are omitted.

@@ -2708,6 +2708,28 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 taskbarProbe.Hide();
                 Check("Custom bottom taskbar renders the synced pinned + running app list without crashing", taskbarOk);
             }
+
+            var pins = new List<string> { "a", "b" };
+            BottomTaskbarForm.MoveTrayPin(pins, "c", true, "b");
+            BottomTaskbarForm.MoveTrayPin(pins, "a", true);
+            BottomTaskbarForm.MoveTrayPin(pins, "c", false);
+            Check("Tray icons can be dragged onto the bar, reordered and hidden", string.Join(",", pins) == "b,a");
+
+            // A Shell_NotifyIcon packet (NIM_ADD with message, icon and tip) shows up in the tray.
+            using (var owner = new Form())
+            {
+                var packet = new byte[960];
+                void Put(int at, uint value) => BitConverter.GetBytes(value).CopyTo(packet, at);
+                Put(12, (uint)owner.Handle.ToInt64()); Put(16, 7); Put(20, 0x01 | 0x02 | 0x04);
+                Put(24, 0x8001); Put(28, (uint)SystemIcons.Application.Handle.ToInt64());
+                System.Text.Encoding.Unicode.GetBytes("probe").CopyTo(packet, 32);
+                TrayIcons.Apply(packet);
+                bool added = TrayIcons.Snapshot().Any(i => i.Id == 7 && i.Tip == "probe" && i.CallbackMessage == 0x8001);
+                Put(4, 2); // NIM_DELETE
+                TrayIcons.Apply(packet);
+                Check("Tray host records and removes Shell_NotifyIcon icons",
+                    added && !TrayIcons.Snapshot().Any(i => i.Id == 7 && i.Tip == "probe"));
+            }
             using (var startProbe = new StartMenuForm(state))
             {
                 bool startOk = true;
@@ -2720,6 +2742,14 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 startProbe.Close();
                 Check("Animated custom Start menu opens and renders cleanly", startOk);
             }
+
+            var grouped = new List<TaskbarApp> { new() { Label = "Firefox", LaunchPath = "Firefox.lnk" } };
+            TaskbarApps.Place(grouped, 1, 10, "firefox", "A - Mozilla Firefox", false);
+            TaskbarApps.Place(grouped, 2, 10, "firefox", "B - Mozilla Firefox", true);
+            TaskbarApps.Place(grouped, 3, 11, "notepad", "one.txt - Notepad", false);
+            TaskbarApps.Place(grouped, 4, 12, "notepad", "two.txt - Notepad", false);
+            Check("Taskbar keeps one button per app holding all of its windows",
+                grouped.Count == 2 && grouped[0].Windows.Count == 2 && grouped[0].IsActive && grouped[1].Windows.Count == 2);
 
             // 5. Closeable Spacious 13-Category Settings Window & Memory Footprint
                 Check("Settings contains all 13 OpenPixel categories (General..About)",
