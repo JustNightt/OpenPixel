@@ -140,8 +140,22 @@ namespace OpenPixel.UI
             }
 
             // Normal home-screen / Always-On pill stays full original size (248x40).
-            // ONLY the slim idling strip over apps (slimT == 1) keeps original length (154) with 50% slimmer thickness (2.75 DIP).
-            float pillBaseW = normalPillW + (154.0f - normalPillW) * slimT;
+            // ONLY the slim idling strip over apps (slimT == 1) uses customizable idle length (0% = completely hidden).
+            float idleLenFactor = Math.Clamp(s.IdleNotchLengthPercent / 100.0f, 0.0f, 1.5f);
+            bool hideIdleCompletely = idleLenFactor <= 0.01f && slimT > 0.90f &&
+                                      !state.IslandOpen && !state.ToastActive && !state.Sensors.MicActive &&
+                                      !state.IsRecordingScreen && !state.ObsRecordingActive;
+            if (hideIdleCompletely)
+            {
+                outLeft = (canvasW - 10.0f) * 0.5f;
+                outTop = -24.0f;
+                outW = 0.0f;
+                outH = 0.0f;
+                outRadius = 0.0f;
+                return;
+            }
+            float idleBaseW = idleLenFactor <= 0.01f ? 48.0f : (154.0f * idleLenFactor);
+            float pillBaseW = normalPillW + (idleBaseW - normalPillW) * slimT;
             float notchGrow = state.ToastActive ? 1.0f : (1.0f + 0.07f * notchT);
             float targetPillW = pillBaseW * (s.PillSizePercent / 100.0f) * notchGrow;
             float normalPillH = DipMetrics.PillH * (s.PillSizePercent / 100.0f) * notchGrow;
@@ -707,23 +721,30 @@ namespace OpenPixel.UI
                             : state.ToastAccent;
 
                         // Concentric rounded icon tile (gradient 0x50 -> 0x24 + crisp hairline rim)
-                        float baseTile = Math.Min(36.0f, height - 16.0f);
+                        bool isAgentToast = state.ToastPopupType == TopPopupType.AgentNudge;
+                        bool isNotchAiToast = isAgentToast && IsNotchAiName(state.ToastAppName);
+                        float baseTile = isAgentToast
+                            ? Math.Min(40.0f, height - 10.0f)
+                            : Math.Min(36.0f, height - 16.0f);
                         float tileSz = baseTile * tileScale;
                         float tileCx = left + 10.0f + baseTile * 0.5f;
                         var tileRect = new RectangleF(tileCx - tileSz * 0.5f, cy - tileSz * 0.5f, tileSz, tileSz);
-                        float tileR = Math.Max(6.0f, tileSz * 0.32f);
+                        float tileR = Math.Max(6.0f, tileSz * 0.30f);
 
                         r.Opacity = prevOp * toastAlpha * Math.Clamp(tTile * 1.8f, 0.0f, 1.0f);
-                        using (var tilePath = RoundedRectPath(tileRect, tileR))
+                        if (!isAgentToast)
                         {
-                            using var grad = new LinearGradientBrush(
-                                tileRect,
-                                Color.FromArgb(Math.Clamp((int)(88 * r.Opacity), 0, 255), acc.R, acc.G, acc.B),
-                                Color.FromArgb(Math.Clamp((int)(36 * r.Opacity), 0, 255), acc.R, acc.G, acc.B),
-                                90.0f);
-                            r.G.FillPath(grad, tilePath);
-                            using var rimPen = new Pen(Color.FromArgb(Math.Clamp((int)(120 * r.Opacity), 0, 255), acc.R, acc.G, acc.B), 1.0f);
-                            r.G.DrawPath(rimPen, tilePath);
+                            using (var tilePath = RoundedRectPath(tileRect, tileR))
+                            {
+                                using var grad = new LinearGradientBrush(
+                                    tileRect,
+                                    Color.FromArgb(Math.Clamp((int)(88 * r.Opacity), 0, 255), acc.R, acc.G, acc.B),
+                                    Color.FromArgb(Math.Clamp((int)(36 * r.Opacity), 0, 255), acc.R, acc.G, acc.B),
+                                    90.0f);
+                                r.G.FillPath(grad, tilePath);
+                                using var rimPen = new Pen(Color.FromArgb(Math.Clamp((int)(120 * r.Opacity), 0, 255), acc.R, acc.G, acc.B), 1.0f);
+                                r.G.DrawPath(rimPen, tilePath);
+                            }
                         }
 
                         if (state.ToastPopupType == TopPopupType.Usb)
@@ -736,18 +757,33 @@ namespace OpenPixel.UI
                         }
                         else if (state.ToastPopupType == TopPopupType.AgentNudge)
                         {
-                            // Render the REAL app logo (extracted .exe icon first, then exact brand badge)
-                            Bitmap realIcon = AppIcons.ForAppName(state.ToastAppName);
-                            if (realIcon != null)
+                            if (isNotchAiToast)
                             {
-                                float iconPad = Math.Max(3.0f, tileSz * 0.14f);
-                                var imgRect = new RectangleF(tileRect.X + iconPad, tileRect.Y + iconPad,
-                                    Math.Max(4.0f, tileRect.Width - iconPad * 2.0f), Math.Max(4.0f, tileRect.Height - iconPad * 2.0f));
-                                r.G.DrawImage(realIcon, imgRect);
+                                // Simulated Notch AI alert keeps the green background with the crisp N logo
+                                TryDrawAgentBadge(r, state.ToastAppName, tileRect);
                             }
-                            else if (!TryDrawAgentBadge(r, state.ToastAppName, tileRect))
+                            else
                             {
-                                r.DrawLucideIcon("sparkles", tileCx, cy, 16.5f * tileScale, acc, 1.75f);
+                                // Real app/agent notifications: no colored background box — bigger app logo + tiny status outline
+                                Bitmap realIcon = AppIcons.ForAppName(state.ToastAppName);
+                                if (realIcon != null)
+                                {
+                                    float iconPad = Math.Max(2.0f, tileSz * 0.06f);
+                                    var imgRect = new RectangleF(tileRect.X + iconPad, tileRect.Y + iconPad,
+                                        Math.Max(4.0f, tileRect.Width - iconPad * 2.0f), Math.Max(4.0f, tileRect.Height - iconPad * 2.0f));
+                                    r.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                    r.G.DrawImage(realIcon, imgRect);
+                                }
+                                else if (!TryDrawAgentBadge(r, state.ToastAppName, RectangleF.Inflate(tileRect, -1.5f, -1.5f)))
+                                {
+                                    r.DrawLucideIcon("sparkles", tileCx, cy, 18.0f * tileScale, acc, 1.8f);
+                                }
+                                // Tiny status outline: green = finished, yellow = awaiting input, red = stopped
+                                using (var outlinePath = RoundedRectPath(tileRect, tileR))
+                                using (var outlinePen = new Pen(Color.FromArgb(Math.Clamp((int)(215 * r.Opacity), 0, 255), acc.R, acc.G, acc.B), 1.5f))
+                                {
+                                    r.G.DrawPath(outlinePen, outlinePath);
+                                }
                             }
                         }
                         else // Wifi: smooth sequential expanding arcs inside the concentric tile
@@ -1074,6 +1110,22 @@ namespace OpenPixel.UI
             }
         }
 
+        private static float MeasureButtonWidth(
+            LiquidGlassRenderer r, GlobalAppState state, string text, float fontSizeDip,
+            bool bold, float horizontalPad, float minW, float maxW)
+        {
+            float scale = Math.Clamp(state.Settings.TextScale, 0.85f, 1.5f) *
+                          Math.Clamp(r.TextScaleMultiplier, 0.72f, 2.2f);
+            float measured = minW;
+            try
+            {
+                using var f = UiFonts.Get(Math.Max(7.5f, fontSizeDip * scale), bold, mono: false);
+                measured = r.G.MeasureString(text ?? "", f, int.MaxValue, StringFormat.GenericTypographic).Width + horizontalPad;
+            }
+            catch { }
+            return Math.Clamp(measured, minW, Math.Max(minW, maxW));
+        }
+
         private static void RenderTopTabBar(
             LiquidGlassRenderer r, GlobalAppState state,
             float cardLeft, float cardTop, float cardWidth, ThemeSpec theme, Action onOpenSettings)
@@ -1118,7 +1170,9 @@ namespace OpenPixel.UI
                 Color iconCol = isActive
                     ? theme.TextPrimary
                     : Color.FromArgb(102, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B);
-                r.DrawLucideIcon(icons[idx], cx, tabY, spacing < 18.0f ? 13.0f : 15.0f, iconCol, 1.75f);
+                float tabIconSz = spacing < 18.0f ? 13.0f : 15.0f;
+                if (icons[idx] == "discord") tabIconSz *= 0.82f;
+                r.DrawLucideIcon(icons[idx], cx, tabY, tabIconSz, iconCol, 1.75f);
 
                 if (isActive)
                 {
@@ -1165,6 +1219,21 @@ namespace OpenPixel.UI
             }
         }
 
+        private static bool IsNotchAiName(string appName)
+        {
+            string key = (appName ?? "").Trim().ToLowerInvariant();
+            return key == "notchai" || key == "notch ai" || key.Contains("notchai") || key.Contains("notch ai");
+        }
+
+        private static bool IsAgentStatusColor(Color c)
+        {
+            // Finished green (48,209,88), awaiting input yellow (255,214,10)/(255,159,10), stopped red (255,69,58)
+            bool isGreen = c.R == 48 && c.G == 209 && c.B == 88;
+            bool isYellow = (c.R == 255 && c.G == 214 && c.B == 10) || (c.R == 255 && c.G == 159 && c.B == 10);
+            bool isRed = c.R == 255 && c.G == 69 && c.B == 58;
+            return isGreen || isYellow || isRed;
+        }
+
         // Coding-agent CLIs usually run inside Windows Terminal or as an npm shim, so the
         // shell often has no icon to hand back. Draw their own mark instead of a plain bell.
         private static bool TryDrawAgentBadge(LiquidGlassRenderer r, string appName, RectangleF rect)
@@ -1173,6 +1242,38 @@ namespace OpenPixel.UI
             if (key.Length == 0) return false;
             float cx = rect.X + rect.Width * 0.5f;
             float cy = rect.Y + rect.Height * 0.5f;
+            float rad = Math.Max(6.0f, rect.Width * 0.28f);
+
+            if (IsNotchAiName(key))
+            {
+                // Notch AI: crisp geometric white 'N' mark on a green rounded background
+                using (var bgPath = RoundedRectPath(rect, rad))
+                using (var bgGrad = new LinearGradientBrush(
+                    rect,
+                    Color.FromArgb(Math.Clamp((int)(255 * r.Opacity), 0, 255), 52, 214, 94),
+                    Color.FromArgb(Math.Clamp((int)(255 * r.Opacity), 0, 255), 32, 174, 70),
+                    90.0f))
+                {
+                    r.G.FillPath(bgGrad, bgPath);
+                }
+                float hw = rect.Width * 0.21f;
+                float hh = rect.Height * 0.24f;
+                float stroke = Math.Max(2.2f, rect.Width * 0.085f);
+                using (var nPath = new GraphicsPath())
+                {
+                    nPath.AddLine(cx - hw, cy + hh, cx - hw, cy - hh);
+                    nPath.AddLine(cx - hw, cy - hh, cx + hw, cy + hh);
+                    nPath.AddLine(cx + hw, cy + hh, cx + hw, cy - hh);
+                    using var nPen = new Pen(Color.FromArgb(Math.Clamp((int)(255 * r.Opacity), 0, 255), 255, 255, 255), stroke)
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round,
+                        LineJoin = LineJoin.Round
+                    };
+                    r.G.DrawPath(nPen, nPath);
+                }
+                return true;
+            }
 
             if (key.Contains("claude"))
             {
@@ -1442,15 +1543,17 @@ namespace OpenPixel.UI
                     r.AddHitRegion("m-vol", volTrack, null, normX => WindowsSystemHooks.SetMasterVolume(state, normX * 100.0f, showPopup: false));
                     r.AddHitRegion("m-mute", muteBtn, () => WindowsSystemHooks.ToggleMasterOutputMute(state, showPopup: false));
 
-                    // Loop track pill button
-                    var loopBtn = new RectangleF(volTrack.Right + 10.0f, top + 128.0f, 52.0f, 22.0f);
-                    float loopHov = EaseHover(state, "m-loop", r.IsHovered(loopBtn, state.PointerDipX, state.PointerDipY));
+                    // Loop track pill button (sized to measured text width so "Loop" never truncates at larger scales)
                     bool loopOn = state.MediaLoopEnabled;
+                    string loopLabel = loopOn ? "\u21BB On" : "\u21BB Loop";
+                    float loopW = MeasureButtonWidth(r, state, loopLabel, 10.0f, true, 18.0f, 56.0f, 108.0f);
+                    var loopBtn = new RectangleF(volTrack.Right + 10.0f, top + 128.0f, loopW, 22.0f);
+                    float loopHov = EaseHover(state, "m-loop", r.IsHovered(loopBtn, state.PointerDipX, state.PointerDipY));
                     r.FillRoundedRect(loopBtn, 11.0f, loopOn
                         ? musicInk
                         : Color.FromArgb((int)(28 + 24 * loopHov), musicInk.R, musicInk.G, musicInk.B));
                     Color loopTxtCol = loopOn ? ThemeSpec.AdaptiveInkForBackground(musicInk) : musicInk;
-                    r.DrawTextStr(loopOn ? "\u21BB On" : "\u21BB Loop", loopBtn, 10.0f, true, loopTxtCol, hAlign: StringAlignment.Center);
+                    r.DrawTextStr(loopLabel, loopBtn, 10.0f, true, loopTxtCol, hAlign: StringAlignment.Center);
                     r.AddHitRegion("m-loop", loopBtn, () => state.MediaLoopEnabled = !state.MediaLoopEnabled);
 
                     // Palette button (album gradient toggle) positioned in the bottom control row, clear of the tab bar
@@ -1774,20 +1877,35 @@ namespace OpenPixel.UI
                                 r.DrawRoundedRect(row, 15.0f, Color.FromArgb((int)(56 * nHov), theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
                             }
 
-                            // Real sender application icon (falls back to clean tinted glyph badge)
-                            var iconRect = new RectangleF(row.X + 12.0f, row.Y + (row.Height - 38.0f) * 0.5f, 38.0f, 38.0f);
-                            Bitmap appIcon = AppIcons.ForAppName(n.AppName, n.ProcessId);
+                            // Real sender application icon (no background box; bigger logo + tiny status outline for AI agents)
+                            var iconRect = new RectangleF(row.X + 11.0f, row.Y + (row.Height - 40.0f) * 0.5f, 40.0f, 40.0f);
+                            bool isNotchAi = IsNotchAiName(n.AppName);
+                            bool showStatusOutline = !isNotchAi && IsAgentStatusColor(n.AccentColor);
+                            Bitmap appIcon = isNotchAi ? null : AppIcons.ForAppName(n.AppName, n.ProcessId);
                             if (appIcon != null)
                             {
-                                r.FillRoundedRect(iconRect, 10.0f, Color.FromArgb(28, 255, 255, 255));
                                 r.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                                try { r.G.DrawImage(appIcon, iconRect.X + 4.0f, iconRect.Y + 4.0f, 30.0f, 30.0f); } catch { }
+                                float pad = showStatusOutline ? 2.5f : 1.0f;
+                                try { r.G.DrawImage(appIcon, iconRect.X + pad, iconRect.Y + pad, iconRect.Width - pad * 2.0f, iconRect.Height - pad * 2.0f); } catch { }
+                                if (showStatusOutline)
+                                {
+                                    r.DrawRoundedRect(iconRect, 11.0f, Color.FromArgb(215, n.AccentColor.R, n.AccentColor.G, n.AccentColor.B), 1.5f);
+                                }
                             }
-                            else if (!TryDrawAgentBadge(r, n.AppName, iconRect))
+                            else if (TryDrawAgentBadge(r, n.AppName, showStatusOutline ? RectangleF.Inflate(iconRect, -1.5f, -1.5f) : iconRect))
                             {
-                                r.FillRoundedRect(iconRect, 10.0f, n.AccentColor);
-                                r.DrawLucideIcon("bell", iconRect.X + 19.0f, iconRect.Y + 19.0f, 17.0f,
-                                    ThemeSpec.AdaptiveInkForBackground(n.AccentColor));
+                                if (showStatusOutline)
+                                {
+                                    r.DrawRoundedRect(iconRect, 11.0f, Color.FromArgb(215, n.AccentColor.R, n.AccentColor.G, n.AccentColor.B), 1.5f);
+                                }
+                            }
+                            else
+                            {
+                                r.DrawLucideIcon("bell", iconRect.X + iconRect.Width * 0.5f, iconRect.Y + iconRect.Height * 0.5f, 20.0f, n.AccentColor, 1.7f);
+                                if (showStatusOutline)
+                                {
+                                    r.DrawRoundedRect(iconRect, 11.0f, Color.FromArgb(215, n.AccentColor.R, n.AccentColor.G, n.AccentColor.B), 1.5f);
+                                }
                             }
 
                             string sender = string.IsNullOrWhiteSpace(n.AppName) ? n.Title : n.AppName;
@@ -1832,7 +1950,17 @@ namespace OpenPixel.UI
                         float clrHov = EaseHover(state, "notif-clear", r.IsHovered(clearRect, state.PointerDipX, state.PointerDipY));
                         r.FillRoundedRect(clearRect, 12.0f, Color.FromArgb((int)(20 + 24 * clrHov), 255, 255, 255));
                         r.DrawTextStr("Clear all", clearRect, 11.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
-                        r.AddHitRegion("notif-clear", clearRect, () => state.Notifications.Clear());
+                        r.AddHitRegion("notif-clear", clearRect, () =>
+                        {
+                            state.Notifications.Clear();
+                            foreach (var ag in state.Agents)
+                            {
+                                ag.NeedsInput = false;
+                                ag.IsAlmostDone = false;
+                            }
+                            state.Agents.RemoveAll(a => IsNotchAiName(a.AgentType));
+                            WindowsSystemHooks.RequestUiWake();
+                        });
                     }
                     break;
                 }
@@ -1889,13 +2017,26 @@ namespace OpenPixel.UI
                 case PanelId.Shelf:
                 {
                     // Header: "Shelf · N files", "Copy", white pill "Send to phone", and "Clear"
-                    r.DrawTextStr("Shelf", new RectangleF(bodyLeft, bodyTop - 1.0f, 58.0f, 24.0f), 15.0f, true, theme.TextPrimary);
+                    float ts = Math.Clamp(s.TextScale * Math.Max(1.0f, r.TextScaleMultiplier), 1.0f, 1.85f);
+                    var clrBtn = new RectangleF(bodyLeft + bodyW - 26.0f, bodyTop - 2.0f, 26.0f, 26.0f);
+                    float phoneTextW = Math.Clamp(102.0f * ts, 108.0f, 172.0f);
+                    float phoneBtnW = phoneTextW + 32.0f;
+                    var phoneBtn = new RectangleF(clrBtn.X - 8.0f - phoneBtnW, bodyTop - 2.0f, phoneBtnW, 26.0f);
+                    float copyBtnW = Math.Clamp(56.0f * ts, 60.0f, 92.0f);
+                    var copyBtn = new RectangleF(phoneBtn.X - 8.0f - copyBtnW, bodyTop - 2.0f, copyBtnW, 26.0f);
+
+                    float rightButtonsLeft = state.ShelfFiles.Count > 0 ? copyBtn.X - 6.0f : phoneBtn.X - 6.0f;
+                    float shelfTitleW = Math.Clamp(58.0f * ts, 68.0f, Math.Max(68.0f, rightButtonsLeft - bodyLeft));
+                    r.DrawTextStr("Shelf", new RectangleF(bodyLeft, bodyTop - 1.0f, shelfTitleW, 24.0f), 15.0f, true, theme.TextPrimary);
                     if (state.ShelfFiles.Count > 0)
                     {
-                        string countText = state.ShelfFiles.Count == 1 ? "\u00B7 1 file" : $"\u00B7 {state.ShelfFiles.Count} files";
-                        r.DrawTextStr(countText, new RectangleF(bodyLeft + 52.0f, bodyTop + 1.0f, 96.0f, 21.0f), 12.2f, false, theme.TextMuted);
+                        float countW = Math.Max(0.0f, rightButtonsLeft - (bodyLeft + shelfTitleW + 2.0f));
+                        if (countW >= 36.0f)
+                        {
+                            string countText = state.ShelfFiles.Count == 1 ? "\u00B7 1 file" : $"\u00B7 {state.ShelfFiles.Count} files";
+                            r.DrawTextStr(countText, new RectangleF(bodyLeft + shelfTitleW + 2.0f, bodyTop + 1.0f, countW, 21.0f), 12.2f, false, theme.TextMuted);
+                        }
 
-                        var copyBtn = new RectangleF(bodyLeft + bodyW - 236.0f, bodyTop - 2.0f, 62.0f, 26.0f);
                         float cpHov = EaseHover(state, "shelf-copy", r.IsHovered(copyBtn, state.PointerDipX, state.PointerDipY));
                         r.FillRoundedRect(copyBtn, 13.0f, Color.FromArgb((int)(24 + 22 * cpHov), 255, 255, 255));
                         r.DrawTextStr("Copy", copyBtn, 11.4f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
@@ -1914,10 +2055,9 @@ namespace OpenPixel.UI
                         });
                     }
 
-                    var phoneBtn = new RectangleF(bodyLeft + bodyW - 166.0f, bodyTop - 2.0f, 132.0f, 26.0f);
                     r.FillRoundedRect(phoneBtn, 13.0f, Color.FromArgb(255, 242, 242, 245));
-                    r.DrawLucideIcon("smartphone", phoneBtn.X + 16.0f, phoneBtn.Y + 13.0f, 13.0f, Color.FromArgb(255, 16, 16, 18));
-                    r.DrawTextStr("Send to phone", new RectangleF(phoneBtn.X + 27.0f, phoneBtn.Y, 98.0f, 26.0f), 11.4f, true, Color.FromArgb(255, 16, 16, 18));
+                    r.DrawLucideIcon("smartphone", phoneBtn.X + 15.0f, phoneBtn.Y + 13.0f, 13.0f, Color.FromArgb(255, 16, 16, 18));
+                    r.DrawTextStr("Send to phone", new RectangleF(phoneBtn.X + 26.0f, phoneBtn.Y, phoneTextW, 26.0f), 11.4f, true, Color.FromArgb(255, 16, 16, 18));
                     r.AddHitRegion("shelf-phone", phoneBtn, () =>
                     {
                         state.SendToPhoneUrl = $"http://{state.LocalPrivateIp}:{s.PcDeckPort}/shelf";
@@ -1925,7 +2065,6 @@ namespace OpenPixel.UI
                         PhoneTransferQrWindow.ShowFor(state);
                     });
 
-                    var clrBtn = new RectangleF(bodyLeft + bodyW - 26.0f, bodyTop - 2.0f, 26.0f, 26.0f);
                     float trHov = EaseHover(state, "shelf-clr", r.IsHovered(clrBtn, state.PointerDipX, state.PointerDipY));
                     if (trHov > 0.02f) r.FillRoundedRect(clrBtn, 13.0f, Color.FromArgb((int)(28 * trHov), 255, 255, 255));
                     r.DrawLucideIcon(state.ShelfFiles.Count > 0 ? "trash" : "download", clrBtn.X + 13.0f, clrBtn.Y + 13.0f, 14.5f, theme.TextMuted);
@@ -2562,6 +2701,114 @@ namespace OpenPixel.UI
 
                 case PanelId.Controls:
                 {
+                    if (state.ShowControlsMixer)
+                    {
+                        WindowsSystemHooks.RefreshAppAudioSessions(state);
+                        float backW = MeasureButtonWidth(r, state, "Controls", 10.0f, true, 22.0f, 74.0f, 120.0f);
+                        r.DrawTextStr("Volume Mixer", new RectangleF(bodyLeft, bodyTop - 2.0f, Math.Max(100.0f, bodyW - backW - 10.0f), 24.0f),
+                            14.5f, true, theme.TextPrimary);
+
+                        var backBtn = new RectangleF(bodyLeft + bodyW - backW, bodyTop - 1.0f, backW, 24.0f);
+                        float bHov = EaseHover(state, "c-mix-back", r.IsHovered(backBtn, state.PointerDipX, state.PointerDipY));
+                        r.FillRoundedRect(backBtn, 12.0f, Color.FromArgb((int)(24 + 22 * bHov), 255, 255, 255));
+                        r.DrawTextStr("Controls", backBtn, 10.0f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                        r.AddHitRegion("c-mix-back", backBtn, () =>
+                        {
+                            state.ShowControlsMixer = false;
+                            WindowsSystemHooks.RequestUiWake();
+                        });
+
+                        float listTop = bodyTop + 30.0f;
+                        int totalApps = state.AppAudioSessions.Count;
+                        if (totalApps == 0)
+                        {
+                            r.DrawLucideIcon("volume-2", bodyLeft + bodyW * 0.5f, listTop + 56.0f, 24.0f, theme.TextFaint, 1.6f);
+                            r.DrawTextStr("No active app audio", new RectangleF(bodyLeft, listTop + 76.0f, bodyW, 20.0f),
+                                12.5f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                            r.DrawTextStr("Play audio in any app to adjust its volume here.",
+                                new RectangleF(bodyLeft + 16.0f, listTop + 98.0f, bodyW - 32.0f, 18.0f),
+                                10.2f, false, theme.TextMuted, hAlign: StringAlignment.Center);
+                        }
+                        else
+                        {
+                            int visibleCount = Math.Min(4, totalApps);
+                            int maxScroll = Math.Max(0, totalApps - visibleCount);
+                            int offset = Math.Clamp(state.ControlsMixerScroll, 0, maxScroll);
+                            state.ControlsMixerScroll = offset;
+
+                            if (totalApps > visibleCount)
+                            {
+                                r.DrawTextStr($"{offset + 1}-{offset + visibleCount} of {totalApps} · wheel scrolls",
+                                    new RectangleF(bodyLeft, bodyTop + 17.0f, bodyW - backW - 10.0f, 13.0f),
+                                    8.0f, false, theme.TextMuted);
+                            }
+
+                            float rowH = 38.0f;
+                            float rowGap = 6.0f;
+                            for (int i = 0; i < visibleCount; ++i)
+                            {
+                                AppAudioSession app = state.AppAudioSessions[offset + i];
+                                float ry = listTop + i * (rowH + rowGap);
+                                var rowRect = new RectangleF(bodyLeft, ry, bodyW, rowH);
+                                r.FillRoundedRect(rowRect, 12.0f, Color.FromArgb(theme.IsLight ? 16 : 22, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+
+                                // Clickable app icon to mute/unmute
+                                var iconRect = new RectangleF(rowRect.X + 8.0f, ry + 7.0f, 24.0f, 24.0f);
+                                Bitmap appIcon = AppIcons.ForAppName(app.ProcessName, app.ProcessId);
+                                if (appIcon != null)
+                                {
+                                    r.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                    try { r.G.DrawImage(appIcon, iconRect); } catch { }
+                                }
+                                else
+                                {
+                                    r.DrawLucideIcon(app.Muted ? "volume-x" : "volume-2",
+                                        iconRect.X + 12.0f, iconRect.Y + 12.0f, 15.0f,
+                                        app.Muted ? Color.FromArgb(255, 255, 69, 58) : theme.TextPrimary);
+                                }
+                                if (app.Muted)
+                                {
+                                    r.FillCircle(iconRect.Right - 3.0f, iconRect.Bottom - 3.0f, 4.5f, Color.FromArgb(255, 255, 69, 58));
+                                }
+                                int capPid = app.ProcessId;
+                                string capProc = app.ProcessName;
+                                r.AddHitRegion($"c-mix-m-{i}", iconRect, () => WindowsSystemHooks.ToggleAppAudioMute(state, capPid, capProc));
+
+                                // App name
+                                float nameW = Math.Clamp(bodyW * 0.28f, 88.0f, 132.0f);
+                                r.DrawTextStr(app.DisplayName, new RectangleF(iconRect.Right + 8.0f, ry, nameW, rowH),
+                                    11.2f, true, app.Muted ? theme.TextMuted : theme.TextPrimary);
+
+                                // Percentage on right
+                                float pctW = 42.0f;
+                                float pctVal = app.Muted ? 0.0f : app.Volume01 * 100.0f;
+                                r.DrawTextStr(app.Muted ? "Mute" : $"{(int)MathF.Round(pctVal)}%",
+                                    new RectangleF(rowRect.Right - pctW - 8.0f, ry, pctW, rowH),
+                                    10.4f, true, app.Muted ? Color.FromArgb(255, 255, 69, 58) : theme.TextMuted,
+                                    mono: true, hAlign: StringAlignment.Far);
+
+                                // Draggable volume slider
+                                float slX = iconRect.Right + 8.0f + nameW + 6.0f;
+                                float slW = Math.Max(60.0f, (rowRect.Right - pctW - 14.0f) - slX);
+                                var slHit = new RectangleF(slX, ry + 6.0f, slW, rowH - 12.0f);
+                                float slHov = EaseHover(state, $"c-mix-s-{i}", r.IsHovered(slHit, state.PointerDipX, state.PointerDipY));
+                                float trackH = 5.0f + 2.0f * slHov;
+                                float trackY = ry + (rowH - trackH) * 0.5f;
+                                r.FillRoundedRect(new RectangleF(slX, trackY, slW, trackH), trackH * 0.5f,
+                                    Color.FromArgb(46, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+                                float fillFrac = app.Muted ? 0.0f : Math.Clamp(app.Volume01, 0.0f, 1.0f);
+                                if (fillFrac > 0.005f)
+                                {
+                                    r.FillRoundedRect(new RectangleF(slX, trackY, Math.Max(trackH, slW * fillFrac), trackH),
+                                        trackH * 0.5f, theme.Accent);
+                                }
+                                r.AddHitRegion($"c-mix-s-{i}", slHit, null, normX =>
+                                    WindowsSystemHooks.SetAppAudioVolume(state, capPid, capProc, normX));
+                            }
+                        }
+                        break;
+                    }
+
                     // Left: Scaled vertical pill sliders for Brightness & Volume
                     float pillW = 60.0f;
                     float pillH = Math.Max(148.0f, height - 92.0f);
@@ -2632,22 +2879,37 @@ namespace OpenPixel.UI
                         r.AddHitRegion($"c-t-{i}", baseRect, toggles[i].act);
                     }
 
-                    // Bottom: 3-segment power mode pill
+                    // Bottom: 3-segment power mode pill + Per-App Volume Mixer button
                     float pwrY = bodyTop + pillH + 12.0f;
-                    var pwrTrack = new RectangleF(bodyLeft, pwrY, bodyW, 34.0f);
+                    float mixerBtnW = MeasureButtonWidth(r, state, "Mixer", 11.2f, true, 34.0f, 78.0f, 118.0f);
+                    float pwrW = bodyW - mixerBtnW - 8.0f;
+                    var pwrTrack = new RectangleF(bodyLeft, pwrY, pwrW, 34.0f);
                     r.FillRoundedRect(pwrTrack, 17, Color.FromArgb(22, 255, 255, 255));
-                    string[] pwrModes = { "Battery", "Balanced", "Performance" };
-                    float segW = (bodyW - 6.0f) / 3.0f;
+                    string[] pwrModes = { "Battery", "Balanced", "Perf" };
+                    float segW = (pwrW - 6.0f) / 3.0f;
                     for (int p = 0; p < 3; ++p)
                     {
                         var segRect = new RectangleF(bodyLeft + 3.0f + p * segW, pwrY + 3.0f, segW, 28.0f);
                         bool pAct = (state.PowerModeIndex % 3) == p;
                         if (pAct) r.FillRoundedRect(segRect, 14, theme.Accent);
-                        r.DrawTextStr(pwrModes[p], segRect, 11.8f, true,
+                        r.DrawTextStr(pwrModes[p], segRect, 11.4f, true,
                             pAct ? ThemeSpec.AdaptiveInkForBackground(theme.Accent) : theme.TextMuted, hAlign: StringAlignment.Center);
                         int capP = p;
                         r.AddHitRegion($"c-pwr-{p}", segRect, () => WindowsSystemHooks.SetPowerMode(state, capP));
                     }
+
+                    var mixerBtn = new RectangleF(bodyLeft + pwrW + 8.0f, pwrY, mixerBtnW, 34.0f);
+                    float mHov = EaseHover(state, "c-mix-open", r.IsHovered(mixerBtn, state.PointerDipX, state.PointerDipY));
+                    r.FillRoundedRect(mixerBtn, 17.0f, Color.FromArgb((int)(28 + 22 * mHov), 255, 255, 255));
+                    r.DrawLucideIcon("sliders-horizontal", mixerBtn.X + 16.0f, mixerBtn.Y + 17.0f, 13.0f, theme.TextPrimary, 1.7f);
+                    r.DrawTextStr("Mixer", new RectangleF(mixerBtn.X + 26.0f, mixerBtn.Y, mixerBtnW - 30.0f, 34.0f),
+                        11.2f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                    r.AddHitRegion("c-mix-open", mixerBtn, () =>
+                    {
+                        state.ShowControlsMixer = true;
+                        WindowsSystemHooks.RefreshAppAudioSessions(state, force: true);
+                        WindowsSystemHooks.RequestUiWake();
+                    });
                     break;
                 }
 

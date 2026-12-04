@@ -942,7 +942,7 @@ namespace OpenPixel.UI
                     case SettingsCategory.Appearance:
                     {
                         Section("APPEARANCE", paneX, ref py, contentTheme);
-                        ToggleCard("Auto-hide notch", "Collapses to the slim idle strip over apps. The strip stays visible; hover it to open.", paneX, ref py, paneW,
+                        ToggleCard("Auto-hide notch", "Stays normal on your home screen and collapses to the slim idle line over apps. Set Idle length to 0% to hide the line completely.", paneX, ref py, paneW,
                             s.NotchAutoHide, "notch_autohide", cardBg, hairline, contentTheme, () =>
                             {
                                 s.NotchAutoHide = !s.NotchAutoHide;
@@ -952,7 +952,7 @@ namespace OpenPixel.UI
                         // stopped at the sliders, so the divider landed in the middle of the
                         // font picker and everything below it overlapped (~195 px squashed).
                         float surfaceH = CardHeight(
-                            SegH, SliderH, SliderH, SliderH, SegH, HairH,   // shape, sizes, motion
+                            SegH, SliderH, SliderH, SliderH, SliderH, SegH, HairH,   // shape, sizes, idle length, font, motion
                             22.0f, 46.0f, 82.0f,                           // Surface title, copy, theme pills
                             SliderH, SegH,                                 // glass blur, accent palette
                             24.0f, 38.0f, 78.0f,                           // Font title, copy, font pills
@@ -972,6 +972,10 @@ namespace OpenPixel.UI
                         Slider("Open size", $"{(int)s.OpenSizePercent}%", paneX + 16, ref cy, paneW - 32,
                             (s.OpenSizePercent - 70.0f) / 80.0f, "opensize", contentTheme,
                             n => { s.OpenSizePercent = Math.Clamp(70.0f + n * 80.0f, 70.0f, 150.0f); NotifyChanged(); });
+                        string idleLenLabel = s.IdleNotchLengthPercent <= 0.5f ? "Hidden" : $"{(int)Math.Round(s.IdleNotchLengthPercent)}%";
+                        Slider("Idle length", idleLenLabel, paneX + 16, ref cy, paneW - 32,
+                            Math.Clamp(s.IdleNotchLengthPercent / 150.0f, 0.0f, 1.0f), "idlelen", contentTheme,
+                            n => { float v = n * 150.0f; s.IdleNotchLengthPercent = v < 4.0f ? 0.0f : Math.Clamp(v, 0.0f, 150.0f); NotifyChanged(); });
                         Slider("Font size", $"{(int)Math.Round(s.TextScale * 100.0f)}%", paneX + 16, ref cy, paneW - 32,
                             (s.TextScale - 0.80f) / 0.60f, "textsize", contentTheme,
                             n => { s.TextScale = Math.Clamp(0.80f + n * 0.60f, 0.80f, 1.40f); NotifyChanged(); });
@@ -1578,6 +1582,14 @@ namespace OpenPixel.UI
                                 s.WidgetsTabbedMode = !s.WidgetsTabbedMode;
                                 NotifyChanged();
                             });
+                        FlatToggleRow(
+                            "Per-wallpaper widget layouts",
+                            "Remember different widget positions and theme for each wallpaper. Turn off to keep the same layout across all wallpapers.",
+                            paneX, ref py, paneW, s.PerWallpaperWidgetLayouts, "wperwall-mode", contentTheme, 56.0f, true, () =>
+                            {
+                                s.PerWallpaperWidgetLayouts = !s.PerWallpaperWidgetLayouts;
+                                NotifyChanged();
+                            });
                         _renderer.DrawTextStr(
                             $"{s.IslandWidgets.Count} of 4 on the island. Click a widget to add or remove it; pin any widget (including Custom date) to your desktop.",
                             new RectangleF(paneX, py, paneW, 24), 10.0f, false, contentTheme.TextMuted);
@@ -1816,8 +1828,8 @@ namespace OpenPixel.UI
                             lock (_state.SyncRoot)
                             {
                                 _state.ToastPopupType = TopPopupType.AgentNudge;
-                                _state.ToastAppName = "Antigravity";
-                                _state.ToastTitle = "Antigravity finished";
+                                _state.ToastAppName = "NotchAI";
+                                _state.ToastTitle = "NotchAI finished";
                                 _state.ToastSubtitle = "Task ready for review";
                                 _state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
                                 _state.ToastIsReminder = false;

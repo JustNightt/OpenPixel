@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.143 — 2026-12-03
+
+### Added
+- **Per-App Volume Mixer**: Open the **Controls** tab and tap **Mixer** to adjust individual app volume sliders and mute/unmute apps directly inside the notch.
+- **Themed "What's New" Update Screen**: Automatically displays the new version badge and release highlights styled to your active theme whenever OpenPixel updates.
+- **Per-Wallpaper Widget Layouts**: Automatically saves and restores different widget positions and themes for each wallpaper (toggleable in **Settings → Widgets**).
+- **Widget Drag Grid & Smart Alignment Guides**: Subtle 48px gray grid with blue center crosshairs and smart alignment snapping to other widgets while dragging.
+- **Customizable Idle Notch Length**: Adjust idle strip width in **Settings → Appearance** — set to `0%` (`Hidden`) to hide the idle line completely until you move your mouse to the top-center of the screen.
+- **AI Agent Status Outlines**: Bigger app logos without colored boxes, ringed with a green outline (finished), yellow outline (awaiting input), or red outline (stopped unexpectedly), plus a green **N** badge for simulated NotchAI alerts.
+- **Live Weather & FreeBuff Credits**: Automatic real-time local weather for widgets and FreeBuff/Codebuff credit balance lookup in AI Usage.
+
+### Improved
+- **Automatic Liquid Glass Wallpaper Sync**: Fixed per-widget glass caching so desktop widgets instantly re-sample the new wallpaper without needing to drag them.
+- **Real Active Mic Detection & Timer**: Queries live CoreAudio capture sessions and browser tab titles (Gemini, Discord, Google Meet, etc.), keeps the elapsed timer counting continuously, and holds for 4.5s after speech pauses.
+- **AI Token Cost Calculation**: Added accurate pricing for Gemini/Neon/Antigravity, Claude, OpenAI/Codex, DeepSeek, Qwen, and Llama models.
+- **Interactive Date & Song Widgets**: Working Prev / Play-Pause / Next buttons, draggable seek bars, and instant redraws when changing widget or appearance settings.
+- **Home Screen Stability & Crisp Text Scaling**: Fixed desktop right-click menu auto-hide glitches, instant idle on close, fullscreen latch sticking, notification orange-dot clearing, Discord icon sizing, and dynamic button widths for larger font scales.
+
 ## v0.5.138 — 2026-11-30
 
 ### Install once, update automatically

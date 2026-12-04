@@ -57,6 +57,7 @@ namespace OpenPixel.Services
                         state.AiUsage.WeekCostUsd = snapshot.WeekCostUsd;
                         state.AiUsage.Error = snapshot.Error;
                         state.AiUsage.OpenRouterBalance = snapshot.OpenRouterBalance;
+                        state.AiUsage.FreebuffBalance = snapshot.FreebuffBalance;
                         state.AiUsage.DetectedTools.Clear();
                         state.AiUsage.DetectedTools.AddRange(snapshot.DetectedTools);
                         state.AiUsage.Models.Clear();
@@ -90,12 +91,25 @@ namespace OpenPixel.Services
                 cutoff, now, isCodex: true, snapshot, models).ConfigureAwait(false);
             // 3. Antigravity / Gemini (transcript.jsonl with top-level input_tokens/output_tokens/cache_read_tokens)
             await ScanAntigravityAndGeminiAsync(Path.Combine(userProfile, ".gemini"), cutoff, now, snapshot, models).ConfigureAwait(false);
-            // 4. Freebuff (local logs if present)
+            // 4. Freebuff (local logs & Codebuff/Freebuff credits API if authenticated)
+            int modelsBeforeFreebuff = models.Count;
+            long inputBeforeFreebuff = snapshot.WeekInput;
             await ScanGenericUsageFolderAsync(Path.Combine(userProfile, ".freebuff"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
             await ScanGenericUsageFolderAsync(Path.Combine(userProfile, ".config", "freebuff-desktop"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
             await ScanGenericUsageFolderAsync(Path.Combine(userProfile, ".config", "manicode"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
             await ScanGenericUsageFolderAsync(Path.Combine(appData, "Freebuff"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
             await ScanGenericUsageFolderAsync(Path.Combine(localAppData, "Freebuff"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+            await ScanGenericUsageFolderAsync(Path.Combine(appData, "manicode"), "Freebuff", cutoff, now, snapshot, models).ConfigureAwait(false);
+            await TryFreebuffBalanceAsync(userProfile, appData, localAppData, snapshot).ConfigureAwait(false);
+
+            bool hasFreebuffData = !string.IsNullOrWhiteSpace(snapshot.FreebuffBalance)
+                || models.Count > modelsBeforeFreebuff
+                || snapshot.WeekInput > inputBeforeFreebuff;
+            if (!hasFreebuffData)
+            {
+                snapshot.DetectedTools.RemoveAll(t => t.Equals("Freebuff", StringComparison.OrdinalIgnoreCase)
+                    || t.Equals("Free Buff", StringComparison.OrdinalIgnoreCase));
+            }
 
             // Sort by total tokens descending so all actively used models (including Antigravity Neon) show up
             foreach (var pair in models.OrderByDescending(p => p.Value.In + p.Value.Out).ThenByDescending(p => p.Value.Cost))
@@ -421,15 +435,36 @@ namespace OpenPixel.Services
         public static (double In, double Out) PriceFor(string model)
         {
             string m = (model ?? "").ToLowerInvariant();
+            if (m.Length == 0) return (0.0, 0.0);
+
+            // Anthropic Claude
             if (m.Contains("opus")) return (15.0, 75.0);
             if (m.Contains("sonnet")) return (3.0, 15.0);
             if (m.Contains("haiku")) return (0.80, 4.0);
-            if (m.Contains("gpt-5")) return (1.25, 10.0);
+            if (m.Contains("claude")) return (3.0, 15.0);
+
+            // Google Gemini / Antigravity
+            if (m.Contains("flash-lite") || m.Contains("flash lite")) return (0.075, 0.30);
+            if (m.Contains("flash")) return (0.15, 0.60);
+            if (m.Contains("gemini") || m.Contains("neon") || m.Contains("antigravity")) return (1.25, 10.0);
+
+            // OpenAI / Codex
+            if (m.Contains("gpt-5-mini") || m.Contains("codex-mini")) return (0.25, 2.0);
+            if (m.Contains("gpt-5") || m.Contains("codex")) return (1.25, 10.0);
+            if (m.Contains("gpt-4.1-mini")) return (0.40, 1.60);
+            if (m.Contains("gpt-4.1")) return (2.0, 8.0);
             if (m.Contains("gpt-4o-mini")) return (0.15, 0.60);
             if (m.Contains("gpt-4o")) return (2.50, 10.0);
-            if (m.Contains("o4-mini")) return (1.10, 4.40);
+            if (m.Contains("o4-mini") || m.Contains("o3-mini")) return (1.10, 4.40);
             if (m.Contains("o3")) return (2.00, 8.00);
-            return (0.0, 0.0);
+            if (m.Contains("o1")) return (15.0, 60.0);
+
+            // Other popular models
+            if (m.Contains("deepseek")) return (0.27, 1.10);
+            if (m.Contains("qwen")) return (0.30, 1.20);
+            if (m.Contains("llama")) return (0.20, 0.80);
+
+            return (1.0, 4.0);
         }
 
         private static async Task TryOpenRouterBalanceAsync(GlobalAppState state, AiUsageSnapshot snapshot)
@@ -448,6 +483,99 @@ namespace OpenPixel.Services
                 double total = data.TryGetProperty("total_credits", out JsonElement tc) ? tc.GetDouble() : 0;
                 double used = data.TryGetProperty("total_usage", out JsonElement tu) ? tu.GetDouble() : 0;
                 snapshot.OpenRouterBalance = "$" + Math.Max(0, total - used).ToString("0.00", CultureInfo.InvariantCulture) + " left";
+            }
+            catch { }
+        }
+
+        private static string ReadFreebuffAuthToken(string userProfile, string appData, string localAppData)
+        {
+            string envKey = Environment.GetEnvironmentVariable("FREEBUFF_API_KEY");
+            if (!string.IsNullOrWhiteSpace(envKey)) return envKey.Trim();
+            envKey = Environment.GetEnvironmentVariable("CODEBUFF_API_KEY");
+            if (!string.IsNullOrWhiteSpace(envKey)) return envKey.Trim();
+
+            string[] candidateFiles =
+            {
+                Path.Combine(userProfile, ".config", "manicode", "credentials.json"),
+                Path.Combine(userProfile, ".config", "freebuff", "credentials.json"),
+                Path.Combine(userProfile, ".config", "freebuff-desktop", "credentials.json"),
+                Path.Combine(userProfile, ".freebuff", "credentials.json"),
+                Path.Combine(appData, "manicode", "credentials.json"),
+                Path.Combine(localAppData, "manicode", "credentials.json"),
+                Path.Combine(appData, "Freebuff", "credentials.json"),
+                Path.Combine(localAppData, "Freebuff", "credentials.json")
+            };
+
+            foreach (string path in candidateFiles)
+            {
+                try
+                {
+                    if (!File.Exists(path)) continue;
+                    using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+                    JsonElement root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+
+                    if (root.TryGetProperty("default", out JsonElement def) && def.ValueKind == JsonValueKind.Object)
+                    {
+                        if (def.TryGetProperty("authToken", out JsonElement dt) && dt.ValueKind == JsonValueKind.String)
+                        {
+                            string tok = dt.GetString();
+                            if (!string.IsNullOrWhiteSpace(tok)) return tok.Trim();
+                        }
+                    }
+                    foreach (string prop in new[] { "authToken", "token", "apiKey" })
+                    {
+                        if (root.TryGetProperty(prop, out JsonElement el) && el.ValueKind == JsonValueKind.String)
+                        {
+                            string tok = el.GetString();
+                            if (!string.IsNullOrWhiteSpace(tok)) return tok.Trim();
+                        }
+                    }
+                }
+                catch { }
+            }
+            return "";
+        }
+
+        private static async Task TryFreebuffBalanceAsync(
+            string userProfile, string appData, string localAppData, AiUsageSnapshot snapshot)
+        {
+            try
+            {
+                string token = ReadFreebuffAuthToken(userProfile, appData, localAppData);
+                if (string.IsNullOrWhiteSpace(token)) return;
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.codebuff.com/api/v1/usage");
+                req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+                req.Content = new StringContent("{\"fingerprintId\":\"notchpixel-usage\"}", System.Text.Encoding.UTF8, "application/json");
+                using var res = await Http.SendAsync(req).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) return;
+
+                string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                using JsonDocument doc = JsonDocument.Parse(body);
+                JsonElement root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) return;
+
+                bool hasRemaining = root.TryGetProperty("remainingBalance", out JsonElement remEl) && remEl.ValueKind == JsonValueKind.Number;
+                bool hasUsage = root.TryGetProperty("usage", out JsonElement useEl) && useEl.ValueKind == JsonValueKind.Number;
+                if (!hasRemaining && !hasUsage) return;
+
+                if (hasRemaining)
+                {
+                    double rem = Math.Max(0, remEl.GetDouble());
+                    string remStr = rem.ToString("N0", CultureInfo.InvariantCulture) + " credits left";
+                    if (hasUsage)
+                    {
+                        double used = Math.Max(0, useEl.GetDouble());
+                        remStr += " · " + used.ToString("N0", CultureInfo.InvariantCulture) + " used";
+                    }
+                    snapshot.FreebuffBalance = remStr;
+                }
+                else if (hasUsage)
+                {
+                    double used = Math.Max(0, useEl.GetDouble());
+                    snapshot.FreebuffBalance = used.ToString("N0", CultureInfo.InvariantCulture) + " credits used";
+                }
             }
             catch { }
         }

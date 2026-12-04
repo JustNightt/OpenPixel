@@ -99,6 +99,7 @@ namespace OpenPixel
             {
                 PositionOnTargetMonitor();
                 WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
+                AuxiliaryWindows.ForceRepaintAllWidgets(_state);
                 RenderIslandNow();
             };
 
@@ -207,18 +208,29 @@ namespace OpenPixel
                 }
 
                 // Bulletproof top-edge hover wake: even if a browser/OS chrome momentarily ate
-                // a MouseMove message over the slim strip, moving the cursor to the top-center
-                // notch zone always re-asserts HWND_TOPMOST and opens the notch.
+                // a MouseMove message over the slim strip — or when Idle length is 0% (hidden) —
+                // moving the cursor to the very top-center notch zone always reveals & opens the notch.
                 if (!hiddenForFs && !_state.IslandHidden && !_state.IslandOpen && Visible &&
                     (!_state.IsFullscreenGameActive || _state.IsGameCursorShowing))
                 {
                     Point cur = Cursor.Position;
                     IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
-                    int hitL = Bounds.Left + (int)(il - 8.0f);
-                    int hitR = Bounds.Left + (int)(il + iw + 8.0f);
-                    int hitT = Bounds.Top;
-                    int hitB = Bounds.Top + (int)Math.Max(it + ih + 10.0f, 16.0f);
-                    if (iw > 1.0f && cur.X >= hitL && cur.X <= hitR && cur.Y >= hitT && cur.Y <= hitB)
+                    bool inZone;
+                    if (iw > 1.0f)
+                    {
+                        int hitL = Bounds.Left + (int)(il - 8.0f);
+                        int hitR = Bounds.Left + (int)(il + iw + 8.0f);
+                        int hitT = Bounds.Top;
+                        int hitB = Bounds.Top + (int)Math.Max(it + ih + 10.0f, 16.0f);
+                        inZone = cur.X >= hitL && cur.X <= hitR && cur.Y >= hitT && cur.Y <= hitB;
+                    }
+                    else
+                    {
+                        // Idle line hidden (IdleNotchLengthPercent == 0): reveal when mouse touches very top-center of monitor
+                        int cx = Bounds.Left + Width / 2;
+                        inZone = cur.X >= cx - 88 && cur.X <= cx + 88 && cur.Y >= Bounds.Top && cur.Y <= Bounds.Top + 10;
+                    }
+                    if (inZone)
                     {
                         Win32Layered.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
                         if (!_state.PointerInsideIsland)
@@ -349,7 +361,16 @@ namespace OpenPixel
                 AuxiliaryWindows.RestorePinnedWidgets(_state);
                 if (_forceOnboarding || !_state.Settings.HasCompletedOnboarding)
                 {
+                    _state.Settings.LastSeenVersion = AppVersion.Value;
                     _onboardingWindow?.ShowFromStart();
+                }
+                else if (!string.Equals(_state.Settings.LastSeenVersion, AppVersion.Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    string notes = _state.Settings.PendingUpdateNotes;
+                    _state.Settings.LastSeenVersion = AppVersion.Value;
+                    _state.Settings.PendingUpdateNotes = "";
+                    ConfigManager.SaveAtomic(_state);
+                    WhatsNewWindow.ShowFor(_state, notes);
                 }
             }));
             Win32Layered.AddClipboardFormatListener(Handle);
@@ -615,6 +636,13 @@ namespace OpenPixel
                 _state.IslandOpen = false;
                 _state.OpenSpring.SetTarget(0.0f, _state.Settings.ReduceMotion);
                 _state.FadeSpring.SetTarget(0.0f, _state.Settings.ReduceMotion);
+                // When collapsing over another app with auto-hide/slim-strip active, go directly
+                // into the idle state instead of flashing the intermediate normal/voice pill first.
+                bool slimOverApps = _state.Settings.SlimStripUnderMaximized || _state.Settings.NotchAutoHide;
+                if (slimOverApps && !_state.IsDesktopForeground && !_state.ToastActive && !_state.IsFullscreenGameActive)
+                {
+                    _state.SlimIdleSpring.Snap(100.0f);
+                }
             }
             StartAnimTimer();
             StepSpringsAndRender();
@@ -1423,6 +1451,13 @@ namespace OpenPixel
                 {
                     int maxScroll = Math.Max(0, _state.AiUsage.Models.Count - 4);
                     _state.AiUsageScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
+                    RenderIslandNow();
+                    return;
+                }
+                if (_state.ActivePanel == PanelId.Controls && _state.ShowControlsMixer)
+                {
+                    int maxScroll = Math.Max(0, _state.AppAudioSessions.Count - 4);
+                    _state.ControlsMixerScroll = Math.Clamp(_state.ControlsMixerScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
                     RenderIslandNow();
                     return;
                 }

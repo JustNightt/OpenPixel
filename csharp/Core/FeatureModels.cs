@@ -105,6 +105,7 @@ namespace OpenPixel.Core
         public double WeekCostUsd { get; set; }
         public string Error { get; set; } = "";
         public string OpenRouterBalance { get; set; } = "";
+        public string FreebuffBalance { get; set; } = "";
         public List<string> DetectedTools { get; } = new();
         public List<AiUsageModelRow> Models { get; } = new();
     }

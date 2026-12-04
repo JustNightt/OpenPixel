@@ -213,17 +213,38 @@ namespace OpenPixel.UI
 
         private string _lastRefreshKey = "";
 
+        public void ForceRenderNow()
+        {
+            _lastRefreshKey = "";
+            RenderNow();
+        }
+
+        public void MoveAndScale(int x, int y, int scalePercent)
+        {
+            _screenX = x;
+            _screenY = y;
+            if (scalePercent >= 50 && scalePercent <= 200 && scalePercent != ScalePercent)
+                ApplyScale(scalePercent);
+            else
+                PositionWindow();
+            ForceRenderNow();
+        }
+
         // The 1 Hz tick used to repaint every widget (and re-capture the glass)
         // even when nothing visible changed. Widgets that only show minutes are
-        // repainted once a minute; live gauges still update every second.
+        // repainted once a minute; live gauges and media widgets update every second.
         public void RefreshIfStale()
         {
             string minute = DateTime.Now.ToString("yyyyMMddHHmm");
-            string look = $"{(int)_state.Settings.Theme}:{(int)_state.Settings.GlassBlurRadius}:{_state.Settings.FontIndex}:{_state.Settings.DayClockAccentColorArgb}";
+            var st = _state.Settings;
+            string look = $"{(int)st.Theme}:{(int)st.CardBackground}:{(int)st.GlassBlurRadius}:{st.FontIndex}:{st.AccentColorArgb}:{st.DayClockAccentColorArgb}:{st.TextScale:0.00}:{st.WeatherTempC}:{st.WeatherCondition}:{st.WeatherCity}";
+            string mediaKey = $"{_state.Media.HasSession}:{_state.Media.IsPlaying}:{_state.Media.Title}:{(int)_state.Media.PositionSec}";
             string key = WidgetType switch
             {
                 WidgetType.FocusTimer or WidgetType.PcStats or WidgetType.Batteries
                     => minute + ":" + DateTime.Now.Second + ":" + look,
+                WidgetType.NowPlaying or WidgetType.DayClock
+                    => minute + ":" + look + ":" + mediaKey,
                 _ => minute + ":" + look
             };
             if (key == _lastRefreshKey) return;
@@ -428,16 +449,30 @@ namespace OpenPixel.UI
             }
             if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE)
             {
-                // A monitor change or Explorer restart invalidates both the layer
-                // host and the widget's position; re-host, then repaint.
+                // A monitor change, wallpaper change, or Explorer restart invalidates the layer
+                // host and cached wallpaper glass; invalidate cache, re-host, and repaint.
                 DesktopLayer.Reset();
                 _layerAttached = false;
+                SkiaLiquidGlass.InvalidateWallpaperCache();
                 BeginInvoke(new Action(() =>
                 {
                     if (IsDisposed) return;
                     TryAttachToDesktopLayer();
                     PositionWindow();
-                    RenderNow();
+                    AuxiliaryWindows.SyncWallpaperChangeIfNeeded(_state, force: true);
+                    ForceRenderNow();
+
+                    // Second pass 350ms later in case Windows finishes writing TranscodedWallpaper asynchronously
+                    var settle = new System.Windows.Forms.Timer { Interval = 350 };
+                    settle.Tick += (_, _) =>
+                    {
+                        settle.Stop();
+                        settle.Dispose();
+                        if (IsDisposed || !IsHandleCreated) return;
+                        SkiaLiquidGlass.InvalidateWallpaperCache();
+                        ForceRenderNow();
+                    };
+                    settle.Start();
                 }));
             }
             base.WndProc(ref m);
@@ -728,6 +763,14 @@ namespace OpenPixel.UI
                     _renderer.DrawLine(trackL, barY, knobX, barY, ink, 1.8f * k);
                     _renderer.FillCircle(knobX, barY, 5.5f * k, Color.FromArgb(65, ink.R, ink.G, ink.B));
                     _renderer.FillCircle(knobX, barY, 2.8f * k, ink);
+                    if (m.DurationSec > 0.1)
+                    {
+                        _renderer.AddHitRegion("dc-seek", new RectangleF(trackL, barY - 10.0f * k, trackW, 20.0f * k), null, normX =>
+                        {
+                            WindowsSystemHooks.SeekMediaPosition(_state, normX * m.DurationSec);
+                            ForceRenderNow();
+                        });
+                    }
                     y += 22.0f * k;
 
                     // Crisp, high-legibility song title & artist with subtle dark drop-shadow over any wallpaper
@@ -757,11 +800,11 @@ namespace OpenPixel.UI
                     _renderer.DrawLucideIcon(m.IsPlaying ? "pause" : "play", midX, btnY, 14.0f * k, accentCol, 1.5f * k);
                     _renderer.DrawLucideIcon("skip-forward", midX + 28.0f * k, btnY, 13.0f * k, accentCol, 1.4f * k);
                     _renderer.AddHitRegion("dc-prev", new RectangleF(midX - 40.0f * k, btnY - 12.0f * k, 24.0f * k, 24.0f * k),
-                        () => WindowsSystemHooks.MediaPreviousTrack(_state));
+                        () => { WindowsSystemHooks.MediaPreviousTrack(_state); ForceRenderNow(); });
                     _renderer.AddHitRegion("dc-play", new RectangleF(midX - 13.0f * k, btnY - 12.0f * k, 26.0f * k, 24.0f * k),
-                        () => WindowsSystemHooks.MediaTogglePlayPause(_state));
+                        () => { WindowsSystemHooks.MediaTogglePlayPause(_state); ForceRenderNow(); });
                     _renderer.AddHitRegion("dc-next", new RectangleF(midX + 16.0f * k, btnY - 12.0f * k, 24.0f * k, 24.0f * k),
-                        () => WindowsSystemHooks.MediaNextTrack(_state));
+                        () => { WindowsSystemHooks.MediaNextTrack(_state); ForceRenderNow(); });
                     y += 28.0f * k;
                 }
             }
@@ -784,10 +827,11 @@ namespace OpenPixel.UI
                     _renderer.FillCircle(sunCx + 3.0f * k, sunCy + 12.0f * k, 6.5f * k, Color.FromArgb(245, 250, 250, 252));
 
                     string city = string.IsNullOrWhiteSpace(s.WeatherCity) ? "LOCAL" : s.WeatherCity.ToUpperInvariant();
+                    string cond = string.IsNullOrWhiteSpace(s.WeatherCondition) ? "FAIR" : s.WeatherCondition.ToUpperInvariant();
                     int tempF = (int)Math.Round(s.WeatherTempC * 9.0 / 5.0 + 32.0);
                     _renderer.DrawTextStr(city, new RectangleF(sunCx + 24.0f * k, botY + 8.0f * k, 150.0f * k, 18.0f * k),
                         11.5f * k, true, ink, hAlign: StringAlignment.Near);
-                    _renderer.DrawTextStr($"FAIR {tempF}°F", new RectangleF(sunCx + 24.0f * k, botY + 25.0f * k, 150.0f * k, 16.0f * k),
+                    _renderer.DrawTextStr($"{cond} {tempF}°F", new RectangleF(sunCx + 24.0f * k, botY + 25.0f * k, 150.0f * k, 16.0f * k),
                         9.0f * k, false, muted, hAlign: StringAlignment.Near);
                 }
 
@@ -917,14 +961,17 @@ namespace OpenPixel.UI
 
         private void DrawWeather(DateTime now, Color ink, Color muted)
         {
-            // Exact match to NotchPixel glass Weather widget: huge "23°" + crisp outline icon | hairline | "Cloudy" + "H 23° L 13°"
+            // Real live weather from WeatherService (auto-located + Open-Meteo)
+            WeatherService.EnsureFresh(_state);
             float k = ScalePercent / 100.0f;
             float pad = 18.0f * k;
+            string cond = string.IsNullOrWhiteSpace(_state.Settings.WeatherCondition) ? "Fair" : _state.Settings.WeatherCondition;
+            string wIcon = WeatherService.IconForCondition(cond);
             _renderer.DrawTextStr($"{_state.Settings.WeatherTempC}\u00B0", new RectangleF(pad, 10.0f * k, 120.0f * k, 46.0f * k), 30.0f * k, true, ink);
-            _renderer.DrawLucideIcon("cloud", Width - pad - 20.0f * k, 32.0f * k, 24.0f * k, ink, 1.7f);
+            _renderer.DrawLucideIcon(wIcon, Width - pad - 20.0f * k, 32.0f * k, 24.0f * k, ink, 1.7f);
             float divY = Height - 40.0f * k;
             _renderer.DrawLine(pad, divY, Width - pad, divY, Color.FromArgb(36, 255, 255, 255), 1.0f);
-            _renderer.DrawTextStr("Cloudy", new RectangleF(pad, divY + 8.0f * k, 110.0f * k, 20.0f * k), 12.0f * k, false, muted);
+            _renderer.DrawTextStr(cond, new RectangleF(pad, divY + 8.0f * k, 118.0f * k, 20.0f * k), 12.0f * k, false, muted);
             _renderer.DrawTextStr($"H {_state.Settings.WeatherHighC}\u00B0  L {_state.Settings.WeatherLowC}\u00B0", new RectangleF(Width - pad - 110.0f * k, divY + 8.0f * k, 110.0f * k, 20.0f * k), 11.8f * k, false, muted, hAlign: StringAlignment.Far);
         }
 
@@ -1475,33 +1522,60 @@ namespace OpenPixel.UI
                 _renderer.DrawRoundedRect(artRect, artR, Color.FromArgb(55, 255, 255, 255), 1.0f);
             }
 
-            // Play/Pause circular button on the right
-            float btnSz = 38.0f * k;
-            float btnX = Width - pad - btnSz;
-            float btnY = artRect.Y + (artSz - btnSz) * 0.5f;
-            var playRect = new RectangleF(btnX, btnY, btnSz, btnSz);
+            // Transport controls on the right: Prev | Play/Pause | Next
+            float playSz = 34.0f * k;
+            float skipSz = 24.0f * k;
+            float ctrlGap = 4.0f * k;
+            float nextX = Width - pad - skipSz;
+            float playX = nextX - ctrlGap - playSz;
+            float prevX = playX - ctrlGap - skipSz;
+            float ctrlCy = artRect.Y + artSz * 0.5f;
+
+            var prevRect = new RectangleF(prevX, ctrlCy - skipSz * 0.5f, skipSz, skipSz);
+            var playRect = new RectangleF(playX, ctrlCy - playSz * 0.5f, playSz, playSz);
+            var nextRect = new RectangleF(nextX, ctrlCy - skipSz * 0.5f, skipSz, skipSz);
+
+            bool prevHov = _renderer.IsHovered(prevRect, _hoverX, _hoverY);
             bool playHov = _renderer.IsHovered(playRect, _hoverX, _hoverY);
+            bool nextHov = _renderer.IsHovered(nextRect, _hoverX, _hoverY);
+
+            if (prevHov) _renderer.FillCircle(prevRect.X + skipSz * 0.5f, ctrlCy, skipSz * 0.5f, Color.FromArgb(36, primaryInk.R, primaryInk.G, primaryInk.B));
+            _renderer.DrawLucideIcon("skip-back", prevRect.X + skipSz * 0.5f, ctrlCy, 13.5f * k, primaryInk, 1.7f);
+            _renderer.AddHitRegion("dw-np-prev", prevRect, () =>
+            {
+                WindowsSystemHooks.MediaPreviousTrack(_state);
+                ForceRenderNow();
+            });
+
             Color btnFill = Color.FromArgb(playHov ? 255 : 230, primaryInk.R, primaryInk.G, primaryInk.B);
-            _renderer.FillCircle(playRect.X + btnSz * 0.5f, playRect.Y + btnSz * 0.5f, btnSz * 0.5f, btnFill);
+            _renderer.FillCircle(playRect.X + playSz * 0.5f, ctrlCy, playSz * 0.5f, btnFill);
             Color glyphCol = ThemeSpec.AdaptiveInkForBackground(primaryInk);
             _renderer.DrawLucideIcon(m.IsPlaying ? "pause" : "play",
-                playRect.X + btnSz * 0.5f + (m.IsPlaying ? 0.0f : 1.0f * k),
-                playRect.Y + btnSz * 0.5f, 16.0f * k, glyphCol, 1.8f);
+                playRect.X + playSz * 0.5f + (m.IsPlaying ? 0.0f : 1.0f * k),
+                ctrlCy, 15.0f * k, glyphCol, 1.8f);
             _renderer.AddHitRegion("dw-np-play", playRect, () =>
             {
                 WindowsSystemHooks.MediaTogglePlayPause(_state);
-                RenderNow();
+                ForceRenderNow();
+            });
+
+            if (nextHov) _renderer.FillCircle(nextRect.X + skipSz * 0.5f, ctrlCy, skipSz * 0.5f, Color.FromArgb(36, primaryInk.R, primaryInk.G, primaryInk.B));
+            _renderer.DrawLucideIcon("skip-forward", nextRect.X + skipSz * 0.5f, ctrlCy, 13.5f * k, primaryInk, 1.7f);
+            _renderer.AddHitRegion("dw-np-next", nextRect, () =>
+            {
+                WindowsSystemHooks.MediaNextTrack(_state);
+                ForceRenderNow();
             });
 
             // Song Title & Author in the middle
-            float textX = artRect.Right + 12.0f * k;
-            float textW = Math.Max(60.0f, btnX - textX - 10.0f * k);
+            float textX = artRect.Right + 10.0f * k;
+            float textW = Math.Max(48.0f, prevX - textX - 8.0f * k);
             string title = m.HasSession && !string.IsNullOrWhiteSpace(m.Title) ? m.Title : "Nothing playing";
             string author = m.HasSession && !string.IsNullOrWhiteSpace(m.Artist) ? m.Artist : "Play music on Spotify or web";
-            _renderer.DrawTextStr(title, new RectangleF(textX, artRect.Y + 6.0f * k, textW, 22.0f * k), 12.8f * k, true, primaryInk);
-            _renderer.DrawTextStr(author, new RectangleF(textX, artRect.Y + 29.0f * k, textW, 18.0f * k), 10.2f * k, false, secondaryInk);
+            _renderer.DrawTextStr(title, new RectangleF(textX, artRect.Y + 6.0f * k, textW, 22.0f * k), 12.5f * k, true, primaryInk);
+            _renderer.DrawTextStr(author, new RectangleF(textX, artRect.Y + 29.0f * k, textW, 18.0f * k), 10.0f * k, false, secondaryInk);
 
-            // Mini interactive progress bar along the bottom
+            // Interactive progress/seek bar along the bottom
             float barY = Height - 13.0f * k;
             float barW = Width - pad * 2.0f;
             float prog = (m.HasSession && m.DurationSec > 0.1) ? Math.Clamp((float)(m.PositionSec / m.DurationSec), 0.0f, 1.0f) : 0.0f;
@@ -1510,9 +1584,17 @@ namespace OpenPixel.UI
                 : Color.FromArgb(255, 248, 248, 250);
             float barLum = (0.2126f * barCol.R + 0.7152f * barCol.G + 0.0722f * barCol.B) / 255.0f;
             if (barLum < 0.26f) barCol = Color.FromArgb(255, 248, 248, 250);
-            _renderer.FillRoundedRect(new RectangleF(pad, barY, barW, 3.6f * k), 1.8f * k, Color.FromArgb(52, primaryInk.R, primaryInk.G, primaryInk.B));
+            _renderer.FillRoundedRect(new RectangleF(pad, barY, barW, 4.0f * k), 2.0f * k, Color.FromArgb(52, primaryInk.R, primaryInk.G, primaryInk.B));
             if (prog > 0.005f)
-                _renderer.FillRoundedRect(new RectangleF(pad, barY, Math.Max(4.0f * k, barW * prog), 3.6f * k), 1.8f * k, barCol);
+                _renderer.FillRoundedRect(new RectangleF(pad, barY, Math.Max(4.0f * k, barW * prog), 4.0f * k), 2.0f * k, barCol);
+            if (m.HasSession && m.DurationSec > 0.1)
+            {
+                _renderer.AddHitRegion("dw-np-seek", new RectangleF(pad, barY - 8.0f * k, barW, 20.0f * k), null, normX =>
+                {
+                    WindowsSystemHooks.SeekMediaPosition(_state, normX * m.DurationSec);
+                    ForceRenderNow();
+                });
+            }
         }
 
         private void DrawFlipClock(DateTime now, Color ink, Color muted, Color accent)
@@ -1724,7 +1806,11 @@ namespace OpenPixel.UI
 
                 try
                 {
-                    if (_renderer.DispatchClick(e.X, e.Y)) return;
+                    if (_renderer.DispatchClick(e.X, e.Y))
+                    {
+                        if (!string.IsNullOrEmpty(_renderer.ActiveDragId)) Capture = true;
+                        return;
+                    }
                 }
                 catch { }
 
@@ -1734,7 +1820,7 @@ namespace OpenPixel.UI
                 _dragOffsetY = cursor.Y - _screenY;
                 _isDragging = true;
                 Capture = true;
-                ScreenSnapGuideForm.ShowFor(Screen.FromPoint(cursor).Bounds, false, false);
+                ScreenSnapGuideForm.ShowFor(Screen.FromPoint(cursor).Bounds, false, false, null, null);
             }
         }
 
@@ -1743,6 +1829,11 @@ namespace OpenPixel.UI
             base.OnMouseMove(e);
             _hoverX = e.X;
             _hoverY = e.Y;
+            if (!string.IsNullOrEmpty(_renderer.ActiveDragId) && (Control.MouseButtons & MouseButtons.Left) != 0)
+            {
+                _renderer.DispatchDrag(e.X, e.Y);
+                return;
+            }
             if (!_pointerInside)
             {
                 _pointerInside = true;
@@ -1786,7 +1877,7 @@ namespace OpenPixel.UI
                     return;
                 }
 
-                // Zero-lag native move + smooth center-snap with '+' crosshair guide
+                // Zero-lag native move + center snap + smart widget-to-widget alignment guides + grid snap
                 Point cursor = Cursor.Position;
                 int nx = cursor.X - _dragOffsetX;
                 int ny = cursor.Y - _dragOffsetY;
@@ -1800,7 +1891,48 @@ namespace OpenPixel.UI
                 if (snapX) nx = centerX;
                 if (snapY) ny = centerY;
 
-                ScreenSnapGuideForm.ShowFor(mon, snapX, snapY);
+                float? alignX = null;
+                float? alignY = null;
+                const int widgetSnap = 10;
+                foreach (var other in AuxiliaryWindows.ActiveWidgets)
+                {
+                    if (other == null || other == this || other.IsDisposed || !other.Visible) continue;
+                    int oLeft = other.Left, oRight = other.Left + other.Width, oMidX = other.Left + other.Width / 2;
+                    int oTop = other.Top, oBot = other.Top + other.Height, oMidY = other.Top + other.Height / 2;
+
+                    if (!snapX && !alignX.HasValue)
+                    {
+                        if (Math.Abs(nx - oLeft) <= widgetSnap) { nx = oLeft; alignX = oLeft - mon.Left; }
+                        else if (Math.Abs((nx + Width) - oRight) <= widgetSnap) { nx = oRight - Width; alignX = oRight - mon.Left; }
+                        else if (Math.Abs((nx + Width / 2) - oMidX) <= widgetSnap) { nx = oMidX - Width / 2; alignX = oMidX - mon.Left; }
+                        else if (Math.Abs(nx - (oRight + 12)) <= widgetSnap) { nx = oRight + 12; alignX = oRight + 12 - mon.Left; }
+                        else if (Math.Abs((nx + Width) - (oLeft - 12)) <= widgetSnap) { nx = oLeft - 12 - Width; alignX = oLeft - 12 - mon.Left; }
+                    }
+                    if (!snapY && !alignY.HasValue)
+                    {
+                        if (Math.Abs(ny - oTop) <= widgetSnap) { ny = oTop; alignY = oTop - mon.Top; }
+                        else if (Math.Abs((ny + Height) - oBot) <= widgetSnap) { ny = oBot - Height; alignY = oBot - mon.Top; }
+                        else if (Math.Abs((ny + Height / 2) - oMidY) <= widgetSnap) { ny = oMidY - Height / 2; alignY = oMidY - mon.Top; }
+                        else if (Math.Abs(ny - (oBot + 12)) <= widgetSnap) { ny = oBot + 12; alignY = oBot + 12 - mon.Top; }
+                        else if (Math.Abs((ny + Height) - (oTop - 12)) <= widgetSnap) { ny = oTop - 12 - Height; alignY = oTop - 12 - mon.Top; }
+                    }
+                }
+
+                // Subtle 48px grid snap when not locked to center or another widget
+                const int gridStep = 48;
+                const int gridSnap = 6;
+                if (!snapX && !alignX.HasValue)
+                {
+                    int gx = mon.Left + (int)Math.Round((nx - mon.Left) / (double)gridStep) * gridStep;
+                    if (Math.Abs(nx - gx) <= gridSnap) nx = gx;
+                }
+                if (!snapY && !alignY.HasValue)
+                {
+                    int gy = mon.Top + (int)Math.Round((ny - mon.Top) / (double)gridStep) * gridStep;
+                    if (Math.Abs(ny - gy) <= gridSnap) ny = gy;
+                }
+
+                ScreenSnapGuideForm.ShowFor(mon, snapX, snapY, alignX, alignY);
 
                 if (nx == _screenX && ny == _screenY) return;
                 _screenX = nx;
@@ -1812,6 +1944,12 @@ namespace OpenPixel.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (!string.IsNullOrEmpty(_renderer.ActiveDragId))
+            {
+                _renderer.ClearActiveDrag();
+                Capture = false;
+                return;
+            }
             if (e.Button == MouseButtons.Left && _isResizing)
             {
                 _isResizing = false;
@@ -2096,6 +2234,8 @@ namespace OpenPixel.UI
         private readonly LiquidGlassRenderer _renderer = new();
         private bool _snapX;
         private bool _snapY;
+        private float? _alignX;
+        private float? _alignY;
 
         private ScreenSnapGuideForm()
         {
@@ -2117,15 +2257,18 @@ namespace OpenPixel.UI
             }
         }
 
-        public static void ShowFor(Rectangle monitorBounds, bool snapX, bool snapY)
+        public static void ShowFor(Rectangle monitorBounds, bool snapX, bool snapY, float? alignX = null, float? alignY = null)
         {
             try
             {
                 if (_inst == null || _inst.IsDisposed) _inst = new ScreenSnapGuideForm();
                 if (_inst.Bounds != monitorBounds) _inst.Bounds = monitorBounds;
-                bool changed = !_inst.Visible || _inst._snapX != snapX || _inst._snapY != snapY;
+                bool changed = !_inst.Visible || _inst._snapX != snapX || _inst._snapY != snapY ||
+                               _inst._alignX != alignX || _inst._alignY != alignY;
                 _inst._snapX = snapX;
                 _inst._snapY = snapY;
+                _inst._alignX = alignX;
+                _inst._alignY = alignY;
                 if (!_inst.Visible) _inst.Show();
                 if (changed) _inst.RenderGuide();
             }
@@ -2146,12 +2289,39 @@ namespace OpenPixel.UI
             if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
             float cx = Width * 0.5f;
             float cy = Height * 0.5f;
-            Color vCol = _snapX ? Color.FromArgb(220, 43, 228, 234) : Color.FromArgb(65, 255, 255, 255);
-            Color hCol = _snapY ? Color.FromArgb(220, 43, 228, 234) : Color.FromArgb(65, 255, 255, 255);
-            _renderer.DrawLine(cx, 0, cx, Height, vCol, _snapX ? 1.6f : 1.0f);
-            _renderer.DrawLine(0, cy, Width, cy, hCol, _snapY ? 1.6f : 1.0f);
+
+            // Subtle gray alignment grid (48px cells) so you can place & align widgets cleanly anywhere
+            const int gridStep = 48;
+            using (var gridPen = new Pen(Color.FromArgb(34, 195, 200, 210), 1.0f))
+            {
+                for (int gx = gridStep; gx < Width; gx += gridStep)
+                {
+                    if (Math.Abs(gx - cx) < 6) continue;
+                    _renderer.G.DrawLine(gridPen, gx, 0, gx, Height);
+                }
+                for (int gy = gridStep; gy < Height; gy += gridStep)
+                {
+                    if (Math.Abs(gy - cy) < 6) continue;
+                    _renderer.G.DrawLine(gridPen, 0, gy, Width, gy);
+                }
+            }
+
+            // Blue center guidelines on both vertical and horizontal middles
+            Color vCol = _snapX ? Color.FromArgb(230, 43, 228, 234) : Color.FromArgb(110, 56, 189, 248);
+            Color hCol = _snapY ? Color.FromArgb(230, 43, 228, 234) : Color.FromArgb(110, 56, 189, 248);
+            _renderer.DrawLine(cx, 0, cx, Height, vCol, _snapX ? 1.8f : 1.15f);
+            _renderer.DrawLine(0, cy, Width, cy, hCol, _snapY ? 1.8f : 1.15f);
+
+            // Smart widget-to-widget alignment lines when snapped to another widget
+            if (_alignX.HasValue || _alignY.HasValue)
+            {
+                using var alignPen = new Pen(Color.FromArgb(225, 43, 228, 234), 1.4f) { DashStyle = DashStyle.Dash };
+                if (_alignX.HasValue) _renderer.G.DrawLine(alignPen, _alignX.Value, 0, _alignX.Value, Height);
+                if (_alignY.HasValue) _renderer.G.DrawLine(alignPen, 0, _alignY.Value, Width, _alignY.Value);
+            }
+
             // Crisp '+' center marker
-            Color plusCol = (_snapX || _snapY) ? Color.FromArgb(245, 43, 228, 234) : Color.FromArgb(140, 255, 255, 255);
+            Color plusCol = (_snapX || _snapY) ? Color.FromArgb(245, 43, 228, 234) : Color.FromArgb(175, 56, 189, 248);
             _renderer.DrawLine(cx - 10, cy, cx + 10, cy, plusCol, 2.0f);
             _renderer.DrawLine(cx, cy - 10, cx, cy + 10, plusCol, 2.0f);
             _renderer.EndLayeredFrame(Handle, Location, 255);

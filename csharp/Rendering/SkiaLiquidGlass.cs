@@ -245,6 +245,20 @@ half4 main(float2 fragCoord) {
             _capBufH = 0;
         }
 
+        private static long _wallpaperGeneration = 1;
+        private long _lastWallpaperGen = -1;
+
+        public static void InvalidateWallpaperCache()
+        {
+            lock (WallpaperSync)
+            {
+                _lastWallpaperCheckMs = 0;
+                _wallpaperCachedPath = "";
+                _wallpaperCachedMtime = DateTime.MinValue;
+            }
+            System.Threading.Interlocked.Increment(ref _wallpaperGeneration);
+        }
+
         private static Bitmap GetCachedWallpaperBitmap(Rectangle monitorBounds)
         {
             long now = Environment.TickCount64;
@@ -304,6 +318,7 @@ half4 main(float2 fragCoord) {
                     _wallpaperCachedPath = path;
                     _wallpaperCachedMtime = mtime;
                     _wallpaperCachedBounds = monitorBounds;
+                    System.Threading.Interlocked.Increment(ref _wallpaperGeneration);
                     return _wallpaperFullCache;
                 }
                 catch
@@ -869,7 +884,9 @@ half4 main(float2 fragCoord) {
                     return false;
                 }
 
+                long wpGen = System.Threading.Volatile.Read(ref _wallpaperGeneration);
                 if (_outputBitmap != null &&
+                    _lastWallpaperGen == wpGen &&
                     _lastScreenRect == screenRect &&
                     _lastW == capW && _lastH == capH &&
                     MathF.Abs(safeBlur - _lastBlur) < 0.4f &&
@@ -907,6 +924,7 @@ half4 main(float2 fragCoord) {
                 _lastH = capH;
                 _lastBlur = safeBlur;
                 _lastTheme = SurfaceTheme.LiquidGlass;
+                _lastWallpaperGen = System.Threading.Volatile.Read(ref _wallpaperGeneration);
 
                 var rawInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Opaque);
                 var premulInfo = new SKImageInfo(capW, capH, SKColorType.Bgra8888, SKAlphaType.Premul);

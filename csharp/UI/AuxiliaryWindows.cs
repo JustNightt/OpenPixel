@@ -29,6 +29,11 @@ namespace OpenPixel.UI
         private static DrawerForm _lyricsDrawer;
         private static DrawerForm _chatDrawer;
         private static WebViewWindow _webWindow;
+        private static string _lastWallpaperKey = "";
+        private static string _lastWallpaperStamp = "";
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, System.Text.StringBuilder pvParam, uint fWinIni);
 
         public static IReadOnlyList<DesktopWidgetForm> ActiveWidgets => _widgets;
         public static LiveVideoWallpaperForm WallpaperForm => _wallpaperForm;
@@ -120,6 +125,197 @@ namespace OpenPixel.UI
             record.X = form.Left;
             record.Y = form.Top;
             record.ScalePercent = form.ScalePercent;
+            record.StyleMode = form.StyleMode;
+            record.CustomAccentArgb = form.CustomAccent.ToArgb();
+            SaveCurrentWallpaperLayout(state);
+        }
+
+        public static void ForceRepaintAllWidgets(GlobalAppState state = null)
+        {
+            if (state != null) SaveCurrentWallpaperLayout(state);
+            for (int i = _widgets.Count - 1; i >= 0; --i)
+            {
+                DesktopWidgetForm w = _widgets[i];
+                if (w.IsDisposed) { _widgets.RemoveAt(i); continue; }
+                if (w.Visible) w.ForceRenderNow();
+            }
+        }
+
+        private static (string Key, string Stamp) GetCurrentWallpaperIdentity(GlobalAppState state)
+        {
+            if (state?.Settings?.LiveVideoWallpaperEnabled == true && !string.IsNullOrWhiteSpace(state.Settings.LiveVideoWallpaperPath))
+            {
+                string vp = state.Settings.LiveVideoWallpaperPath.Trim();
+                return ("video:" + vp, "video:" + vp);
+            }
+            string path = "";
+            try
+            {
+                var sb = new System.Text.StringBuilder(520);
+                if (SystemParametersInfoW(0x0073, (uint)sb.Capacity, sb, 0))
+                    path = sb.ToString().TrimEnd('\0');
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                {
+                    string transcoded = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                        "Microsoft", "Windows", "Themes", "TranscodedWallpaper");
+                    if (File.Exists(transcoded)) path = transcoded;
+                }
+            }
+            catch { }
+            if (string.IsNullOrWhiteSpace(path)) return ("", "");
+            long ticks = 0;
+            try { if (File.Exists(path)) ticks = File.GetLastWriteTimeUtc(path).Ticks; } catch { }
+            // Key distinguishes distinct wallpaper files; if Windows only exposes TranscodedWallpaper, include ticks
+            string key = path.EndsWith("TranscodedWallpaper", StringComparison.OrdinalIgnoreCase)
+                ? path + "#" + ticks
+                : path;
+            return (key, path + "#" + ticks);
+        }
+
+        private static void SaveCurrentWallpaperLayout(GlobalAppState state)
+        {
+            if (state == null || !state.Settings.PerWallpaperWidgetLayouts) return;
+            var (key, _) = GetCurrentWallpaperIdentity(state);
+            if (string.IsNullOrWhiteSpace(key)) return;
+            state.Settings.WallpaperLayouts ??= new Dictionary<string, WallpaperLayoutProfile>(StringComparer.OrdinalIgnoreCase);
+            var copy = new List<WidgetPinRecord>();
+            foreach (var p in state.Settings.PinnedWidgets)
+            {
+                if (p == null) continue;
+                copy.Add(new WidgetPinRecord
+                {
+                    Type = p.Type,
+                    X = p.X,
+                    Y = p.Y,
+                    ScalePercent = p.ScalePercent,
+                    StyleMode = p.StyleMode,
+                    CustomAccentArgb = p.CustomAccentArgb
+                });
+            }
+            state.Settings.WallpaperLayouts[key] = new WallpaperLayoutProfile
+            {
+                Theme = state.Settings.Theme,
+                PinnedWidgets = copy
+            };
+        }
+
+        public static void SyncWallpaperChangeIfNeeded(GlobalAppState state, bool force = false)
+        {
+            if (state == null) return;
+            var (key, stamp) = GetCurrentWallpaperIdentity(state);
+            if (string.IsNullOrEmpty(stamp)) return;
+
+            if (string.IsNullOrEmpty(_lastWallpaperStamp))
+            {
+                _lastWallpaperKey = key;
+                _lastWallpaperStamp = stamp;
+                return;
+            }
+
+            bool stampChanged = !string.Equals(stamp, _lastWallpaperStamp, StringComparison.OrdinalIgnoreCase);
+            if (!stampChanged && !force) return;
+
+            string prevKey = _lastWallpaperKey;
+            _lastWallpaperKey = key;
+            _lastWallpaperStamp = stamp;
+
+            // Always invalidate Skia wallpaper glass cache so every widget re-syncs immediately
+            SkiaLiquidGlass.InvalidateWallpaperCache();
+
+            // Per-wallpaper widget positions & theme
+            if (state.Settings.PerWallpaperWidgetLayouts &&
+                !string.IsNullOrEmpty(prevKey) &&
+                !string.Equals(prevKey, key, StringComparison.OrdinalIgnoreCase))
+            {
+                state.Settings.WallpaperLayouts ??= new Dictionary<string, WallpaperLayoutProfile>(StringComparer.OrdinalIgnoreCase);
+                // Save outgoing wallpaper layout
+                var outCopy = new List<WidgetPinRecord>();
+                foreach (var p in state.Settings.PinnedWidgets)
+                {
+                    if (p == null) continue;
+                    outCopy.Add(new WidgetPinRecord
+                    {
+                        Type = p.Type,
+                        X = p.X,
+                        Y = p.Y,
+                        ScalePercent = p.ScalePercent,
+                        StyleMode = p.StyleMode,
+                        CustomAccentArgb = p.CustomAccentArgb
+                    });
+                }
+                state.Settings.WallpaperLayouts[prevKey] = new WallpaperLayoutProfile
+                {
+                    Theme = state.Settings.Theme,
+                    PinnedWidgets = outCopy
+                };
+
+                // Restore incoming wallpaper layout if previously saved
+                if (state.Settings.WallpaperLayouts.TryGetValue(key, out WallpaperLayoutProfile saved) && saved != null)
+                {
+                    state.Settings.Theme = saved.Theme;
+                    state.SnapThemeBlend(saved.Theme);
+                    if (saved.PinnedWidgets != null)
+                    {
+                        ApplySavedWidgetRecords(state, saved.PinnedWidgets);
+                    }
+                }
+                ConfigManager.SaveAtomic(state);
+            }
+
+            ForceRepaintAllWidgets();
+            WindowsSystemHooks.RequestUiWake();
+        }
+
+        private static void ApplySavedWidgetRecords(GlobalAppState state, List<WidgetPinRecord> records)
+        {
+            var wantedTypes = new HashSet<int>();
+            foreach (var r in records) if (r != null) wantedTypes.Add(r.Type);
+
+            // Remove widgets not in the saved layout
+            for (int i = _widgets.Count - 1; i >= 0; --i)
+            {
+                var w = _widgets[i];
+                if (w.IsDisposed || !wantedTypes.Contains((int)w.WidgetType))
+                {
+                    _widgets.RemoveAt(i);
+                    try { w.Close(); w.Dispose(); } catch { }
+                }
+            }
+
+            state.Settings.PinnedWidgets.Clear();
+            foreach (var rec in records)
+            {
+                if (rec == null || !Enum.IsDefined(typeof(WidgetType), rec.Type)) continue;
+                WidgetType wt = (WidgetType)rec.Type;
+                state.Settings.PinnedWidgets.Add(new WidgetPinRecord
+                {
+                    Type = rec.Type,
+                    X = rec.X,
+                    Y = rec.Y,
+                    ScalePercent = rec.ScalePercent,
+                    StyleMode = rec.StyleMode,
+                    CustomAccentArgb = rec.CustomAccentArgb
+                });
+
+                var existing = _widgets.Find(w => !w.IsDisposed && w.WidgetType == wt);
+                if (existing != null)
+                {
+                    existing.StyleMode = rec.StyleMode;
+                    if (rec.CustomAccentArgb != 0) existing.CustomAccent = Color.FromArgb(rec.CustomAccentArgb);
+                    existing.MoveAndScale(rec.X, rec.Y, rec.ScalePercent);
+                }
+                else
+                {
+                    var form = new DesktopWidgetForm(state, wt, rec.X, rec.Y);
+                    form.StyleMode = rec.StyleMode;
+                    if (rec.CustomAccentArgb != 0) form.CustomAccent = Color.FromArgb(rec.CustomAccentArgb);
+                    if (rec.ScalePercent != 100) form.ApplyScale(rec.ScalePercent);
+                    _widgets.Add(form);
+                    form.Show();
+                    form.AttachAndRender();
+                }
+            }
         }
 
         // Display mode / DPI changes re-clamp every desktop surface instead of
@@ -144,6 +340,8 @@ namespace OpenPixel.UI
         {
             TelemetryHistory.Sample(state.Telemetry);
             StockQuotes.Refresh(state.Settings.StockSymbols);
+            WeatherService.EnsureFresh(state);
+            SyncWallpaperChangeIfNeeded(state);
 
             for (int i = _widgets.Count - 1; i >= 0; --i)
             {

@@ -18,6 +18,23 @@ namespace OpenPixel.Core
         public int X { get; set; }
         public int Y { get; set; }
         public int ScalePercent { get; set; } = 100;
+        public int StyleMode { get; set; } = 0;
+        public int CustomAccentArgb { get; set; } = 0;
+    }
+
+    public sealed class AppAudioSession
+    {
+        public int ProcessId { get; set; }
+        public string ProcessName { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public float Volume01 { get; set; } = 1.0f;
+        public bool Muted { get; set; }
+    }
+
+    public sealed class WallpaperLayoutProfile
+    {
+        public SurfaceTheme Theme { get; set; } = SurfaceTheme.LiquidGlass;
+        public List<WidgetPinRecord> PinnedWidgets { get; set; } = new();
     }
 
     public sealed class AppSettings
@@ -34,6 +51,8 @@ namespace OpenPixel.Core
 
         // 1. General
         public bool HasCompletedOnboarding { get; set; } = false;
+        public string LastSeenVersion { get; set; } = "";
+        public string PendingUpdateNotes { get; set; } = "";
         public bool LaunchAtStartup { get; set; } = true;
         public string Language { get; set; } = "system";
         public bool SlimStripUnderMaximized { get; set; } = true;
@@ -66,7 +85,10 @@ namespace OpenPixel.Core
         public MotionSpeed MotionSpeed { get; set; } = MotionSpeed.Normal;
         public float HoverOpenDelaySec { get; set; } = 0.15f;
         public bool ReopenOnLastTab { get; set; } = true;
-        public bool NotchAutoHide { get; set; } = false; // Collapse to the slim idle strip over apps; hover it to open. The strip is never fully hidden.
+        public bool NotchAutoHide { get; set; } = false; // Collapse to the slim idle strip over apps; hover it to open.
+        public float IdleNotchLengthPercent { get; set; } = 100.0f; // 0 = hidden until top-center hover, 100 = default length
+        public bool PerWallpaperWidgetLayouts { get; set; } = true; // Save & restore widget positions + theme per wallpaper
+        public Dictionary<string, WallpaperLayoutProfile> WallpaperLayouts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public RestingInfoMode RestingMode { get; set; } = RestingInfoMode.MediaOnly;
         public bool ShowSongTitleInClosedPill { get; set; } = false;
         public bool ShowLyricsOnRestingNotch { get; set; } = false;
@@ -107,6 +129,7 @@ namespace OpenPixel.Core
         // 5. Widgets & Calendar in the Island
         public bool Use24HourClock { get; set; } = false;
         public string WeatherCity { get; set; } = "Local";
+        public string WeatherCondition { get; set; } = "Fair";
         public int WeatherTempC { get; set; } = 20;
         public int WeatherHighC { get; set; } = 22;
         public int WeatherLowC { get; set; } = 14;
@@ -408,6 +431,10 @@ namespace OpenPixel.Core
         public PanelId PreviousPanel = PanelId.Music;
         public PanelId ShownPanel = PanelId.Music;
         public bool ShowCalendarInIsland = false; // Newly shipped Calendar in the island view!
+        public bool ShowControlsMixer = false;
+        public int ControlsMixerScroll = 0;
+        public readonly List<AppAudioSession> AppAudioSessions = new();
+        public long LastAppAudioScanMs = 0;
         public bool ShowDeckInIsland = false;     // Dedicated PC Deck view in the island!
         public bool ShowLyricsInIsland = false;   // Expand inline synced lyrics inside Music card
         public int CalendarMonthOffset = 0;

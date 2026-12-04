@@ -720,6 +720,7 @@ namespace OpenPixel.UI
                 _gradSurf?.Dispose();
                 _cachedSkArt?.Dispose();
                 if (_instance == this) _instance = null;
+                WindowsSystemHooks.RequestUiWake();
             }
             base.Dispose(disposing);
         }

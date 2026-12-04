@@ -198,23 +198,31 @@ namespace OpenPixel.UI
             string cwd = TerminalService.ResolveCwd(state);
             string shellName = state.Settings.TerminalShell == "CMD" ? "CMD" : "PowerShell";
 
-            // Modern terminal header bar
+            // Modern terminal header bar (right-to-left measured chips so PowerShell / Folder / Clear never truncate)
             Color statusDot = state.TerminalBusy ? Color.FromArgb(255, 255, 189, 46) : Color.FromArgb(255, 48, 209, 88);
             r.FillCircle(x + 6.0f, y + 11.0f, 4.0f, statusDot);
-            r.DrawTextStr("Terminal", new RectangleF(x + 16.0f, y - 1.0f, 92.0f, 22.0f), 14.5f, true, theme.TextPrimary);
+            float termTitleW = MeasureButtonWidth(r, state, "Terminal", 14.5f, true, 10.0f, 76.0f, 130.0f);
+            r.DrawTextStr("Terminal", new RectangleF(x + 16.0f, y - 1.0f, termTitleW, 22.0f), 14.5f, true, theme.TextPrimary);
 
-            // Clickable working directory pill
-            var cwdPill = new RectangleF(x + 106.0f, y + 1.0f, Math.Max(90.0f, w - 306.0f), 22.0f);
+            float clearW = MeasureButtonWidth(r, state, "Clear", 9.7f, true, 18.0f, 52.0f, 88.0f);
+            float folderW = MeasureButtonWidth(r, state, "Folder", 9.7f, true, 18.0f, 56.0f, 96.0f);
+            float shellW = MeasureButtonWidth(r, state, shellName, 9.7f, true, 20.0f, 78.0f, 134.0f);
+
+            var clearChip = new RectangleF(x + w - clearW, y + 1.0f, clearW, 22.0f);
+            var folderChip = new RectangleF(clearChip.X - 6.0f - folderW, y + 1.0f, folderW, 22.0f);
+            var shellChip = new RectangleF(folderChip.X - 6.0f - shellW, y + 1.0f, shellW, 22.0f);
+
+            // Clickable working directory pill in remaining middle space
+            float cwdX = x + 16.0f + termTitleW + 6.0f;
+            float cwdW = Math.Max(48.0f, shellChip.X - 6.0f - cwdX);
+            var cwdPill = new RectangleF(cwdX, y + 1.0f, cwdW, 22.0f);
             r.FillRoundedRect(cwdPill, 7.0f, Color.FromArgb(theme.IsLight ? 16 : 22, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
-            r.DrawTextStr(ShortenPath(cwd, 48), new RectangleF(cwdPill.X + 8.0f, cwdPill.Y, cwdPill.Width - 16.0f, cwdPill.Height),
+            r.DrawTextStr(ShortenPath(cwd, 48), new RectangleF(cwdPill.X + 8.0f, cwdPill.Y, Math.Max(16.0f, cwdPill.Width - 16.0f), cwdPill.Height),
                 8.8f, false, theme.TextMuted, mono: true);
             r.AddHitRegion("term-cwd", cwdPill, () => FeatureActions.PickTerminalFolder(state));
 
-            var shellChip = new RectangleF(x + w - 190.0f, y + 1.0f, 76.0f, 22.0f);
             FeatureChip(r, state, "term-shell", shellName, shellChip, theme, true, () => FeatureActions.CycleTerminalShell(state));
-            var folderChip = new RectangleF(x + w - 108.0f, y + 1.0f, 52.0f, 22.0f);
             FeatureChip(r, state, "term-folder", "Folder", folderChip, theme, false, () => FeatureActions.PickTerminalFolder(state));
-            var clearChip = new RectangleF(x + w - 50.0f, y + 1.0f, 50.0f, 22.0f);
             FeatureChip(r, state, "term-clear", "Clear", clearChip, theme, false, () => FeatureActions.ClearTerminal(state));
 
             // Translucent glass terminal surface filling the full expanded notch height (no black box, no 3 colored dots)
@@ -580,13 +588,15 @@ namespace OpenPixel.UI
             float x, float y, float w, ThemeSpec theme, float timeSec)
         {
             AiUsageService.EnsureFresh(state);
-            r.DrawTextStr("AI usage", new RectangleF(x, y - 1.0f, 180.0f, 24.0f), 15.0f, true, theme.TextPrimary);
+            float ts = Math.Clamp(state.Settings.TextScale * Math.Max(1.0f, r.TextScaleMultiplier), 1.0f, 1.85f);
+            float refreshW = Math.Clamp(68.0f * ts, 74.0f, 118.0f);
+            r.DrawTextStr("AI usage", new RectangleF(x, y - 1.0f, Math.Max(120.0f, w - refreshW - 10.0f), 24.0f), 15.0f, true, theme.TextPrimary);
             string detectedLabel = state.AiUsage.DetectedTools.Count > 0
                 ? "Installed: " + string.Join(" · ", state.AiUsage.DetectedTools)
                 : "Scanning installed AI tools…";
             r.DrawTextStr(detectedLabel,
-                new RectangleF(x, y + 19.0f, w - 80.0f, 15.0f), 8.8f, false, theme.TextMuted);
-            var refresh = new RectangleF(x + w - 58.0f, y + 1.0f, 58.0f, 23.0f);
+                new RectangleF(x, y + 19.0f, Math.Max(80.0f, w - refreshW - 12.0f), 16.0f), 8.8f, false, theme.TextMuted);
+            var refresh = new RectangleF(x + w - refreshW, y + 1.0f, refreshW, 23.0f);
             FeatureChip(r, state, "usage-refresh", state.AiUsage.Loading ? "…" : "Refresh", refresh, theme, false,
                 () => AiUsageService.EnsureFresh(state, force: true), !state.AiUsage.Loading);
 
@@ -626,24 +636,37 @@ namespace OpenPixel.UI
                     AiUsageModelRow row = state.AiUsage.Models[offset + i];
                     float ry = listY + i * 24.0f;
                     r.FillRoundedRect(new RectangleF(x, ry, w, 23.0f), 8.0f, FeatureInk(theme, theme.IsLight ? 8 : 12));
-                    r.DrawTextStr(ShortModel(row.Model), new RectangleF(x + 9.0f, ry, w * 0.50f, 23.0f), 8.8f, false,
+                    float costW = row.CostUsd > 0 ? Math.Clamp(54.0f * ts, 52.0f, w * 0.20f) : 22.0f;
+                    float tokW = Math.Clamp(76.0f * ts, 74.0f, w * 0.25f);
+                    float modelW = Math.Max(90.0f, w - 18.0f - tokW - costW - 10.0f);
+                    r.DrawTextStr(ShortModel(row.Model), new RectangleF(x + 9.0f, ry, modelW, 23.0f), 8.8f, false,
                         theme.TextPrimary);
                     r.DrawTextStr(Compact(row.InputTokens + row.OutputTokens) + " tok",
-                        new RectangleF(x + w * 0.50f, ry, w * 0.26f, 23.0f), 8.6f, false, theme.TextMuted,
+                        new RectangleF(x + w - 9.0f - costW - 6.0f - tokW, ry, tokW, 23.0f), 8.6f, false, theme.TextMuted,
                         mono: true, hAlign: StringAlignment.Far);
                     r.DrawTextStr(row.CostUsd > 0 ? Money(row.CostUsd) : "—",
-                        new RectangleF(x + w * 0.78f, ry, w * 0.2f - 8.0f, 23.0f), 8.6f, true, theme.TextPrimary,
+                        new RectangleF(x + w - 9.0f - costW, ry, costW, 23.0f), 8.6f, true, theme.TextPrimary,
                         mono: true, hAlign: StringAlignment.Far);
                 }
             }
 
+            var balances = new List<string>();
+            if (!string.IsNullOrWhiteSpace(state.AiUsage.FreebuffBalance))
+                balances.Add("Freebuff · " + state.AiUsage.FreebuffBalance);
             if (!string.IsNullOrWhiteSpace(state.AiUsage.OpenRouterBalance))
-                r.DrawTextStr("OpenRouter · " + state.AiUsage.OpenRouterBalance,
-                    new RectangleF(x, y + 208.0f, w, 14.0f), 8.2f, false, theme.Accent);
+                balances.Add("OpenRouter · " + state.AiUsage.OpenRouterBalance);
+            if (balances.Count > 0)
+                r.DrawTextStr(string.Join("  ·  ", balances),
+                    new RectangleF(x, y + 208.0f, w, 15.0f), 8.2f, false, theme.Accent);
             string scanned = state.AiUsage.ScannedAtMs > 0
                 ? "Scanned " + Math.Max(0, (ConfigManager.GetTickMs() - state.AiUsage.ScannedAtMs) / 60000) + "m ago"
                 : "";
-            r.DrawTextStr(scanned + " · Local Claude, ChatGPT/Codex, Gemini & Freebuff logs",
+            bool hasFreebuff = state.AiUsage.DetectedTools.Exists(t =>
+                t.Equals("Freebuff", StringComparison.OrdinalIgnoreCase) || t.Equals("Free Buff", StringComparison.OrdinalIgnoreCase));
+            string footerSources = hasFreebuff
+                ? " · Local Claude, ChatGPT/Codex, Gemini & Freebuff"
+                : " · Local Claude, ChatGPT/Codex & Gemini logs";
+            r.DrawTextStr(scanned + footerSources,
                 new RectangleF(x, y + 230.0f, w, 14.0f), 7.4f, false, FeatureInk(theme, 90));
         }
 
@@ -665,7 +688,7 @@ namespace OpenPixel.UI
         {
             if (string.IsNullOrWhiteSpace(model)) return "Unknown";
             string m = model.Replace("claude-", "").Replace("gpt-", "GPT-");
-            return m.Length > 30 ? m.Substring(0, 29) + "…" : m;
+            return m.Length > 46 ? m.Substring(0, 45) + "…" : m;
         }
 
         // ====================================================================
@@ -675,11 +698,12 @@ namespace OpenPixel.UI
             LiquidGlassRenderer r, GlobalAppState state,
             float x, float y, float w, ThemeSpec theme, float timeSec)
         {
-            r.DrawLucideIcon("discord", x + 10.0f, y + 11.0f, 17.5f, Color.FromArgb(255, 88, 101, 242));
-            r.DrawTextStr("Discord", new RectangleF(x + 24.0f, y - 1.0f, 150.0f, 24.0f), 15.0f, true, theme.TextPrimary);
+            float ts = Math.Clamp(state.Settings.TextScale * Math.Max(1.0f, r.TextScaleMultiplier), 1.0f, 1.85f);
+            r.DrawLucideIcon("discord", x + 9.0f, y + 11.0f, 14.2f, Color.FromArgb(255, 88, 101, 242));
+            r.DrawTextStr("Discord", new RectangleF(x + 22.0f, y - 1.0f, 150.0f, 24.0f), 15.0f, true, theme.TextPrimary);
             string status = state.Discord.Connected ? (state.Discord.InVoice ? "In a voice channel" : "Connected")
                 : state.Discord.Connecting ? "Connecting…" : "Voice, from the notch";
-            r.DrawTextStr(status, new RectangleF(x, y + 19.0f, w - 110.0f, 15.0f), 8.8f, false, theme.TextMuted);
+            r.DrawTextStr(status, new RectangleF(x, y + 19.0f, w - 24.0f, 16.0f), 8.8f, false, theme.TextMuted);
             r.FillCircle(x + w - 8.0f, y + 13.0f, 3.4f, state.Discord.Connected
                 ? Color.FromArgb(255, 48, 209, 88)
                 : state.Discord.Connecting ? Color.FromArgb(255, 255, 159, 10)
@@ -690,12 +714,14 @@ namespace OpenPixel.UI
             {
                 r.DrawTextStr("Bring your own Discord app", new RectangleF(x, y + 47.0f, w, 20.0f), 11.0f, true, theme.TextPrimary);
                 r.DrawTextStr("Create an application at discord.com/developers, add http://localhost as a redirect, then paste its Client ID here. The app talks to the Discord desktop client through local RPC.",
-                    new RectangleF(x, y + 68.0f, w - 8.0f, 52.0f), 9.0f, false, theme.TextMuted, noWrap: false);
+                    new RectangleF(x, y + 68.0f, w - 8.0f, 54.0f), 9.0f, false, theme.TextMuted, noWrap: false);
+                float setupW = MeasureButtonWidth(r, state, "Set Client ID", 10.4f, true, 26.0f, 114.0f, w * 0.44f);
+                float devW = MeasureButtonWidth(r, state, "Developer portal", 10.4f, true, 28.0f, 142.0f, Math.Max(142.0f, w - setupW - 8.0f));
                 FeatureButton(r, state, "disc-setup", "Set Client ID",
-                    new RectangleF(x, y + 130.0f, 112.0f, 30.0f), theme,
+                    new RectangleF(x, y + 130.0f, setupW, 30.0f), theme,
                     () => FeatureActions.EditDiscordClientId(state), primary: true);
                 FeatureButton(r, state, "disc-dev", "Developer portal",
-                    new RectangleF(x + 120.0f, y + 130.0f, 118.0f, 30.0f), theme,
+                    new RectangleF(x + setupW + 8.0f, y + 130.0f, devW, 30.0f), theme,
                     FeatureActions.OpenDiscordDeveloper);
                 return;
             }
@@ -705,23 +731,27 @@ namespace OpenPixel.UI
                 string line = state.Discord.Connecting
                     ? (string.IsNullOrWhiteSpace(state.Discord.Error) ? "Waiting for Discord…" : state.Discord.Error)
                     : "Connect to see the voice channel you are in and mute or deafen without leaving the notch.";
-                r.DrawTextStr(line, new RectangleF(x, y + 50.0f, w, 40.0f), 9.2f, false,
+                r.DrawTextStr(line, new RectangleF(x, y + 50.0f, w, 42.0f), 9.2f, false,
                     state.Discord.Error.Length > 0 && !state.Discord.Connecting
                         ? Color.FromArgb(255, 255, 112, 102) : theme.TextMuted, noWrap: false);
                 if (state.Discord.Connecting)
                 {
-                    FeatureButton(r, state, "disc-cancel", "Cancel", new RectangleF(x, y + 100.0f, 86.0f, 30.0f),
+                    float cancelW = Math.Clamp(86.0f * ts, 88.0f, 140.0f);
+                    FeatureButton(r, state, "disc-cancel", "Cancel", new RectangleF(x, y + 100.0f, cancelW, 30.0f),
                         theme, () => FeatureActions.DisconnectDiscord(state));
                 }
                 else
                 {
-                    FeatureButton(r, state, "disc-connect", "Connect", new RectangleF(x, y + 100.0f, 96.0f, 30.0f),
+                    float connW = Math.Clamp(92.0f * ts, 96.0f, 140.0f);
+                    float cidW = Math.Clamp(76.0f * ts, 80.0f, 120.0f);
+                    float secW = Math.Clamp(64.0f * ts, 68.0f, Math.Max(64.0f, w - connW - cidW - 14.0f));
+                    FeatureButton(r, state, "disc-connect", "Connect", new RectangleF(x, y + 100.0f, connW, 30.0f),
                         theme, () => FeatureActions.ConnectDiscord(state), primary: true);
                     FeatureChip(r, state, "disc-client", "Client ID",
-                        new RectangleF(x + 104.0f, y + 103.0f, 76.0f, 24.0f), theme, false,
+                        new RectangleF(x + connW + 8.0f, y + 103.0f, cidW, 24.0f), theme, false,
                         () => FeatureActions.EditDiscordClientId(state));
                     FeatureChip(r, state, "disc-secret", "Secret",
-                        new RectangleF(x + 186.0f, y + 103.0f, 62.0f, 24.0f), theme, false,
+                        new RectangleF(x + connW + 8.0f + cidW + 6.0f, y + 103.0f, secW, 24.0f), theme, false,
                         () => FeatureActions.EditDiscordSecret(state));
                 }
                 return;
@@ -731,7 +761,8 @@ namespace OpenPixel.UI
             {
                 FeatureEmpty(r, x, y + 40.0f, w, 150.0f, "discord", "No voice channel",
                     "Join a voice channel in Discord and it appears here.", theme);
-                FeatureButton(r, state, "disc-open", "Open Discord", new RectangleF(x, y + 196.0f, 112.0f, 28.0f),
+                float openW = Math.Clamp(114.0f * ts, 118.0f, 175.0f);
+                FeatureButton(r, state, "disc-open", "Open Discord", new RectangleF(x, y + 196.0f, openW, 28.0f),
                     theme, FeatureActions.OpenDiscord);
                 FeatureChip(r, state, "disc-disconnect", "Close",
                     new RectangleF(x + w - 70.0f, y + 198.0f, 70.0f, 24.0f), theme, false,

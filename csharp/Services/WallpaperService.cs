@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using OpenPixel.Core;
+using OpenPixel.Rendering;
 using OpenPixel.UI;
 using SkiaSharp;
 
@@ -102,6 +103,8 @@ namespace OpenPixel.Services
                 {
                     try { AuxiliaryWindows.UpdateLiveVideoWallpaper(state); } catch { }
                 }
+                SkiaLiquidGlass.InvalidateWallpaperCache();
+                try { AuxiliaryWindows.SyncWallpaperChangeIfNeeded(state, force: true); } catch { }
                 ConfigManager.SaveAtomic(state);
                 WindowsSystemHooks.RequestUiWake();
             }

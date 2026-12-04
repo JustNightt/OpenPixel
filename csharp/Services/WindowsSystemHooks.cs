@@ -48,6 +48,9 @@ namespace OpenPixel.Services
         // While a real fullscreen app is running, shell overlays (Start menu, search,
         // taskbar flyouts) open above it without ending the slim notch state.
         private static IntPtr _fullscreenLatchHwnd = IntPtr.Zero;
+        private static bool _lastRealFgWasDesktop = true;
+        private static long _lastMicActiveMs = 0;
+        private static string _lastMicAppName = "";
         private static ulong _prevKernelTime;
         private static ulong _prevUserTime;
         private static long _prevNetInBytes;
@@ -2098,14 +2101,46 @@ namespace OpenPixel.Services
             return "";
         }
 
+        private static readonly Color AgentFinishedColor = Color.FromArgb(255, 48, 209, 88);   // Green: finished
+        private static readonly Color AgentNeedsInputColor = Color.FromArgb(255, 255, 214, 10); // Yellow: awaiting input
+        private static readonly Color AgentStoppedColor = Color.FromArgb(255, 255, 69, 58);     // Red: stopped / error
+
+        private static void TriggerAgentAlert(
+            GlobalAppState state, string agentType, string title, string subtitle, Color statusColor, int processId = 0)
+        {
+            if (state == null || !state.Settings.NotificationsInIsland) return;
+            long tNow = ConfigManager.GetTickMs();
+            if (!state.FocusModeEnabled)
+            {
+                lock (state.SyncRoot)
+                {
+                    state.ToastPopupType = TopPopupType.AgentNudge;
+                    state.ToastAppName = agentType ?? "";
+                    state.ToastTitle = title ?? "";
+                    state.ToastSubtitle = subtitle ?? "";
+                    state.ToastAccent = statusColor;
+                    state.ToastIsReminder = false;
+                    state.ToastStartMs = tNow;
+                    state.ToastExpireMs = tNow + 3800;
+                    state.ToastActive = true;
+                }
+            }
+            PushNotification(state, agentType, title, subtitle, statusColor, processId: processId, showNotchToast: false);
+            RequestUiWake();
+        }
+
         /// <summary>
         /// Inspects the last JSONL line of an AI agent transcript to determine with 100% precision
-        /// whether the agent is still working vs. has delivered a final reply waiting for the user.
+        /// whether the agent is still working vs. finished, awaiting input, or stopped unexpectedly.
         /// </summary>
-        private static void ClassifyTranscriptTail(string label, string lastLine, out bool isWorkingStep, out bool isFinalReply, out string replyKey)
+        private static void ClassifyTranscriptTail(
+            string label, string lastLine,
+            out bool isWorkingStep, out bool isFinalReply, out bool isAwaitingInput, out bool isStopped, out string replyKey)
         {
             isWorkingStep = false;
             isFinalReply = false;
+            isAwaitingInput = false;
+            isStopped = false;
             replyKey = "";
             if (string.IsNullOrWhiteSpace(lastLine)) return;
 
@@ -2122,6 +2157,27 @@ namespace OpenPixel.Services
                     bool hasToolCalls = root.TryGetProperty("tool_calls", out var tc) &&
                                         tc.ValueKind == System.Text.Json.JsonValueKind.Array &&
                                         tc.GetArrayLength() > 0;
+
+                    if (status.Equals("ERROR", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("FAILED", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("CANCELLED", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("ABORTED", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("STOPPED", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isStopped = true;
+                        replyKey = "ag-stop:" + stepIdx;
+                        return;
+                    }
+
+                    if (status.Equals("WAITING_FOR_USER", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("AWAITING_INPUT", StringComparison.OrdinalIgnoreCase) ||
+                        lastLine.Contains("\"ask_question\"", StringComparison.OrdinalIgnoreCase) ||
+                        lastLine.Contains("\"notify_user\"", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isAwaitingInput = true;
+                        replyKey = "ag-wait:" + stepIdx;
+                        return;
+                    }
 
                     if (type.Equals("USER_INPUT", StringComparison.OrdinalIgnoreCase) ||
                         type.Equals("GENERIC", StringComparison.OrdinalIgnoreCase) ||
@@ -2145,6 +2201,32 @@ namespace OpenPixel.Services
                 // Claude Code / Codex / Gemini CLI JSONL formats
                 string role = root.TryGetProperty("role", out var rp) ? (rp.GetString() ?? "") : "";
                 string evType = root.TryGetProperty("type", out var et) ? (et.GetString() ?? "") : "";
+                string evStatus = root.TryGetProperty("status", out var es) ? (es.GetString() ?? "") : "";
+                string ts = root.TryGetProperty("timestamp", out var tsp) ? tsp.ToString() : lastLine.GetHashCode().ToString();
+
+                if (evType.Equals("error", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("aborted", StringComparison.OrdinalIgnoreCase) ||
+                    evStatus.Equals("error", StringComparison.OrdinalIgnoreCase) ||
+                    evStatus.Equals("stopped", StringComparison.OrdinalIgnoreCase) ||
+                    evStatus.Equals("cancelled", StringComparison.OrdinalIgnoreCase))
+                {
+                    isStopped = true;
+                    replyKey = label + "-stop:" + ts;
+                    return;
+                }
+
+                if (evType.Equals("permission_request", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("input_required", StringComparison.OrdinalIgnoreCase) ||
+                    evType.Equals("needs_input", StringComparison.OrdinalIgnoreCase) ||
+                    evStatus.Equals("waiting_for_user", StringComparison.OrdinalIgnoreCase) ||
+                    lastLine.Contains("\"ask_user\"", StringComparison.OrdinalIgnoreCase) ||
+                    lastLine.Contains("\"ask_question\"", StringComparison.OrdinalIgnoreCase))
+                {
+                    isAwaitingInput = true;
+                    replyKey = label + "-wait:" + ts;
+                    return;
+                }
+
                 bool isToolStep = lastLine.Contains("\"tool_use\"", StringComparison.OrdinalIgnoreCase) ||
                                   lastLine.Contains("\"tool_calls\"", StringComparison.OrdinalIgnoreCase) ||
                                   lastLine.Contains("\"function_call\"", StringComparison.OrdinalIgnoreCase) ||
@@ -2165,7 +2247,6 @@ namespace OpenPixel.Services
                     evType.Equals("task_complete", StringComparison.OrdinalIgnoreCase))
                 {
                     isFinalReply = true;
-                    string ts = root.TryGetProperty("timestamp", out var tsp) ? tsp.ToString() : lastLine.GetHashCode().ToString();
                     replyKey = label + ":" + ts;
                 }
             }
@@ -2225,7 +2306,7 @@ namespace OpenPixel.Services
                         tr.LastLength = newestLen;
                         tr.LastNotifiedLength = newestLen;
                         string initTail = ReadLastNonEmptyJsonLine(newestPath);
-                        ClassifyTranscriptTail(label, initTail, out _, out _, out string initKey);
+                        ClassifyTranscriptTail(label, initTail, out _, out _, out _, out _, out string initKey);
                         tr.LastNotifiedKey = initKey;
                         continue;
                     }
@@ -2237,7 +2318,7 @@ namespace OpenPixel.Services
                         tr.LastLength = newestLen;
                         tr.SawActiveTurn = false;
                         string swTail = ReadLastNonEmptyJsonLine(newestPath);
-                        ClassifyTranscriptTail(label, swTail, out bool swWork, out _, out string swKey);
+                        ClassifyTranscriptTail(label, swTail, out bool swWork, out _, out _, out _, out string swKey);
                         if (swWork) tr.SawActiveTurn = true;
                         else { tr.LastNotifiedLength = newestLen; tr.LastNotifiedKey = swKey; }
                         continue;
@@ -2247,7 +2328,7 @@ namespace OpenPixel.Services
                     tr.LastLength = newestLen;
 
                     string tailLine = ReadLastNonEmptyJsonLine(newestPath);
-                    ClassifyTranscriptTail(label, tailLine, out bool isWorking, out bool isFinalReply, out string replyKey);
+                    ClassifyTranscriptTail(label, tailLine, out bool isWorking, out bool isFinalReply, out bool isAwaitingInput, out bool isStopped, out string replyKey);
 
                     if (isWorking)
                     {
@@ -2255,34 +2336,33 @@ namespace OpenPixel.Services
                         UpsertAgentSessionInternal(state, label, "Working on your request…", "Working", 65, false, false,
                             source: "file", processId: 0, filePath: newestPath, workspace: label);
                     }
-                    else if (isFinalReply && tr.SawActiveTurn &&
+                    else if ((isFinalReply || isAwaitingInput || isStopped) && tr.SawActiveTurn &&
                              newestLen != tr.LastNotifiedLength &&
                              (string.IsNullOrEmpty(replyKey) || !string.Equals(replyKey, tr.LastNotifiedKey, StringComparison.Ordinal)))
                     {
-                        // Remind strictly ONCE for this finished reply, then disarm until a brand-new working turn occurs!
+                        // Remind strictly ONCE for this finished/waiting/stopped turn, then disarm until a brand-new working turn occurs!
                         tr.SawActiveTurn = false;
                         tr.LastNotifiedLength = newestLen;
                         tr.LastNotifiedKey = replyKey;
 
-                        UpsertAgentSessionInternal(state, label, "Ready for your reply", "Needs input", 100, true, true,
-                            source: "file", processId: 0, filePath: newestPath, workspace: label);
-
-                        long tNow = ConfigManager.GetTickMs();
-                        lock (state.SyncRoot)
+                        if (isStopped)
                         {
-                            state.ToastPopupType = TopPopupType.AgentNudge;
-                            state.ToastAppName = label;
-                            state.ToastTitle = $"{label} finished";
-                            state.ToastSubtitle = "Ready for your reply";
-                            state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
-                            state.ToastIsReminder = false;
-                            state.ToastStartMs = tNow;
-                            state.ToastExpireMs = tNow + 3800;
-                            state.ToastActive = true;
+                            UpsertAgentSessionInternal(state, label, "Session stopped", "Stopped", 0, false, false,
+                                source: "file", processId: 0, filePath: newestPath, workspace: label, suppressNotify: true);
+                            TriggerAgentAlert(state, label, $"{label} stopped", "Stopped unexpectedly", AgentStoppedColor);
                         }
-                        PushNotification(state, label, $"{label} finished", "Ready for your reply",
-                            Color.FromArgb(255, 48, 209, 88), processId: 0, showNotchToast: false);
-                        RequestUiWake();
+                        else if (isAwaitingInput)
+                        {
+                            UpsertAgentSessionInternal(state, label, "Awaiting your input", "Needs input", 90, true, true,
+                                source: "file", processId: 0, filePath: newestPath, workspace: label, suppressNotify: true);
+                            TriggerAgentAlert(state, label, $"{label} needs input", "Awaiting your input", AgentNeedsInputColor);
+                        }
+                        else
+                        {
+                            UpsertAgentSessionInternal(state, label, "Ready for your reply", "Done", 100, true, false,
+                                source: "file", processId: 0, filePath: newestPath, workspace: label, suppressNotify: true);
+                            TriggerAgentAlert(state, label, $"{label} finished", "Ready for your reply", AgentFinishedColor);
+                        }
                     }
                 }
                 catch { }
@@ -2490,7 +2570,8 @@ namespace OpenPixel.Services
                 }
                 foreach (int pid in stalePids) { _agentCpuCache.Remove(pid); _agentBusySinceMs.Remove(pid); }
 
-                // Prune exited processes & stale API sessions
+                // Prune exited processes & stale API sessions (alert red if an actively working agent shut off unexpectedly)
+                List<string> stoppedAgents = null;
                 lock (state.SyncRoot)
                 {
                     for (int i = state.Agents.Count - 1; i >= 0; --i)
@@ -2501,7 +2582,15 @@ namespace OpenPixel.Services
                             bool stillAlive = a.ProcessId > 0
                                 ? activeProcessIds.Contains(a.ProcessId)
                                 : activeLabels.Contains(a.AgentType);
-                            if (!stillAlive) state.Agents.RemoveAt(i);
+                            if (!stillAlive)
+                            {
+                                if (a.Status.Equals("Working", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    stoppedAgents ??= new List<string>();
+                                    stoppedAgents.Add(a.AgentType);
+                                }
+                                state.Agents.RemoveAt(i);
+                            }
                         }
                         else if (a.Source == "api")
                         {
@@ -2510,6 +2599,13 @@ namespace OpenPixel.Services
                                 state.Agents.RemoveAt(i);
                             }
                         }
+                    }
+                }
+                if (stoppedAgents != null)
+                {
+                    foreach (string agentName in stoppedAgents)
+                    {
+                        TriggerAgentAlert(state, agentName, $"{agentName} stopped", "Process closed unexpectedly", AgentStoppedColor);
                     }
                 }
             }
@@ -2587,13 +2683,22 @@ namespace OpenPixel.Services
         private static void UpsertAgentSessionInternal(
             GlobalAppState state, string agentType, string step, string status,
             int progress, bool almostDone, bool needsInput,
-            string source, int processId, string filePath, string workspace)
+            string source, int processId, string filePath, string workspace,
+            bool suppressNotify = false)
         {
-            bool shouldNotifyInput = false;
+            bool shouldNotify = false;
+            Color notifyColor = AgentFinishedColor;
+            string notifyTitle = $"{agentType} finished";
+            string notifySub = string.IsNullOrWhiteSpace(step) ? "Ready for your reply" : step;
+
             lock (state.SyncRoot)
             {
                 AgentSessionItem existing = state.Agents.Find(a => a.AgentType.Equals(agentType, StringComparison.OrdinalIgnoreCase));
+                bool wasWorking = existing != null && string.Equals(existing.Status, "Working", StringComparison.OrdinalIgnoreCase);
                 bool newlyNeedsInput = needsInput && (existing == null || !existing.NeedsInput);
+                string statusLower = (status ?? "").ToLowerInvariant();
+                bool isStoppedStatus = statusLower.Contains("stop") || statusLower.Contains("error") || statusLower.Contains("fail") || statusLower.Contains("crash") || statusLower.Contains("abort");
+                bool isDoneStatus = statusLower.Contains("done") || statusLower.Contains("finish") || statusLower.Contains("complete");
 
                 if (existing != null)
                 {
@@ -2627,24 +2732,39 @@ namespace OpenPixel.Services
                     });
                 }
 
-                // Only notify ONCE when an agent actually finishes a working turn (never while idling).
-                bool wasWorking = existing != null && string.Equals(existing.Status, "Working", StringComparison.OrdinalIgnoreCase);
-                if (newlyNeedsInput && wasWorking)
+                // Only notify ONCE when an agent transitions from Working -> Stopped / Needs input / Done
+                if (!suppressNotify && wasWorking && (isStoppedStatus || newlyNeedsInput || isDoneStatus))
                 {
                     long nowNotify = ConfigManager.GetTickMs();
                     if (!_lastAgentDoneNotifyMs.TryGetValue(agentType, out long prevMs) || nowNotify - prevMs > 45000)
                     {
                         _lastAgentDoneNotifyMs[agentType] = nowNotify;
-                        shouldNotifyInput = true;
+                        shouldNotify = true;
+                        if (isStoppedStatus)
+                        {
+                            notifyColor = AgentStoppedColor;
+                            notifyTitle = $"{agentType} stopped";
+                            notifySub = string.IsNullOrWhiteSpace(step) ? "Stopped unexpectedly" : step;
+                        }
+                        else if (needsInput && !isDoneStatus)
+                        {
+                            notifyColor = AgentNeedsInputColor;
+                            notifyTitle = $"{agentType} needs input";
+                            notifySub = string.IsNullOrWhiteSpace(step) ? "Awaiting your input" : step;
+                        }
+                        else
+                        {
+                            notifyColor = AgentFinishedColor;
+                            notifyTitle = $"{agentType} finished";
+                            notifySub = string.IsNullOrWhiteSpace(step) ? "Ready for your reply" : step;
+                        }
                     }
                 }
             }
 
-            if (shouldNotifyInput)
+            if (shouldNotify)
             {
-                PushNotification(state, agentType, $"{agentType} finished",
-                    string.IsNullOrWhiteSpace(step) ? "Ready for your reply" : step,
-                    Color.FromArgb(255, 48, 209, 88), processId: processId, showNotchToast: true);
+                TriggerAgentAlert(state, agentType, notifyTitle, notifySub, notifyColor, processId: processId);
             }
         }
 
@@ -3194,7 +3314,12 @@ namespace OpenPixel.Services
                 Win32Layered.GetClassNameW(fgWnd, clsSb, clsSb.Capacity);
                 string fgClass = clsSb.ToString();
                 foregroundIsDesktop = fgClass == "Progman" || fgClass == "WorkerW";
-                desktopForeground = foregroundIsDesktop;
+
+                bool isDesktopContextMenu =
+                    fgClass == "#32768" ||
+                    fgClass == "Xaml_WindowedPopupClass" ||
+                    fgClass == "SysShadow" ||
+                    fgClass == "DropDown";
 
                 bool isDesktopOrShellClass =
                     fgClass == "Progman" ||
@@ -3209,6 +3334,7 @@ namespace OpenPixel.Services
                     fgClass == "MultitaskingViewFrame" ||
                     fgClass == "tooltips_class32" ||
                     fgClass == "Xaml_WindowedPopupClass" ||
+                    fgClass == "#32768" ||
                     fgClass == "ApplicationManager_DesktopShellWindow";
 
                 // For explorer.exe, only real File Explorer windows (CabinetWClass / ExploreWClass) count as open apps
@@ -3221,6 +3347,7 @@ namespace OpenPixel.Services
                     isCloaked ||
                     isOwnProcess ||
                     isDesktopOrShellClass ||
+                    isDesktopContextMenu ||
                     isExplorerDesktop ||
                     fgExe.Equals("OpenPixel.exe", StringComparison.OrdinalIgnoreCase) ||
                     fgExe.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase) ||
@@ -3229,6 +3356,29 @@ namespace OpenPixel.Services
                     fgExe.Equals("LockApp.exe", StringComparison.OrdinalIgnoreCase) ||
                     fgExe.Equals("TextInputHost.exe", StringComparison.OrdinalIgnoreCase) ||
                     IsScreenCaptureToolName(fgExe);
+
+                if (foregroundIsDesktop)
+                {
+                    _lastRealFgWasDesktop = true;
+                    desktopForeground = true;
+                }
+                else if (isOwnProcess || isDesktopContextMenu || isExplorerDesktop ||
+                         fgClass == "Shell_TrayWnd" || fgClass == "Shell_SecondaryTrayWnd" ||
+                         fgExe.Equals("OpenPixel.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Interacting with the notch itself, the taskbar, or right-clicking the desktop
+                    // preserves whether the user is on the Home Screen vs over an app window.
+                    desktopForeground = _lastRealFgWasDesktop;
+                }
+                else if (!isExcludedShell)
+                {
+                    _lastRealFgWasDesktop = false;
+                    desktopForeground = false;
+                }
+                else
+                {
+                    desktopForeground = _lastRealFgWasDesktop;
+                }
 
                 if (!isExcludedShell)
                 {
@@ -3299,33 +3449,41 @@ namespace OpenPixel.Services
                 lock (state.SyncRoot) state.IsAnyFullscreenApp = false;
             }
 
-            // 5b. Fullscreen latch: opening the Start menu, search, a flyout or any other
-            // window above a running fullscreen app must NOT un-idle the notch. Only the
-            // desktop (home screen), closing/minimising the app, or a genuinely different
-            // fullscreen app ends the slim strip.
+            // 5b. Fullscreen latch: only hold while a shell flyout/Start menu is briefly above
+            // a true fullscreen game. Switching to the desktop, closing/minimising, or focusing any
+            // different real app window immediately clears the latch so the notch never gets stuck.
             if (isFullscreen)
             {
                 _fullscreenLatchHwnd = fgWnd;
             }
             else if (_fullscreenLatchHwnd != IntPtr.Zero)
             {
-                bool latchStillFullscreen = false;
-                try
-                {
-                    if (Win32Layered.IsWindow(_fullscreenLatchHwnd) &&
-                        Win32Layered.IsWindowVisible(_fullscreenLatchHwnd) &&
-                        !IsIconic(_fullscreenLatchHwnd) &&
-                        Win32Layered.GetWindowRect(_fullscreenLatchHwnd, out var lrc))
-                    {
-                        Rectangle lsb = Screen.FromHandle(_fullscreenLatchHwnd).Bounds;
-                        latchStillFullscreen =
-                            lrc.left <= lsb.Left + 4 && lrc.top <= lsb.Top + 4 &&
-                            lrc.right >= lsb.Right - 4 && lrc.bottom >= lsb.Bottom - 4;
-                    }
-                }
-                catch { latchStillFullscreen = false; }
+                bool fgIsDifferentRealApp = fgWnd != IntPtr.Zero && fgWnd != _fullscreenLatchHwnd && !desktopForeground &&
+                    !fgExe.Equals("OpenPixel.exe", StringComparison.OrdinalIgnoreCase) &&
+                    !fgExe.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase) &&
+                    !fgExe.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) &&
+                    !fgExe.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase);
 
-                if (foregroundIsDesktop || !latchStillFullscreen)
+                bool latchStillFullscreen = false;
+                if (!fgIsDifferentRealApp && !foregroundIsDesktop && !desktopForeground)
+                {
+                    try
+                    {
+                        if (Win32Layered.IsWindow(_fullscreenLatchHwnd) &&
+                            Win32Layered.IsWindowVisible(_fullscreenLatchHwnd) &&
+                            !IsIconic(_fullscreenLatchHwnd) &&
+                            Win32Layered.GetWindowRect(_fullscreenLatchHwnd, out var lrc))
+                        {
+                            Rectangle lsb = Screen.FromHandle(_fullscreenLatchHwnd).Bounds;
+                            latchStillFullscreen =
+                                lrc.left <= lsb.Left + 4 && lrc.top <= lsb.Top + 4 &&
+                                lrc.right >= lsb.Right - 4 && lrc.bottom >= lsb.Bottom - 4;
+                        }
+                    }
+                    catch { latchStillFullscreen = false; }
+                }
+
+                if (foregroundIsDesktop || desktopForeground || fgIsDifferentRealApp || !latchStillFullscreen)
                 {
                     _fullscreenLatchHwnd = IntPtr.Zero;
                 }
@@ -3415,11 +3573,38 @@ namespace OpenPixel.Services
                 state.ActiveFullscreenApp = fgExe;
                 if (fgChanged) RequestUiWake();
 
-                bool wasMic = state.Sensors.MicActive;
-                state.Sensors.MicActive = !string.IsNullOrEmpty(micApp);
-                state.Sensors.MicAppName = micApp;
-                if (state.Sensors.MicActive && !wasMic) state.Sensors.MicCallStartMs = nowMs;
-                else if (!state.Sensors.MicActive) state.Sensors.MicCallStartMs = 0;
+                // Live mic detection: prefer real CoreAudio active capture session first (exact PID capturing audio),
+                // then most-recently-started Windows CapabilityAccessManager microphone entry.
+                // Holds for 4.5s post-speech so the voice pill keeps a continuous timer and never flickers mid-pause.
+                string coreCaptureApp = CoreAudioInterop.TryGetActiveCaptureAppName(state);
+                string resolvedMicApp = !string.IsNullOrEmpty(coreCaptureApp)
+                    ? coreCaptureApp
+                    : FormatFriendlyAppName(micApp);
+                bool liveMicNow = !string.IsNullOrEmpty(resolvedMicApp) || (!state.GlobalMicMuted && micPeak > 0.022f);
+                if (liveMicNow)
+                {
+                    _lastMicActiveMs = nowMs;
+                    if (!string.IsNullOrEmpty(resolvedMicApp)) _lastMicAppName = resolvedMicApp;
+
+                    if (state.Sensors.MicCallStartMs <= 0) state.Sensors.MicCallStartMs = nowMs;
+                    state.Sensors.MicActive = true;
+                    state.Sensors.MicAppName = !string.IsNullOrEmpty(_lastMicAppName) ? _lastMicAppName : "Microphone";
+                }
+                else if (_lastMicActiveMs > 0 && (nowMs - _lastMicActiveMs) < 4500)
+                {
+                    // 4.5 second grace hold after talking/recording pauses
+                    state.Sensors.MicActive = true;
+                    if (state.Sensors.MicCallStartMs <= 0) state.Sensors.MicCallStartMs = _lastMicActiveMs;
+                    if (!string.IsNullOrEmpty(_lastMicAppName)) state.Sensors.MicAppName = _lastMicAppName;
+                }
+                else
+                {
+                    state.Sensors.MicActive = false;
+                    state.Sensors.MicCallStartMs = 0;
+                    state.Sensors.MicAppName = "";
+                    _lastMicAppName = "";
+                    _lastMicActiveMs = 0;
+                }
 
                 state.Sensors.CamActive = !string.IsNullOrEmpty(camApp);
                 state.Sensors.CamAppName = camApp;
@@ -3489,7 +3674,7 @@ namespace OpenPixel.Services
             return false;
         }
 
-        private static bool IsSensorAppIgnored(GlobalAppState state, string appOrPath)
+        internal static bool IsSensorAppIgnored(GlobalAppState state, string appOrPath)
         {
             if (IsSystemServiceApp(appOrPath)) return true;
             string exeName = Path.GetFileName(appOrPath);
@@ -3508,58 +3693,211 @@ namespace OpenPixel.Services
             return false;
         }
 
+        internal static string FormatFriendlyAppName(string raw, int pid = 0)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string name = raw.Trim();
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            string low = name.ToLowerInvariant();
+
+            // If a browser is capturing audio/mic, inspect its window title to identify the web app (Gemini, Meet, Discord, etc.)
+            if (low == "chrome" || low == "msedge" || low == "firefox" || low == "brave" || low == "opera" || low == "vivaldi" || low == "arc")
+            {
+                string webApp = TryDetectBrowserWebAppTitle(name, pid);
+                if (!string.IsNullOrEmpty(webApp)) return webApp;
+                return low switch
+                {
+                    "chrome" => "Chrome",
+                    "msedge" => "Edge",
+                    "firefox" => "Firefox",
+                    "brave" => "Brave",
+                    "opera" => "Opera",
+                    "vivaldi" => "Vivaldi",
+                    "arc" => "Arc",
+                    _ => name
+                };
+            }
+
+            if (low.Contains("wispr")) return "Wispr Flow";
+            if (low == "discord" || low == "discordptb" || low == "discordcanary") return "Discord";
+            if (low == "ms-teams" || low == "teams") return "Microsoft Teams";
+            if (low == "zoom") return "Zoom";
+            if (low == "slack") return "Slack";
+            if (low == "obs64" || low == "obs32") return "OBS Studio";
+            if (low == "spotify") return "Spotify";
+            if (low == "antigravity") return "Antigravity";
+            if (low == "code") return "VS Code";
+            return name;
+        }
+
+        private static string TryDetectBrowserWebAppTitle(string procName, int pid)
+        {
+            try
+            {
+                string title = "";
+                if (pid > 0)
+                {
+                    try
+                    {
+                        using var p = Process.GetProcessById(pid);
+                        if (!string.IsNullOrWhiteSpace(p.MainWindowTitle)) title = p.MainWindowTitle;
+                    }
+                    catch { }
+                }
+                if (string.IsNullOrWhiteSpace(title))
+                {
+                    var procs = Process.GetProcessesByName(procName);
+                    foreach (var p in procs)
+                    {
+                        try
+                        {
+                            if (string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(p.MainWindowTitle))
+                                title = p.MainWindowTitle;
+                        }
+                        catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(title)) return "";
+                string tl = title.ToLowerInvariant();
+                if (tl.Contains("gemini")) return "Gemini";
+                if (tl.Contains("chatgpt")) return "ChatGPT";
+                if (tl.Contains("claude")) return "Claude";
+                if (tl.Contains("google meet") || tl.Contains("meet -")) return "Google Meet";
+                if (tl.Contains("discord")) return "Discord";
+                if (tl.Contains("zoom")) return "Zoom";
+                if (tl.Contains("teams")) return "Teams";
+                if (tl.Contains("slack")) return "Slack";
+                if (tl.Contains("youtube")) return "YouTube";
+                if (tl.Contains("twitch")) return "Twitch";
+                if (tl.Contains("whatsapp")) return "WhatsApp";
+                if (tl.Contains("messenger")) return "Messenger";
+            }
+            catch { }
+            return "";
+        }
+
         private static string QueryActiveCapabilityApp(GlobalAppState state, string capability)
         {
             try
             {
                 string capRoot = $@"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capability}";
+                RegistryKey[] hives = { Registry.CurrentUser, Registry.LocalMachine };
 
-                // 1. Win32 NonPackaged apps
-                using (RegistryKey nonPkg = Registry.CurrentUser.OpenSubKey(capRoot + @"\NonPackaged"))
+                string bestApp = "";
+                long bestStart = -1;
+
+                foreach (RegistryKey hive in hives)
                 {
-                    if (nonPkg != null)
+                    // 1. Win32 NonPackaged apps (pick most recently started active app instead of alphabetical first)
+                    using (RegistryKey nonPkg = hive.OpenSubKey(capRoot + @"\NonPackaged"))
                     {
-                        foreach (string subName in nonPkg.GetSubKeyNames())
+                        if (nonPkg != null)
                         {
-                            using RegistryKey sub = nonPkg.OpenSubKey(subName);
-                            if (sub == null) continue;
-                            if (sub.GetValue("LastUsedTimeStop") is long stopTime && stopTime == 0)
+                            foreach (string subName in nonPkg.GetSubKeyNames())
                             {
-                                string decodedPath = subName.Replace('#', '\\');
-                                string exe = Path.GetFileName(decodedPath);
-                                if (!IsSensorAppIgnored(state, decodedPath) && !IsSensorAppIgnored(state, exe))
+                                using RegistryKey sub = nonPkg.OpenSubKey(subName);
+                                if (sub == null) continue;
+                                if (sub.GetValue("LastUsedTimeStop") is long stopTime && stopTime == 0)
                                 {
-                                    return exe;
+                                    long startTime = sub.GetValue("LastUsedTimeStart") is long st ? st : 0;
+                                    string decodedPath = subName.Replace('#', '\\');
+                                    string exe = Path.GetFileName(decodedPath);
+                                    if (!IsSensorAppIgnored(state, decodedPath) && !IsSensorAppIgnored(state, exe))
+                                    {
+                                        if (startTime >= bestStart)
+                                        {
+                                            bestStart = startTime;
+                                            bestApp = FormatFriendlyAppName(exe);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Packaged UWP Store apps directly under ConsentStore\{capability}
+                    using (RegistryKey pkgRoot = hive.OpenSubKey(capRoot))
+                    {
+                        if (pkgRoot != null)
+                        {
+                            foreach (string subName in pkgRoot.GetSubKeyNames())
+                            {
+                                if (subName.Equals("NonPackaged", StringComparison.OrdinalIgnoreCase)) continue;
+                                using RegistryKey sub = pkgRoot.OpenSubKey(subName);
+                                if (sub == null) continue;
+                                if (sub.GetValue("LastUsedTimeStop") is long stopTime && stopTime == 0)
+                                {
+                                    long startTime = sub.GetValue("LastUsedTimeStart") is long st ? st : 0;
+                                    string friendly = ResolveUwpPackageFriendlyName(subName);
+                                    if (!IsSensorAppIgnored(state, subName) && !IsSensorAppIgnored(state, friendly))
+                                    {
+                                        if (startTime >= bestStart)
+                                        {
+                                            bestStart = startTime;
+                                            bestApp = FormatFriendlyAppName(friendly);
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-
-                // 2. Packaged UWP Store apps directly under ConsentStore\{capability}
-                using (RegistryKey pkgRoot = Registry.CurrentUser.OpenSubKey(capRoot))
-                {
-                    if (pkgRoot != null)
-                    {
-                        foreach (string subName in pkgRoot.GetSubKeyNames())
-                        {
-                            if (subName.Equals("NonPackaged", StringComparison.OrdinalIgnoreCase)) continue;
-                            using RegistryKey sub = pkgRoot.OpenSubKey(subName);
-                            if (sub == null) continue;
-                            if (sub.GetValue("LastUsedTimeStop") is long stopTime && stopTime == 0)
-                            {
-                                string friendly = ResolveUwpPackageFriendlyName(subName);
-                                if (!IsSensorAppIgnored(state, subName) && !IsSensorAppIgnored(state, friendly))
-                                {
-                                    return friendly;
-                                }
-                            }
-                        }
-                    }
-                }
+                return bestApp;
             }
             catch { }
             return "";
+        }
+
+        public static void RefreshAppAudioSessions(GlobalAppState state, bool force = false)
+        {
+            if (state == null) return;
+            long now = ConfigManager.GetTickMs();
+            if (!force && (now - state.LastAppAudioScanMs) < 900) return;
+            state.LastAppAudioScanMs = now;
+            var list = CoreAudioInterop.GetRenderAppAudioSessions();
+            lock (state.SyncRoot)
+            {
+                state.AppAudioSessions.Clear();
+                state.AppAudioSessions.AddRange(list);
+            }
+        }
+
+        public static void SetAppAudioVolume(GlobalAppState state, int pid, string processName, float volume01)
+        {
+            float clamped = Math.Clamp(volume01, 0.0f, 1.0f);
+            CoreAudioInterop.SetAppVolume(pid, processName, clamped);
+            lock (state.SyncRoot)
+            {
+                foreach (var s in state.AppAudioSessions)
+                {
+                    if ((pid > 0 && s.ProcessId == pid) ||
+                        (!string.IsNullOrEmpty(processName) && string.Equals(s.ProcessName, processName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        s.Volume01 = clamped;
+                        if (clamped > 0.01f) s.Muted = false;
+                    }
+                }
+            }
+            RequestUiWake();
+        }
+
+        public static void ToggleAppAudioMute(GlobalAppState state, int pid, string processName)
+        {
+            bool newMuted = CoreAudioInterop.ToggleAppMute(pid, processName);
+            lock (state.SyncRoot)
+            {
+                foreach (var s in state.AppAudioSessions)
+                {
+                    if ((pid > 0 && s.ProcessId == pid) ||
+                        (!string.IsNullOrEmpty(processName) && string.Equals(s.ProcessName, processName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        s.Muted = newMuted;
+                    }
+                }
+            }
+            RequestUiWake();
         }
 
         private static string ResolveUwpPackageFriendlyName(string packageFamilyName)
@@ -4949,6 +5287,7 @@ namespace OpenPixel.Services
         private static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
         private static readonly Guid IID_IAudioEndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
         private static readonly Guid IID_IAudioMeterInformation = new("C02216F6-8C67-4B5B-9D00-D008E73E0064");
+        private static readonly Guid IID_IAudioSessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
         private static readonly Guid SelfEventContextGuid = new("D3487E2A-91B5-4C94-9022-8F03A864415A");
 
         private static PROPERTYKEY PKEY_AudioEndpoint_FormFactor = new() { fmtid = new Guid("1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E"), pid = 0 };
@@ -5071,6 +5410,53 @@ namespace OpenPixel.Services
             [PreserveSig] int GetMeteringChannelCount(out uint pnChannels);
             [PreserveSig] int GetChannelsPeakValues(uint u32ChannelCount, IntPtr afPeakValues);
             [PreserveSig] int QueryHardwareSupport(out uint pdwHardwareSupportMask);
+        }
+
+        [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionManager2
+        {
+            [PreserveSig] int GetAudioSessionControl(IntPtr AudioSessionGuid, uint StreamFlags, out IntPtr SessionControl);
+            [PreserveSig] int GetSimpleAudioVolume(IntPtr AudioSessionGuid, uint StreamFlags, out ISimpleAudioVolume AudioVolume);
+            [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
+            [PreserveSig] int RegisterSessionNotification(IntPtr SessionNotification);
+            [PreserveSig] int UnregisterSessionNotification(IntPtr SessionNotification);
+            [PreserveSig] int RegisterDuckNotification([MarshalAs(UnmanagedType.LPWStr)] string sessionID, IntPtr duckNotification);
+            [PreserveSig] int UnregisterDuckNotification(IntPtr duckNotification);
+        }
+
+        [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionEnumerator
+        {
+            [PreserveSig] int GetCount(out int SessionCount);
+            [PreserveSig] int GetSession(int SessionCount, out IAudioSessionControl2 Session);
+        }
+
+        [ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioSessionControl2
+        {
+            [PreserveSig] int GetState(out int pRetVal);
+            [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+            [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string Value, ref Guid EventContext);
+            [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+            [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string Value, ref Guid EventContext);
+            [PreserveSig] int GetGroupingParam(out Guid pRetVal);
+            [PreserveSig] int SetGroupingParam(ref Guid Override, ref Guid EventContext);
+            [PreserveSig] int RegisterAudioSessionNotification(IntPtr NewNotifications);
+            [PreserveSig] int UnregisterAudioSessionNotification(IntPtr NewNotifications);
+            [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+            [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+            [PreserveSig] int GetProcessId(out uint pRetVal);
+            [PreserveSig] int IsSystemSoundsSession();
+            [PreserveSig] int SetDuckingPreference([MarshalAs(UnmanagedType.Bool)] bool optOut);
+        }
+
+        [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ISimpleAudioVolume
+        {
+            [PreserveSig] int SetMasterVolume(float fLevel, ref Guid EventContext);
+            [PreserveSig] int GetMasterVolume(out float pfLevel);
+            [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
+            [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
         }
 
         [ComVisible(true)]
@@ -5552,6 +5938,261 @@ namespace OpenPixel.Services
                 return ok;
             }
             catch { return false; }
+        }
+
+        public static string TryGetActiveCaptureAppName(GlobalAppState state)
+        {
+            try
+            {
+                var enumerator = GetOrCreateEnumerator();
+                if (enumerator == null) return "";
+                int[] roles = { 2, 1, 0 }; // eCommunications, eMultimedia, eConsole
+                foreach (int role in roles)
+                {
+                    if (enumerator.GetDefaultAudioEndpoint(1 /* eCapture */, role, out IMMDevice dev) != 0 || dev == null)
+                        continue;
+                    try
+                    {
+                        Guid smIid = IID_IAudioSessionManager2;
+                        if (dev.Activate(ref smIid, 23, IntPtr.Zero, out object smObj) != 0 || smObj is not IAudioSessionManager2 mgr)
+                            continue;
+                        try
+                        {
+                            if (mgr.GetSessionEnumerator(out IAudioSessionEnumerator sEnum) != 0 || sEnum == null)
+                                continue;
+                            try
+                            {
+                                sEnum.GetCount(out int count);
+                                for (int i = 0; i < count; ++i)
+                                {
+                                    if (sEnum.GetSession(i, out IAudioSessionControl2 ctrl) != 0 || ctrl == null) continue;
+                                    try
+                                    {
+                                        if (ctrl.GetState(out int st) != 0 || st != 1 /* Active */) continue;
+                                        if (ctrl.GetProcessId(out uint pid) != 0 || pid == 0) continue;
+                                        if (pid == (uint)Environment.ProcessId) continue;
+                                        try
+                                        {
+                                            using var p = Process.GetProcessById((int)pid);
+                                            string pName = p.ProcessName;
+                                            if (string.IsNullOrWhiteSpace(pName)) continue;
+                                            string exe = pName + ".exe";
+                                            if (WindowsSystemHooks.IsSensorAppIgnored(state, exe)) continue;
+                                            return WindowsSystemHooks.FormatFriendlyAppName(pName, (int)pid);
+                                        }
+                                        catch { }
+                                    }
+                                    finally { Marshal.ReleaseComObject(ctrl); }
+                                }
+                            }
+                            finally { Marshal.ReleaseComObject(sEnum); }
+                        }
+                        finally { Marshal.ReleaseComObject(mgr); }
+                    }
+                    finally { Marshal.ReleaseComObject(dev); }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static List<AppAudioSession> GetRenderAppAudioSessions()
+        {
+            var result = new List<AppAudioSession>();
+            var seenByProc = new Dictionary<string, AppAudioSession>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var enumerator = GetOrCreateEnumerator();
+                if (enumerator == null) return result;
+                if (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out IMMDevice dev) != 0 || dev == null)
+                    return result;
+                try
+                {
+                    Guid smIid = IID_IAudioSessionManager2;
+                    if (dev.Activate(ref smIid, 23, IntPtr.Zero, out object smObj) != 0 || smObj is not IAudioSessionManager2 mgr)
+                        return result;
+                    try
+                    {
+                        if (mgr.GetSessionEnumerator(out IAudioSessionEnumerator sEnum) != 0 || sEnum == null)
+                            return result;
+                        try
+                        {
+                            sEnum.GetCount(out int count);
+                            for (int i = 0; i < count; ++i)
+                            {
+                                if (sEnum.GetSession(i, out IAudioSessionControl2 ctrl) != 0 || ctrl == null) continue;
+                                try
+                                {
+                                    if (ctrl.IsSystemSoundsSession() == 0) continue; // S_OK means system sounds
+                                    if (ctrl.GetState(out int st) != 0 || st == 2 /* Expired */) continue;
+                                    if (ctrl.GetProcessId(out uint pid) != 0 || pid == 0) continue;
+
+                                    string procName = "";
+                                    try
+                                    {
+                                        using var p = Process.GetProcessById((int)pid);
+                                        procName = p.ProcessName;
+                                    }
+                                    catch { continue; }
+                                    if (string.IsNullOrWhiteSpace(procName)) continue;
+
+                                    float vol = 1.0f;
+                                    bool muted = false;
+                                    if (ctrl is ISimpleAudioVolume sav)
+                                    {
+                                        sav.GetMasterVolume(out vol);
+                                        sav.GetMute(out muted);
+                                    }
+
+                                    string display = WindowsSystemHooks.FormatFriendlyAppName(procName, (int)pid);
+                                    if (seenByProc.TryGetValue(procName, out var existing))
+                                    {
+                                        // Prefer active session's values if duplicate process has multiple audio streams
+                                        if (st == 1)
+                                        {
+                                            existing.Volume01 = Math.Clamp(vol, 0.0f, 1.0f);
+                                            existing.Muted = muted;
+                                            existing.DisplayName = display;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        var item = new AppAudioSession
+                                        {
+                                            ProcessId = (int)pid,
+                                            ProcessName = procName,
+                                            DisplayName = display,
+                                            Volume01 = Math.Clamp(vol, 0.0f, 1.0f),
+                                            Muted = muted
+                                        };
+                                        seenByProc[procName] = item;
+                                        result.Add(item);
+                                    }
+                                }
+                                finally { Marshal.ReleaseComObject(ctrl); }
+                            }
+                        }
+                        finally { Marshal.ReleaseComObject(sEnum); }
+                    }
+                    finally { Marshal.ReleaseComObject(mgr); }
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+            catch { }
+            return result;
+        }
+
+        public static void SetAppVolume(int pid, string processName, float volume01)
+        {
+            float clamped = Math.Clamp(volume01, 0.0f, 1.0f);
+            try
+            {
+                var enumerator = GetOrCreateEnumerator();
+                if (enumerator == null) return;
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out IMMDevice dev) != 0 || dev == null) return;
+                try
+                {
+                    Guid smIid = IID_IAudioSessionManager2;
+                    if (dev.Activate(ref smIid, 23, IntPtr.Zero, out object smObj) != 0 || smObj is not IAudioSessionManager2 mgr) return;
+                    try
+                    {
+                        if (mgr.GetSessionEnumerator(out IAudioSessionEnumerator sEnum) != 0 || sEnum == null) return;
+                        try
+                        {
+                            Guid ctx = SelfEventContextGuid;
+                            sEnum.GetCount(out int count);
+                            for (int i = 0; i < count; ++i)
+                            {
+                                if (sEnum.GetSession(i, out IAudioSessionControl2 ctrl) != 0 || ctrl == null) continue;
+                                try
+                                {
+                                    if (ctrl.GetProcessId(out uint spid) != 0 || spid == 0) continue;
+                                    bool match = pid > 0 && (int)spid == pid;
+                                    if (!match && !string.IsNullOrEmpty(processName))
+                                    {
+                                        try
+                                        {
+                                            using var p = Process.GetProcessById((int)spid);
+                                            match = string.Equals(p.ProcessName, processName, StringComparison.OrdinalIgnoreCase);
+                                        }
+                                        catch { }
+                                    }
+                                    if (match && ctrl is ISimpleAudioVolume sav)
+                                    {
+                                        sav.SetMasterVolume(clamped, ref ctx);
+                                        if (clamped > 0.01f) sav.SetMute(false, ref ctx);
+                                    }
+                                }
+                                finally { Marshal.ReleaseComObject(ctrl); }
+                            }
+                        }
+                        finally { Marshal.ReleaseComObject(sEnum); }
+                    }
+                    finally { Marshal.ReleaseComObject(mgr); }
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+            catch { }
+        }
+
+        public static bool ToggleAppMute(int pid, string processName)
+        {
+            bool targetMute = true;
+            bool determined = false;
+            try
+            {
+                var enumerator = GetOrCreateEnumerator();
+                if (enumerator == null) return false;
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out IMMDevice dev) != 0 || dev == null) return false;
+                try
+                {
+                    Guid smIid = IID_IAudioSessionManager2;
+                    if (dev.Activate(ref smIid, 23, IntPtr.Zero, out object smObj) != 0 || smObj is not IAudioSessionManager2 mgr) return false;
+                    try
+                    {
+                        if (mgr.GetSessionEnumerator(out IAudioSessionEnumerator sEnum) != 0 || sEnum == null) return false;
+                        try
+                        {
+                            Guid ctx = SelfEventContextGuid;
+                            sEnum.GetCount(out int count);
+                            for (int i = 0; i < count; ++i)
+                            {
+                                if (sEnum.GetSession(i, out IAudioSessionControl2 ctrl) != 0 || ctrl == null) continue;
+                                try
+                                {
+                                    if (ctrl.GetProcessId(out uint spid) != 0 || spid == 0) continue;
+                                    bool match = pid > 0 && (int)spid == pid;
+                                    if (!match && !string.IsNullOrEmpty(processName))
+                                    {
+                                        try
+                                        {
+                                            using var p = Process.GetProcessById((int)spid);
+                                            match = string.Equals(p.ProcessName, processName, StringComparison.OrdinalIgnoreCase);
+                                        }
+                                        catch { }
+                                    }
+                                    if (match && ctrl is ISimpleAudioVolume sav)
+                                    {
+                                        if (!determined)
+                                        {
+                                            sav.GetMute(out bool curMute);
+                                            targetMute = !curMute;
+                                            determined = true;
+                                        }
+                                        sav.SetMute(targetMute, ref ctx);
+                                    }
+                                }
+                                finally { Marshal.ReleaseComObject(ctrl); }
+                            }
+                        }
+                        finally { Marshal.ReleaseComObject(sEnum); }
+                    }
+                    finally { Marshal.ReleaseComObject(mgr); }
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+            catch { }
+            return determined && targetMute;
         }
     }
 

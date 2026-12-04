@@ -147,8 +147,14 @@ namespace OpenPixel.Services
                 var root = doc.RootElement;
 
                 string tag = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "").Trim() : "";
+                string releaseBody = root.TryGetProperty("body", out var bodyEl) ? (bodyEl.GetString() ?? "").Trim() : "";
                 if (!IsNewerVersion(tag, CurrentVersion)) return;
                 if (RecentlyAttemptedSameTag(tag)) return;
+                if (!string.IsNullOrWhiteSpace(releaseBody))
+                {
+                    lock (state.SyncRoot) state.Settings.PendingUpdateNotes = releaseBody;
+                    ConfigManager.SaveAtomic(state);
+                }
 
                 // Pick the best Windows asset: prefer a .zip bundle (contains OpenPixel.exe + OpenPixel.dll),
                 // otherwise fall back to a standalone OpenPixel.exe asset.
