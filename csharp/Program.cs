@@ -2694,6 +2694,22 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                                   == "Microsoft.Web.WebView2.WinForms";
             Check("Embedded web view engine ships with the app (WebView2)", webViewShipped);
 
+            // A Shell_NotifyIcon packet (NIM_ADD with message, icon and tip) shows up in the tray.
+            using (var owner = new Form())
+            {
+                var packet = new byte[960];
+                void Put(int at, uint value) => BitConverter.GetBytes(value).CopyTo(packet, at);
+                Put(12, (uint)owner.Handle.ToInt64()); Put(16, 7); Put(20, 0x01 | 0x02 | 0x04);
+                Put(24, 0x8001); Put(28, (uint)SystemIcons.Application.Handle.ToInt64());
+                System.Text.Encoding.Unicode.GetBytes("probe").CopyTo(packet, 32);
+                TrayIcons.Apply(packet);
+                bool added = TrayIcons.Snapshot().Any(i => i.Id == 7 && i.Tip == "probe" && i.CallbackMessage == 0x8001);
+                Put(4, 2); // NIM_DELETE
+                TrayIcons.Apply(packet);
+                Check("Tray host records and removes Shell_NotifyIcon icons",
+                    added && !TrayIcons.Snapshot().Any(i => i.Id == 7 && i.Tip == "probe"));
+            }
+
             // Custom taskbar + Start menu mirror the real Windows taskbar.
             TaskbarApps.Refresh();
             using (var taskbarProbe = new BottomTaskbarForm(state))
