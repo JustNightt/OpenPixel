@@ -82,7 +82,6 @@ namespace OpenPixel.UI
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetPropW(IntPtr hwnd, string name);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
         [DllImport("user32.dll")] private static extern UIntPtr SetTimer(IntPtr hwnd, UIntPtr id, uint ms, IntPtr proc);
-        [DllImport("user32.dll")] private static extern bool ChangeWindowMessageFilterEx(IntPtr hwnd, uint msg, uint action, IntPtr info);
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint pid);
@@ -106,9 +105,11 @@ namespace OpenPixel.UI
         }
 
         // The host has its own thread: apps block inside Shell_NotifyIcon until we answer.
+        // Never when elevated: UIPI would block ordinary apps from reaching our window, and
+        // letting them through would relay their messages with administrator rights.
         public static void Start()
         {
-            if (_thread != null) return;
+            if (_thread != null || Environment.IsPrivilegedProcess) return;
             using var ready = new ManualResetEventSlim();
             _thread = new Thread(() => RunHost(ready)) { IsBackground = true, Name = "TrayHost" };
             _thread.Start();
@@ -190,7 +191,6 @@ namespace OpenPixel.UI
                 _host = CreateWindowExW(0x00000088, TrayClass, "", 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
                 if (_host == IntPtr.Zero) return;
                 SetPropW(_host, HostMarker, new IntPtr(1));
-                ChangeWindowMessageFilterEx(_host, WM_COPYDATA, 1 /* MSGFLT_ALLOW */, IntPtr.Zero);
                 RaiseHost();
                 SetTimer(_host, new UIntPtr(1), 100, IntPtr.Zero);
             }
@@ -279,7 +279,8 @@ namespace OpenPixel.UI
                 // Apps that only modify (no second NIM_SETVERSION) still carry their version here;
                 // the field doubles as a balloon timeout, which is never 3 or 4 ms.
                 if (U32(808) is 3 or 4) icon.Version = U32(808);
-                if ((flags & NIF_MESSAGE) != 0) icon.CallbackMessage = U32(24);
+                // Callbacks are app-defined messages; never let a packet make us post a system one.
+                if ((flags & NIF_MESSAGE) != 0) icon.CallbackMessage = U32(24) >= WM_USER ? U32(24) : 0;
                 if ((flags & NIF_STATE) != 0 && (U32(292) & NIS_HIDDEN) != 0) icon.Hidden = (U32(288) & NIS_HIDDEN) != 0;
                 if ((flags & NIF_TIP) != 0 && data.Length >= 288)
                     icon.Tip = System.Text.Encoding.Unicode.GetString(data, 32, 256).Split('\0')[0];
