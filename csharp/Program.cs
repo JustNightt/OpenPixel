@@ -2694,6 +2694,12 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                                   == "Microsoft.Web.WebView2.WinForms";
             Check("Embedded web view engine ships with the app (WebView2)", webViewShipped);
 
+            var screen = new Rectangle(0, 0, 1920, 1080);
+            Rectangle leftHalf = new(0, 0, 960, 1080), rightHalf = new(960, 0, 960, 1080);
+            Check("Taskbar auto-hide treats two windows tiled over the screen as covering it",
+                BottomTaskbarForm.CoversArea(new[] { leftHalf, rightHalf }, screen) &&
+                !BottomTaskbarForm.CoversArea(new[] { leftHalf }, screen));
+
             // Custom taskbar + Start menu mirror the real Windows taskbar.
             TaskbarApps.Refresh();
             using (var taskbarProbe = new BottomTaskbarForm(state))
