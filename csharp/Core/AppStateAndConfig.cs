@@ -503,9 +503,13 @@ namespace OpenPixel.Core
 
         public bool StepVolumeAndBrightness(float dt, float speed, bool reduceMotion)
         {
-            VolumeLevel.SetTarget(MasterOutputMuted ? 0.0f : MasterVolume / 100.0f, reduceMotion);
-            BrightnessLevel.SetTarget(MonitorBrightness / 100.0f, reduceMotion);
-            MuteSlash.SetTarget(VolumeLevel.Target <= 0.0f ? 1.0f : 0.0f, reduceMotion);
+            // A popup that is still unfolding keeps the old level, so the change plays where it can be seen.
+            if (!ToastActive || (ToastSpring.Value >= 90.0f && SlimIdleSpring.Value <= 20.0f))
+            {
+                VolumeLevel.SetTarget(MasterOutputMuted ? 0.0f : MasterVolume / 100.0f, reduceMotion);
+                BrightnessLevel.SetTarget(MonitorBrightness / 100.0f, reduceMotion);
+                MuteSlash.SetTarget(VolumeLevel.Target <= 0.0f ? 1.0f : 0.0f, reduceMotion);
+            }
             return VolumeLevel.StepExponential(dt, 18.0f, speed, reduceMotion) |
                    MuteSlash.StepExponential(dt, 14.0f, speed, reduceMotion) |
                    BrightnessLevel.StepExponential(dt, 18.0f, speed, reduceMotion);

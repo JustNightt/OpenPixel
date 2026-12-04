@@ -2540,6 +2540,16 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             Check("Volume level glides between steps, settles exactly, and snaps to mute with Reduce Motion",
                   gliding && arrived && lv.VolumeLevel.Value == 0.0f);
 
+            var unfold = new GlobalAppState { MasterVolume = 80.0f, MasterOutputMuted = true, ToastActive = true };
+            unfold.VolumeLevel.Snap(0.8f);
+            unfold.ToastSpring.Value = 30.0f;
+            unfold.StepVolumeAndBrightness(0.016f, 1.0f, false);
+            bool held = unfold.VolumeLevel.Value == 0.8f;
+            unfold.ToastSpring.Value = 100.0f;
+            unfold.StepVolumeAndBrightness(0.016f, 1.0f, false);
+            Check("Volume level waits for the popup to unfold before animating",
+                  held && unfold.VolumeLevel.Value < 0.8f);
+
             var parsedLrc = WindowsSystemHooks.ParseLrcLyrics("[00:12.50] First line\n[00:25.00] Second line");
             Check("WinRT SMTC & LRCLIB LRC Parser: Parses [mm:ss.xx] timestamps in order",
                   parsedLrc.Count == 2 && Math.Abs(parsedLrc[0].TimestampSec - 12.5) < 0.01 && parsedLrc[1].Text == "Second line");
