@@ -81,9 +81,29 @@ namespace OpenPixel.UI
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
 
+        private static readonly Dictionary<IntPtr, (Bitmap Icon, long At)> WindowCache = new();
+
+        // Cached for a few seconds: the taskbar asks on every animation frame, and each
+        // miss is a cross-process message plus a fresh bitmap.
         public static Bitmap ForWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return null;
+            long now = Environment.TickCount64;
+            lock (Sync)
+            {
+                if (WindowCache.TryGetValue(hwnd, out var cached) && now - cached.At < 5000) return cached.Icon;
+            }
+            Bitmap icon = ReadWindowIcon(hwnd);
+            lock (Sync)
+            {
+                if (WindowCache.Count > 128) WindowCache.Clear();
+                WindowCache[hwnd] = (icon, now);
+            }
+            return icon;
+        }
+
+        private static Bitmap ReadWindowIcon(IntPtr hwnd)
+        {
             try
             {
                 IntPtr icon = SendMessageW(hwnd, WM_GETICON, new IntPtr(ICON_BIG), IntPtr.Zero);

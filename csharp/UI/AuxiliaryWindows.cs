@@ -819,11 +819,13 @@ namespace OpenPixel.UI
         private TaskbarHoverPopupForm _hoverPopup;
         private string _lastHoverKey = "";
         private bool _trayExpanded;
-        private long _lastAnimMs;
-        private long _lastPaintMs;
+        private long _lastAnimTicks;
         private bool _paintPending;
         private int _clockSecond = -1;
         private bool _forceHidden;
+        private bool _highResTimer;
+        private readonly System.Windows.Forms.Timer _previewTimer = new() { Interval = 280 };
+        private (RectangleF Rect, string Label, TaskbarApp App) _previewZone;
 
         private static long _netCheckMs;
         private static bool _netWired;
@@ -842,6 +844,7 @@ namespace OpenPixel.UI
             int initW = 560;
             Bounds = new Rectangle(mon.Left + (mon.Width - initW) / 2, mon.Bottom - BarHeight - BottomMargin, initW, BarHeight);
 
+            _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); ShowHoverPopup(_previewZone); };
             _animTimer.Tick += (_, _) => StepTaskbarAnimations();
             _animTimer.Start();
             _visibilityTimer.Tick += (_, _) => TickVisibility();
@@ -886,9 +889,10 @@ namespace OpenPixel.UI
         private void StepTaskbarAnimations()
         {
             if (IsDisposed) { _animTimer.Stop(); return; }
-            long now = Environment.TickCount64;
-            float dt = _lastAnimMs > 0 ? Math.Clamp((now - _lastAnimMs) / 1000.0f, 0.001f, 0.08f) : 0.016f;
-            _lastAnimMs = now;
+            // Stopwatch, not TickCount64: its ~16 ms steps made every other frame jump.
+            long now = Stopwatch.GetTimestamp();
+            float dt = _lastAnimTicks > 0 ? Math.Clamp((float)(now - _lastAnimTicks) / Stopwatch.Frequency, 0.001f, 0.05f) : 0.016f;
+            _lastAnimTicks = now;
 
             bool moved = false;
             // Match island.js exponential easing: v + (t - v) * (1 - exp(-dt * rate))
@@ -916,11 +920,20 @@ namespace OpenPixel.UI
             else moved = true;
             _hideSlide01 = slideNext;
 
+            SetHighResolutionTimer(moved); // while something is actually in motion
+
             int second = DateTime.Now.Second;
             if (second != _clockSecond) { _clockSecond = second; moved = true; }
 
-            if ((moved || _paintPending) && Environment.TickCount64 - _lastPaintMs >= 12)
-                RenderNow();
+            if (moved || _paintPending) RenderNow();
+        }
+
+        private void SetHighResolutionTimer(bool wanted)
+        {
+            if (wanted == _highResTimer) return;
+            _highResTimer = wanted;
+            if (wanted) Win32Layered.BeginHighResolutionTimer();
+            else Win32Layered.EndHighResolutionTimer();
         }
 
         private void SyncAppBarReservation(bool shouldReserve)
@@ -1103,7 +1116,6 @@ namespace OpenPixel.UI
         public void RenderNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            _lastPaintMs = Environment.TickCount64;
             _paintPending = false;
 
             if (_state.IsFullscreenGameActive || _forceHidden)
@@ -1163,7 +1175,8 @@ namespace OpenPixel.UI
                     MathF.Max(8.0f, _state.Settings.GlassBlurRadius),
                     _state.Settings.Theme,
                     notchR, FlarePad,
-                    reuseWithoutCaptureMs: 250.0f,
+                    // Recapturing the screen mid-magnification drops frames: hold it while hovered.
+                    reuseWithoutCaptureMs: _mouseX >= 0 ? 2000.0f : 250.0f,
                     minRefreshIntervalMs: 180.0f);
             }
             if (!drewGlass)
@@ -1183,10 +1196,10 @@ namespace OpenPixel.UI
             Color tbInk = theme.IsLight ? theme.TextPrimary : Color.FromArgb(255, 246, 246, 250);
             Color tbMuted = theme.IsLight ? theme.TextMuted : Color.FromArgb(210, 214, 218, 228);
 
-            // macOS Dock-style whole-dock hover lift
+            // Only the icons move on hover: text and hairlines snap to whole pixels, so lifting
+            // the whole bar by a couple of pixels made them hop.
             bool dockHovered = _mouseX >= barRect.X && _mouseX <= barRect.Right && _mouseY >= 0 && _mouseY <= Height;
-            float dockLift = Animate("tb-dock-lift", dockHovered ? 1.0f : 0.0f);
-            float cy = barRect.Y + barRect.Height * 0.5f - dockLift * 2.2f;
+            float cy = barRect.Y + barRect.Height * 0.5f;
             float cursor = FlarePad + 12.0f;
 
             // Start button
@@ -1217,7 +1230,10 @@ namespace OpenPixel.UI
                 {
                     float side = 27.0f + mag * 1.15f;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    PixelOffsetMode offset = g.PixelOffsetMode;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality; // sub-pixel size and position while scaling
                     g.DrawImage(icon, slot.X + (slot.Width - side) * 0.5f, slot.Y + (slot.Height - side) * 0.5f - liftY - 1.0f, side, side);
+                    g.PixelOffsetMode = offset;
                 }
                 else
                 {
@@ -1555,22 +1571,43 @@ namespace OpenPixel.UI
                 string key = z.App != null
                     ? $"app:{z.App.Label}:{z.App.Window}"
                     : $"lbl:{z.Label}";
-                if (key == _lastHoverKey && _hoverPopup != null && _hoverPopup.Visible) return;
+                if (key == _lastHoverKey && (_previewTimer.Enabled || _hoverPopup is { Visible: true })) return;
                 _lastHoverKey = key;
 
-                _hoverPopup ??= new TaskbarHoverPopupForm(_state);
-                int anchorScreenX = Left + (int)(z.Rect.X + z.Rect.Width * 0.5f);
-                int anchorScreenTop = Top - 6;
-                bool showLivePreview = _state.Settings.TaskbarLiveHoverPreviews &&
-                                       z.App != null && z.App.Running && z.App.Window != IntPtr.Zero;
-                _hoverPopup.ShowFor(z.Label, showLivePreview ? z.App : null, anchorScreenX, anchorScreenTop);
+                // A live preview grabs the window on this thread, so wait until the pointer
+                // settles instead of stalling the magnification under it.
+                _previewTimer.Stop();
+                if (z.App != null)
+                {
+                    _hoverPopup?.Hide();
+                    _previewZone = z;
+                    _previewTimer.Start();
+                }
+                else ShowHoverPopup(z);
                 return;
             }
             ScheduleHideHoverPopup();
         }
 
+        private void ShowHoverPopup((RectangleF Rect, string Label, TaskbarApp App) z)
+        {
+            _hoverPopup ??= new TaskbarHoverPopupForm(_state);
+            int anchorScreenX = Left + (int)(z.Rect.X + z.Rect.Width * 0.5f);
+            int anchorScreenTop = Top - 6;
+            bool showLivePreview = _state.Settings.TaskbarLiveHoverPreviews &&
+                                   z.App != null && z.App.Running && z.App.Window != IntPtr.Zero;
+            _hoverPopup.ShowFor(z.Label, showLivePreview ? z.App : null, anchorScreenX, anchorScreenTop);
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            _previewTimer.Stop();
+        }
+
         private void ScheduleHideHoverPopup()
         {
+            _previewTimer.Stop();
             _lastHoverKey = "";
             if (_hoverPopup != null && _hoverPopup.Visible && !_hoverPopup.Bounds.Contains(Cursor.Position))
             {
@@ -1764,6 +1801,8 @@ namespace OpenPixel.UI
             {
                 SyncAppBarReservation(false);
                 _animTimer.Dispose();
+                SetHighResolutionTimer(false);
+                _previewTimer.Dispose();
                 _visibilityTimer.Dispose();
                 _dragHoverTimer.Dispose();
                 _hoverPopup?.Dispose();
