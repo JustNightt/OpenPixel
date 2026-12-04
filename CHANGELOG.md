@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.144 — 2026-12-04
+
+### Fixed
+- **True Self-Contained Single-File App (`OpenPixel.exe`)**: Bundles the .NET 10 Windows Desktop Runtime and all native DLLs (`libSkiaSharp.dll`, `WebView2Loader.dll`, `openpixel_native.dll`) directly inside `OpenPixel.exe` — zero separate runtime installs and zero loose DLLs.
+- **Automatic Windows App Installation**: Double-clicking the downloaded `OpenPixel.exe` automatically installs OpenPixel into `%LOCALAPPDATA%\Programs\OpenPixel`, registers Start Menu shortcuts, Windows Settings → Apps → Installed Apps, and Auto-Startup, and launches cleanly.
+- **Auto-Startup Fix**: Fixed `ApplyLaunchAtStartup` to use `Environment.ProcessPath` so Windows startup always launches the real installed `OpenPixel.exe`.
+- **Clean Auto-Updates**: Removes any legacy loose DLLs left behind by earlier builds when updating.
+
 ## v0.5.143 — 2026-12-03
 
 ### Added

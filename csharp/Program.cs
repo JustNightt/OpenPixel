@@ -2255,6 +2255,11 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 }
             }
 
+            // If launched from Downloads/Desktop as a standalone single-file EXE, automatically
+            // install into %LOCALAPPDATA%\Programs\OpenPixel, register Start Menu + Auto-Startup, and relaunch.
+            if (WindowsAppInstaller.TryAutoInstallAndRelaunch(args))
+                return 0;
+
             var state = GlobalAppState.Instance;
             ConfigManager.Load(state);
             ConfigManager.ApplyLaunchAtStartup(state.Settings.LaunchAtStartup);

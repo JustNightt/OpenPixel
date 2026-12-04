@@ -708,8 +708,13 @@ namespace OpenPixel.Core
                 if (key == null) return;
                 if (enabled)
                 {
-                    string exe = Path.Combine(AppContext.BaseDirectory, "OpenPixel.exe");
-                    key.SetValue("OpenPixel", "\"" + exe + "\"");
+                    string exe = Environment.ProcessPath;
+                    if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+                        exe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName;
+                    if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+                        exe = Path.Combine(AppContext.BaseDirectory, "OpenPixel.exe");
+                    if (!string.IsNullOrWhiteSpace(exe) && File.Exists(exe))
+                        key.SetValue("OpenPixel", "\"" + exe + "\"");
                 }
                 else
                 {

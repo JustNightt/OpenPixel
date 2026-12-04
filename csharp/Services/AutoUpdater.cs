@@ -324,6 +324,9 @@ namespace OpenPixel.Services
                     sb.AppendLine("      $ok = $true; break");
                     sb.AppendLine("    } catch { Start-Sleep -Milliseconds 400 }");
                     sb.AppendLine("  }");
+                    sb.AppendLine("  if ($ok) {");
+                    sb.AppendLine($"    foreach ($f in @('OpenPixel.dll','OpenPixel.deps.json','OpenPixel.runtimeconfig.json','libSkiaSharp.dll','WebView2Loader.dll','openpixel_native.dll')) {{ Remove-Item (Join-Path '{escAppDir}' $f) -Force -ErrorAction SilentlyContinue }}");
+                    sb.AppendLine("  }");
                     sb.AppendLine($"  $ok = $ok -and (Test-Path '{targetExe}')");
                 }
                 sb.AppendLine("} catch { $ok = $false }");
