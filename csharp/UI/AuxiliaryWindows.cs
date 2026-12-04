@@ -828,7 +828,6 @@ namespace OpenPixel.UI
         private static long _netCheckMs;
         private static bool _netWired;
         private static bool _netWireless;
-        private static bool _netAvailable;
 
         public BottomTaskbarForm(GlobalAppState state)
         {
@@ -1314,19 +1313,21 @@ namespace OpenPixel.UI
             if (qsHover > 0.01f) _renderer.FillRoundedRect(quickCluster, 9, Color.FromArgb((int)(36 * qsHover), 255, 255, 255));
 
             var wifi = new RectangleF(cursor + 2, cy - 10, 20, 20);
-            DrawNetworkIcon(wifi, theme.TextPrimary);
+            DrawNetworkIcon(cursor + 12, cy, theme.TextPrimary);
             _renderer.AddHitRegion("tb-network", wifi, OpenQuickSettings);
             cursor += 24;
 
             var volume = new RectangleF(cursor + 2, cy - 10, 20, 20);
-            DrawVolumeIcon(volume, theme.TextPrimary, _state.MasterOutputMuted ? 0 : _state.MasterVolume);
+            float level = _state.MasterOutputMuted ? 0 : _state.MasterVolume;
+            _renderer.DrawLucideIcon(level <= 0 ? "volume-x" : level > 50 ? "volume-2" : "volume1",
+                cursor + 12, cy, 18.0f, theme.TextPrimary);
             _renderer.AddHitRegion("tb-volume", volume, OpenQuickSettings);
             cursor += 24;
 
             if (_state.Telemetry.HasBattery)
             {
-                var battery = new RectangleF(cursor + 2, cy - 8, 22, 16);
-                DrawBatteryIcon(battery, theme.TextPrimary, _state.Telemetry.BatteryPercent,
+                var battery = new RectangleF(cursor + 1, cy - 8, 23, 16);
+                DrawBatteryIcon(cursor + 12, cy, theme.TextPrimary, _state.Telemetry.BatteryPercent,
                     System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online);
                 _renderer.AddHitRegion("tb-battery", battery, OpenQuickSettings);
             }
@@ -1452,7 +1453,6 @@ namespace OpenPixel.UI
             _netCheckMs = Environment.TickCount64;
             try
             {
-                _netAvailable = NetworkInterface.GetIsNetworkAvailable();
                 _netWired = false;
                 _netWireless = false;
                 foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -1466,67 +1466,29 @@ namespace OpenPixel.UI
             catch { }
         }
 
-        private void DrawNetworkIcon(RectangleF r, Color color)
+        // The status icons are the same line icons, at the same size and stroke, as the rest of the bar.
+        private void DrawNetworkIcon(float cx, float cy, Color color)
         {
-            if (_netWireless)
+            if (_netWireless) _renderer.DrawLucideIcon("wifi", cx, cy, 18.0f, color);
+            else if (_netWired)
             {
-                Graphics g = _renderer.G;
-                using var pen = new Pen(color, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                float cx = r.X + r.Width * 0.5f;
-                float bottom = r.Bottom - 3;
-                for (int i = 2; i >= 0; --i)
-                {
-                    float radius = 3.4f + i * 4.4f;
-                    g.DrawArc(pen, cx - radius, bottom - radius, radius * 2, radius * 2, 225, 90);
-                }
-                _renderer.FillCircle(cx, bottom, 1.7f, color);
+                _renderer.DrawRoundedRect(new RectangleF(cx - 7.0f, cy - 6.5f, 14.0f, 10.0f), 2.0f, color, 1.75f);
+                _renderer.DrawLine(cx, cy + 3.5f, cx, cy + 6.5f, color, 1.75f);
+                _renderer.DrawLine(cx - 4.0f, cy + 6.5f, cx + 4.0f, cy + 6.5f, color, 1.75f);
             }
-            else
-            {
-                // Ethernet: a plug with a cable stub.
-                _renderer.DrawRoundedRect(new RectangleF(r.X + 2, r.Y + 4, 14, 10), 2.5f, color, 1.4f);
-                _renderer.DrawLine(r.X + 5, r.Y + 4, r.X + 5, r.Y + 1, color, 1.4f);
-                _renderer.DrawLine(r.X + 13, r.Y + 4, r.X + 13, r.Y + 1, color, 1.4f);
-            }
+            else _renderer.DrawLucideIcon("globe", cx, cy, 17.0f, Color.FromArgb(120, color.R, color.G, color.B));
         }
 
-        private void DrawVolumeIcon(RectangleF r, Color color, float volumePercent)
+        private void DrawBatteryIcon(float cx, float cy, Color color, int percent, bool charging)
         {
-            Graphics g = _renderer.G;
-            using var brush = new SolidBrush(color);
-            float cy = r.Y + r.Height * 0.5f;
-            g.FillPolygon(brush, new[]
-            {
-                new PointF(r.X + 2, cy - 3),
-                new PointF(r.X + 6, cy - 3),
-                new PointF(r.X + 10, cy - 7),
-                new PointF(r.X + 10, cy + 7),
-                new PointF(r.X + 6, cy + 3),
-                new PointF(r.X + 2, cy + 3)
-            });
-            if (volumePercent > 0)
-            {
-                using var pen = new Pen(color, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(pen, r.X + 6, cy - 5, 8, 10, -55, 110);
-                if (volumePercent > 60) g.DrawArc(pen, r.X + 6, cy - 8, 13, 16, -50, 100);
-            }
-            else
-            {
-                _renderer.DrawLine(r.X + 12, cy - 4, r.X + 17, cy + 4, Color.FromArgb(255, 255, 105, 97), 1.5f);
-                _renderer.DrawLine(r.X + 17, cy - 4, r.X + 12, cy + 4, Color.FromArgb(255, 255, 105, 97), 1.5f);
-            }
-        }
-
-        private void DrawBatteryIcon(RectangleF r, Color color, int percent, bool charging)
-        {
-            _renderer.DrawRoundedRect(r, 3.0f, color, 1.2f);
-            _renderer.FillRoundedRect(new RectangleF(r.Right, r.Y + 4, 2, r.Height - 8), 1.0f, color);
-            float fillWidth = Math.Max(0, (r.Width - 4) * Math.Clamp(percent, 0, 100) / 100.0f);
-            if (fillWidth > 1)
-                _renderer.FillRoundedRect(new RectangleF(r.X + 2, r.Y + 2, fillWidth, r.Height - 4), 2.0f,
+            const float size = 21.0f, r = size * 0.5f;
+            _renderer.DrawLucideIcon("battery", cx, cy, size, color);
+            // Charge level inside the icon's body (x: -0.82r..0.68r, y: -0.38r..0.38r); green while charging.
+            float full = r * 1.50f - 4.0f;
+            float level = full * Math.Clamp(percent, 0, 100) / 100.0f;
+            if (level >= 1.0f)
+                _renderer.FillRoundedRect(new RectangleF(cx - r * 0.82f + 2.0f, cy - r * 0.38f + 2.0f, level, r * 0.76f - 4.0f), 1.0f,
                     charging ? Color.FromArgb(255, 120, 220, 150) : color);
-            if (charging)
-                _renderer.DrawTextStr("\u26A1", new RectangleF(r.X - 2, r.Y - 8, r.Width + 4, 10), 7.0f, false, color, hAlign: StringAlignment.Center);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)

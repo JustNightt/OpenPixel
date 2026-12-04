@@ -1001,6 +1001,43 @@ namespace OpenPixel.Rendering
             }
         }
 
+        // Speaker and Wi-Fi glyphs on the original 24x24 Lucide grid (u = one grid unit).
+        private void DrawLucideSignal(string iconName, float cx, float cy, float u, Color color, float strokeWidth)
+        {
+            PointF At(float x, float y) => new(cx + (x - 12.0f) * u, cy + (y - 12.0f) * u);
+            using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            void Arc(float x, float y, float radius, float start, float sweep)
+            {
+                PointF c = At(x, y);
+                _g.DrawArc(pen, c.X - radius * u, c.Y - radius * u, radius * u * 2, radius * u * 2, start, sweep);
+            }
+
+            if (iconName == "wifi")
+            {
+                // Three arcs around the dot, nudged up so the whole glyph sits centred.
+                Arc(12, 19.5f, 15, 228.2f, 83.6f);
+                Arc(12, 19.5f, 10, 225.6f, 88.8f);
+                Arc(12, 19.5f, 5, 225.6f, 88.8f);
+                PointF dot = At(12, 19.5f);
+                FillCircle(dot.X, dot.Y, strokeWidth * 0.75f, color);
+                return;
+            }
+
+            _g.DrawPolygon(pen, new[]
+            {
+                At(11, 4.7f), At(11, 19.3f), At(6.4f, 15.6f), At(3, 15.6f), At(2.2f, 14.8f),
+                At(2.2f, 9.2f), At(3, 8.4f), At(6.4f, 8.4f)
+            });
+            if (iconName == "volume-x")
+            {
+                _g.DrawLine(pen, At(16, 9), At(22, 15));
+                _g.DrawLine(pen, At(22, 9), At(16, 15));
+                return;
+            }
+            Arc(12, 12, 5, -36.9f, 73.8f);
+            if (iconName != "volume1") Arc(13, 12, 9, -45, 90);
+        }
+
         public void DrawLucideIcon(string iconName, float cx, float cy, float sizeDip, Color color, float strokeWidth = 1.75f)
         {
             if (_g == null) return;
@@ -1126,32 +1163,8 @@ namespace OpenPixel.Rendering
                 case "volume-2":
                 case "volume1":
                 case "volume-x":
-                    DrawLine(cx - r * 0.72f, cy - r * 0.28f, cx - r * 0.72f, cy + r * 0.28f, color, strokeWidth);
-                    DrawLine(cx - r * 0.72f, cy - r * 0.28f, cx - r * 0.40f, cy - r * 0.28f, color, strokeWidth);
-                    DrawLine(cx - r * 0.72f, cy + r * 0.28f, cx - r * 0.40f, cy + r * 0.28f, color, strokeWidth);
-                    DrawLine(cx - r * 0.40f, cy - r * 0.28f, cx - r * 0.05f, cy - r * 0.62f, color, strokeWidth);
-                    DrawLine(cx - r * 0.40f, cy + r * 0.28f, cx - r * 0.05f, cy + r * 0.62f, color, strokeWidth);
-                    DrawLine(cx - r * 0.05f, cy - r * 0.62f, cx - r * 0.05f, cy + r * 0.62f, color, strokeWidth);
-                    if (iconName == "volume-x")
-                    {
-                        DrawLine(cx + r * 0.28f, cy - r * 0.28f, cx + r * 0.78f, cy + r * 0.28f, color, strokeWidth);
-                        DrawLine(cx + r * 0.78f, cy - r * 0.28f, cx + r * 0.28f, cy + r * 0.28f, color, strokeWidth);
-                    }
-                    else
-                    {
-                        using var arcPen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                        _g.DrawArc(arcPen, cx + r * 0.02f, cy - r * 0.36f, r * 0.44f, r * 0.72f, -55, 110);
-                        if (iconName == "volume-2" || iconName == "volume")
-                            _g.DrawArc(arcPen, cx + r * 0.14f, cy - r * 0.62f, r * 0.68f, r * 1.24f, -55, 110);
-                    }
-                    break;
                 case "wifi":
-                    using (var wfPen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    {
-                        _g.DrawArc(wfPen, cx - r * 0.85f, cy - r * 0.55f, r * 1.70f, r * 1.70f, 225, 90);
-                        _g.DrawArc(wfPen, cx - r * 0.52f, cy - r * 0.22f, r * 1.04f, r * 1.04f, 225, 90);
-                    }
-                    FillCircle(cx, cy + r * 0.50f, r * 0.14f, color);
+                    DrawLucideSignal(iconName, cx, cy, sizeDip / 24.0f, color, strokeWidth);
                     break;
                 case "bluetooth":
                     DrawLine(cx, cy - r * 0.78f, cx, cy + r * 0.78f, color, strokeWidth);
