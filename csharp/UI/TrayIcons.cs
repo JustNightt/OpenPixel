@@ -17,6 +17,7 @@ namespace OpenPixel.UI
         public uint Version;
         public string Tip = "";
         public bool Hidden;
+        public string Key = "";   // survives restarts, unlike the window handle
         internal Bitmap Image;
     }
 
@@ -276,6 +277,7 @@ namespace OpenPixel.UI
                 icon.Owner = owner;
                 icon.Id = id;
                 icon.Guid = guid;
+                if (icon.Key.Length == 0) icon.Key = guid != Guid.Empty ? guid.ToString() : $"{ProcessName(owner)}:{id}";
                 // Apps that only modify (no second NIM_SETVERSION) still carry their version here;
                 // the field doubles as a balloon timeout, which is never 3 or 4 ms.
                 if (U32(808) is 3 or 4) icon.Version = U32(808);
@@ -290,6 +292,17 @@ namespace OpenPixel.UI
                     icon.Image = ToBitmap(Handle(28));
                 }
             }
+        }
+
+        private static string ProcessName(IntPtr owner)
+        {
+            GetWindowThreadProcessId(owner, out uint pid);
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById((int)pid);
+                return process.ProcessName;
+            }
+            catch { return "?"; }
         }
 
         private static Bitmap ToBitmap(IntPtr hIcon)

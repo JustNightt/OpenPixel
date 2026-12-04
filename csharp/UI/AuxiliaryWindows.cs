@@ -767,7 +767,7 @@ namespace OpenPixel.UI
     // ========================================================================
     // Bottom notch taskbar
     // ========================================================================
-    public sealed class BottomTaskbarForm : Form
+    public sealed partial class BottomTaskbarForm : Form
     {
         private const int BarHeight = 56;
         private const int BottomMargin = 0;
@@ -814,7 +814,6 @@ namespace OpenPixel.UI
         private List<TaskbarApp> _cachedDockApps = new();
         private IReadOnlyList<TrayIcon> _cachedTray = Array.Empty<TrayIcon>();
         private readonly List<(RectangleF Rect, TrayIcon Icon)> _trayZones = new();
-        private bool _trayDoubleClick;
         private long _lastAppsRefreshMs;
         private readonly List<(RectangleF Rect, TaskbarApp App, bool IsShowDesktop)> _dragZones = new();
         private readonly List<(RectangleF Rect, string Label, TaskbarApp App)> _hoverZones = new();
@@ -823,7 +822,6 @@ namespace OpenPixel.UI
         private StartMenuForm _startMenu;
         private TaskbarHoverPopupForm _hoverPopup;
         private string _lastHoverKey = "";
-        private bool _trayExpanded;
         private long _lastAnimMs;
         private long _lastPaintMs;
         private bool _paintPending;
@@ -1020,7 +1018,7 @@ namespace OpenPixel.UI
             int cy = Cursor.Position.Y;
             long nowMs = Environment.TickCount64;
             bool inTrigger = cy >= mon.Bottom - 4;
-            bool inKeepZone = cy >= mon.Bottom - (BarHeight + 24);
+            bool inKeepZone = cy >= mon.Bottom - (BarHeight + 24) || _trayFlyout is { Visible: true };
 
             if (inTrigger)
             {
@@ -1127,8 +1125,8 @@ namespace OpenPixel.UI
                 int maxFitApps = Math.Max(4, Math.Min(16, (monitor.Width - 440) / 46));
                 _cachedDockApps = TaskbarApps.DockItems(maxFitApps);
             }
-            IReadOnlyList<TrayIcon> tray = _cachedTray;
-            int trayCount = _trayExpanded ? Math.Min(tray.Count, 16) : Math.Min(tray.Count, 4);
+            List<TrayIcon> tray = PinnedTrayIcons(_cachedTray);
+            int trayCount = tray.Count;
             List<TaskbarApp> dockApps = _cachedDockApps;
 
             int width = MeasureWidth(dockApps.Count, trayCount);
@@ -1292,7 +1290,19 @@ namespace OpenPixel.UI
             _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(40, 255, 255, 255), 1.0f);
             cursor += 1 + 8;
 
-            // Real notification-area icons + overflow chevron
+            // Overflow chevron (hidden icons), then the icons the user keeps on the bar
+            var chevron = new RectangleF(cursor, cy - 12, 22, 24);
+            _chevron = chevron;
+            bool trayOpen = _trayFlyout is { Visible: true };
+            float chevHov = Animate("tb-chev", trayOpen || _renderer.IsHovered(chevron, _mouseX, _mouseY) ? 1.0f : 0.0f);
+            if (chevHov > 0.01f) _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(34 * chevHov), 255, 255, 255));
+            if (!trayOpen) _hoverZones.Add((chevron, "Show hidden icons", null));
+            float tip0 = cy + (trayOpen ? 2.5f : -2.5f), arm = cy + (trayOpen ? -2.5f : 2.5f);
+            _renderer.DrawLine(chevron.X + 6.5f, arm, chevron.X + 11, tip0, theme.TextPrimary, 1.6f);
+            _renderer.DrawLine(chevron.X + 11, tip0, chevron.X + 15.5f, arm, theme.TextPrimary, 1.6f);
+            _renderer.AddHitRegion("tb-overflow", chevron, ToggleTrayOverflow);
+            cursor += 24;
+
             for (int i = 0; i < trayCount; ++i)
             {
                 TrayIcon icon = tray[i];
@@ -1305,14 +1315,6 @@ namespace OpenPixel.UI
                 if (tip.Length > 0) _hoverZones.Add((zone, tip, null));
                 cursor += 26;
             }
-
-            var chevron = new RectangleF(cursor, cy - 12, 22, 24);
-            float chevHov = Animate("tb-chev", _renderer.IsHovered(chevron, _mouseX, _mouseY) ? 1.0f : 0.0f);
-            if (chevHov > 0.01f) _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(34 * chevHov), 255, 255, 255));
-            _hoverZones.Add((chevron, _trayExpanded ? "Hide extra tray icons" : "Show hidden icons", null));
-            _renderer.DrawTextStr(_trayExpanded ? "\u203A" : "\u2039", chevron, 15.0f, true, theme.TextMuted, hAlign: StringAlignment.Center);
-            _renderer.AddHitRegion("tb-overflow", chevron, ToggleTrayOverflow);
-            cursor += 24;
 
             // Status cluster: Wi-Fi / Ethernet, volume, battery -> Native Windows Quick Settings (Win+A)
             RefreshNetworkState();
@@ -1395,12 +1397,6 @@ namespace OpenPixel.UI
                 Win32Layered.keybd_event(0x5B, 0, 2, UIntPtr.Zero); // VK_LWIN up
             }
             catch { }
-        }
-
-        private void ToggleTrayOverflow()
-        {
-            _trayExpanded = !_trayExpanded;
-            RenderNow();
         }
 
         [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -1526,6 +1522,8 @@ namespace OpenPixel.UI
             _mouseX = e.X;
             _mouseY = e.Y;
             _paintPending = true;
+            TrayMove(this);
+            if (_trayDragging) return;
             UpdateHoverPopup(e.X, e.Y);
         }
 
@@ -1635,9 +1633,13 @@ namespace OpenPixel.UI
             base.OnMouseDown(e);
             if (_hoverPopup != null && _hoverPopup.Visible) _hoverPopup.Hide();
 
-            // Tray icons act on release (see OnMouseUp), like in Explorer.
-            _trayDoubleClick = e.Clicks > 1;
-            if (_trayZones.Exists(z => z.Rect.Contains(e.X, e.Y))) return;
+            // Tray icons act on release (or start a drag), like in Explorer.
+            foreach (var z in _trayZones)
+            {
+                if (!z.Rect.Contains(e.X, e.Y)) continue;
+                TrayDown(z.Icon, e.Clicks > 1);
+                return;
+            }
 
             if (e.Button == MouseButtons.Right)
             {
@@ -1651,12 +1653,7 @@ namespace OpenPixel.UI
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            foreach (var z in _trayZones)
-            {
-                if (!z.Rect.Contains(e.X, e.Y)) continue;
-                TrayIcons.Click(z.Icon, e.Button, _trayDoubleClick, PointToScreen(e.Location));
-                return;
-            }
+            TrayUp(this, e.Button);
         }
 
         private void ShowContextMenuAt(int x, int y)
@@ -1773,6 +1770,7 @@ namespace OpenPixel.UI
                 _visibilityTimer.Dispose();
                 _dragHoverTimer.Dispose();
                 _hoverPopup?.Dispose();
+                _trayFlyout?.Dispose();
                 _startMenu?.Dispose();
                 _renderer.Dispose();
             }

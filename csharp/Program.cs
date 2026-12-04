@@ -2694,6 +2694,12 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                                   == "Microsoft.Web.WebView2.WinForms";
             Check("Embedded web view engine ships with the app (WebView2)", webViewShipped);
 
+            var pins = new List<string> { "a", "b" };
+            BottomTaskbarForm.MoveTrayPin(pins, "c", true, "b");
+            BottomTaskbarForm.MoveTrayPin(pins, "a", true);
+            BottomTaskbarForm.MoveTrayPin(pins, "c", false);
+            Check("Tray icons can be dragged onto the bar, reordered and hidden", string.Join(",", pins) == "b,a");
+
             // Custom taskbar + Start menu mirror the real Windows taskbar.
             TaskbarApps.Refresh();
             using (var taskbarProbe = new BottomTaskbarForm(state))

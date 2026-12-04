@@ -197,6 +197,7 @@ namespace OpenPixel.Core
         public bool TaskbarDockMagnification { get; set; } = true;
         public bool TaskbarLiveHoverPreviews { get; set; } = true;
         public bool TaskbarWinNumberHotkeys { get; set; } = true;
+        public List<string> TaskbarTrayPinned { get; set; } = new(); // tray icons dragged onto the bar
         public bool LiveVideoWallpaperEnabled { get; set; } = false;
         public string LiveVideoWallpaperPath { get; set; } = "";
         public float WallpaperHue { get; set; } = 0.0f;
