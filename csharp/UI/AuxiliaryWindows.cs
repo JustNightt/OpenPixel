@@ -107,7 +107,9 @@ namespace OpenPixel.UI
                 if (_widgets.Exists(w => w.WidgetType == type)) continue;
 
                 var form = new DesktopWidgetForm(state, type, pin.X, pin.Y);
-                if (pin.ScalePercent != 100) form.ApplyScale(pin.ScalePercent);
+                if (pin.StyleMode != 0) form.StyleMode = pin.StyleMode;
+                if (pin.CustomAccentArgb != 0) form.CustomAccent = Color.FromArgb(pin.CustomAccentArgb);
+                if (pin.ScalePercent != 100) form.ApplyScale(pin.ScalePercent, keepTopLeft: true);
                 _widgets.Add(form);
                 form.Show();
                 form.AttachAndRender();
@@ -122,8 +124,8 @@ namespace OpenPixel.UI
                 record = new WidgetPinRecord { Type = (int)form.WidgetType };
                 state.Settings.PinnedWidgets.Add(record);
             }
-            record.X = form.Left;
-            record.Y = form.Top;
+            record.X = form.ScreenX;
+            record.Y = form.ScreenY;
             record.ScalePercent = form.ScalePercent;
             record.StyleMode = form.StyleMode;
             record.CustomAccentArgb = form.CustomAccent.ToArgb();
@@ -809,7 +811,7 @@ namespace OpenPixel.UI
         private readonly System.Windows.Forms.Timer _visibilityTimer = new() { Interval = 120 };
         private readonly System.Windows.Forms.Timer _dragHoverTimer = new() { Interval = 450 };
         private List<TaskbarApp> _cachedDockApps = new();
-        private IReadOnlyList<Bitmap> _cachedTray = Array.Empty<Bitmap>();
+        private IReadOnlyList<TrayEntry> _cachedTray = Array.Empty<TrayEntry>();
         private long _lastAppsRefreshMs;
         private readonly List<(RectangleF Rect, TaskbarApp App, bool IsShowDesktop)> _dragZones = new();
         private readonly List<(RectangleF Rect, string Label, TaskbarApp App)> _hoverZones = new();
@@ -883,12 +885,22 @@ namespace OpenPixel.UI
             return value;
         }
 
+        private long _lastAnimTicks;
+        private System.Windows.Forms.Timer _hoverDwellTimer;
+        private string _pendingHoverKey = "";
+        private string _pendingHoverLabel = "";
+        private TaskbarApp _pendingHoverApp;
+        private int _pendingHoverX;
+        private int _pendingHoverTop;
+
         private void StepTaskbarAnimations()
         {
             if (IsDisposed) { _animTimer.Stop(); return; }
-            long now = Environment.TickCount64;
-            float dt = _lastAnimMs > 0 ? Math.Clamp((now - _lastAnimMs) / 1000.0f, 0.001f, 0.08f) : 0.016f;
-            _lastAnimMs = now;
+            long nowTicks = Stopwatch.GetTimestamp();
+            float dt = _lastAnimTicks > 0
+                ? Math.Clamp((float)Stopwatch.GetElapsedTime(_lastAnimTicks, nowTicks).TotalSeconds, 0.001f, 0.05f)
+                : 0.016f;
+            _lastAnimTicks = nowTicks;
 
             bool moved = false;
             // Match island.js exponential easing: v + (t - v) * (1 - exp(-dt * rate))
@@ -919,7 +931,7 @@ namespace OpenPixel.UI
             int second = DateTime.Now.Second;
             if (second != _clockSecond) { _clockSecond = second; moved = true; }
 
-            if ((moved || _paintPending) && Environment.TickCount64 - _lastPaintMs >= 12)
+            if ((moved || _paintPending) && Stopwatch.GetElapsedTime(_lastPaintMs, nowTicks).TotalMilliseconds >= 8.0)
                 RenderNow();
         }
 
@@ -1055,8 +1067,12 @@ namespace OpenPixel.UI
 
         private bool IsForegroundMaximized()
         {
+            Screen mon = Screen.FromRectangle(TargetMonitor().Bounds);
+            // Auto-hide when tiled/snapped windows collectively cover the taskbar's monitor
+            if (WindowsSystemHooks.IsScreenCoveredByAppWindows(mon.WorkingArea)) return true;
+
             IntPtr fg = Win32Layered.GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == Handle || !IsWindowVisible(fg)) return false;
+            if (fg == IntPtr.Zero || fg == Handle || !IsWindowVisible(fg) || WindowsSystemHooks.IsCloaked(fg)) return false;
             Win32Layered.GetWindowThreadProcessId(fg, out uint pid);
             if (pid == (uint)Environment.ProcessId) return false;
             var cls = new System.Text.StringBuilder(64);
@@ -1066,9 +1082,13 @@ namespace OpenPixel.UI
                 cname == "Shell_SecondaryTrayWnd" || cname == "NotifyIconOverflowWindow" ||
                 cname == "tooltips_class32" || cname == "Windows.UI.Core.CoreWindow")
                 return false;
+            // Ignore windows maximized on a DIFFERENT monitor
+            Screen fgScreen = Screen.FromHandle(fg);
+            if (fgScreen != null && !string.Equals(fgScreen.DeviceName, mon.DeviceName, StringComparison.OrdinalIgnoreCase))
+                return false;
             if (IsZoomed(fg)) return true;
             if (!Win32Layered.GetWindowRect(fg, out Win32Layered.RECT r)) return false;
-            Rectangle b = TargetMonitor().Bounds;
+            Rectangle b = mon.Bounds;
             return r.left <= b.Left + 4 && r.top <= b.Top + 4 && r.right >= b.Right - 4 && r.bottom >= b.Bottom - 4;
         }
 
@@ -1103,7 +1123,7 @@ namespace OpenPixel.UI
         public void RenderNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            _lastPaintMs = Environment.TickCount64;
+            _lastPaintMs = Stopwatch.GetTimestamp();
             _paintPending = false;
 
             if (_state.IsFullscreenGameActive || _forceHidden)
@@ -1118,11 +1138,11 @@ namespace OpenPixel.UI
             {
                 _lastAppsRefreshMs = nowTick;
                 TaskbarApps.Refresh();
-                _cachedTray = TrayIcons.Snapshot();
+                _cachedTray = TrayIcons.SnapshotEntries();
                 int maxFitApps = Math.Max(4, Math.Min(16, (monitor.Width - 440) / 46));
                 _cachedDockApps = TaskbarApps.DockItems(maxFitApps);
             }
-            IReadOnlyList<Bitmap> tray = _cachedTray;
+            IReadOnlyList<TrayEntry> tray = _cachedTray;
             int trayCount = _trayExpanded ? Math.Min(tray.Count, 12) : Math.Min(tray.Count, 4);
             List<TaskbarApp> dockApps = _cachedDockApps;
 
@@ -1154,17 +1174,18 @@ namespace OpenPixel.UI
             Region prev = g.Clip;
             g.SetClip(path, CombineMode.Replace);
 
+            bool dockHovered = _mouseX >= barRect.X && _mouseX <= barRect.Right && _mouseY >= 0 && _mouseY <= Height;
             bool drewGlass = false;
             if (theme.IsGlass || _state.Settings.Theme == SurfaceTheme.Acrylic)
             {
-                // Exact same crystal glass + optical distortion as the top notch!
+                // Hold backdrop capture while hovered so dock magnification never stutters mid-animation
                 drewGlass = _renderer.RenderLiquidGlassBackdrop(
                     Bounds, 0, 0, Width, Height,
                     MathF.Max(8.0f, _state.Settings.GlassBlurRadius),
                     _state.Settings.Theme,
                     notchR, FlarePad,
-                    reuseWithoutCaptureMs: 250.0f,
-                    minRefreshIntervalMs: 180.0f);
+                    reuseWithoutCaptureMs: dockHovered ? 2000.0f : 250.0f,
+                    minRefreshIntervalMs: dockHovered ? 1200.0f : 180.0f);
             }
             if (!drewGlass)
             {
@@ -1183,10 +1204,8 @@ namespace OpenPixel.UI
             Color tbInk = theme.IsLight ? theme.TextPrimary : Color.FromArgb(255, 246, 246, 250);
             Color tbMuted = theme.IsLight ? theme.TextMuted : Color.FromArgb(210, 214, 218, 228);
 
-            // macOS Dock-style whole-dock hover lift
-            bool dockHovered = _mouseX >= barRect.X && _mouseX <= barRect.Right && _mouseY >= 0 && _mouseY <= Height;
-            float dockLift = Animate("tb-dock-lift", dockHovered ? 1.0f : 0.0f);
-            float cy = barRect.Y + barRect.Height * 0.5f - dockLift * 2.2f;
+            // Keep bar baseline steady (only icons magnify/lift so clock text & dividers never hop pixels)
+            float cy = barRect.Y + barRect.Height * 0.5f;
             float cursor = FlarePad + 12.0f;
 
             // Start button
@@ -1229,7 +1248,20 @@ namespace OpenPixel.UI
                 {
                     float pillW = app.IsActive ? 14.0f : 5.0f;
                     Color indCol = app.IsActive ? tbInk : Color.FromArgb(200, tbInk.R, tbInk.G, tbInk.B);
-                    _renderer.FillRoundedRect(new RectangleF(slot.X + (slot.Width - pillW) * 0.5f, slot.Bottom - 3.0f, pillW, 2.8f), 1.4f, indCol);
+                    if (app.Windows.Count > 1)
+                    {
+                        float dotW = 3.5f;
+                        float gap = 2.5f;
+                        float totalW = pillW + gap + dotW;
+                        float startX = slot.X + (slot.Width - totalW) * 0.5f;
+                        _renderer.FillRoundedRect(new RectangleF(startX, slot.Bottom - 3.0f, pillW, 2.8f), 1.4f, indCol);
+                        _renderer.FillRoundedRect(new RectangleF(startX + pillW + gap, slot.Bottom - 3.0f, dotW, 2.8f), 1.4f,
+                            Color.FromArgb(150, tbInk.R, tbInk.G, tbInk.B));
+                    }
+                    else
+                    {
+                        _renderer.FillRoundedRect(new RectangleF(slot.X + (slot.Width - pillW) * 0.5f, slot.Bottom - 3.0f, pillW, 2.8f), 1.4f, indCol);
+                    }
                 }
 
                 if (app.UnreadCount > 0)
@@ -1289,12 +1321,27 @@ namespace OpenPixel.UI
             // Real notification-area icons + overflow chevron
             for (int i = 0; i < trayCount; ++i)
             {
+                TrayEntry entry = tray[i];
+                var traySlot = new RectangleF(cursor, cy - 13, 24, 26);
+                float tHov = Animate($"tb-tray-{i}", _renderer.IsHovered(traySlot, _mouseX, _mouseY) ? 1.0f : 0.0f);
+                if (tHov > 0.01f)
+                    _renderer.FillRoundedRect(traySlot, 6, Color.FromArgb((int)(34 * tHov), 255, 255, 255));
                 try
                 {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(tray[i], cursor + 2, cy - 11, 22, 22);
+                    if (entry.Icon != null)
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(entry.Icon, cursor + 2, cy - 10, 20, 20);
+                    }
                 }
                 catch { }
+                if (!string.IsNullOrWhiteSpace(entry.Tooltip))
+                    _hoverZones.Add((traySlot, entry.Tooltip, null));
+                TrayEntry capturedEntry = entry;
+                float clickScreenX = Left + traySlot.X + traySlot.Width * 0.5f;
+                float clickScreenY = Top + traySlot.Y + traySlot.Height * 0.5f;
+                _renderer.AddHitRegion($"tb-tray-{i}", traySlot, () =>
+                    TrayIcons.InvokeClick(capturedEntry, rightClick: false, (int)clickScreenX, (int)clickScreenY));
                 cursor += 26;
             }
 
@@ -1468,65 +1515,59 @@ namespace OpenPixel.UI
 
         private void DrawNetworkIcon(RectangleF r, Color color)
         {
+            float cx = r.X + r.Width * 0.5f;
+            float cy = r.Y + r.Height * 0.5f;
             if (_netWireless)
             {
-                Graphics g = _renderer.G;
-                using var pen = new Pen(color, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                float cx = r.X + r.Width * 0.5f;
-                float bottom = r.Bottom - 3;
-                for (int i = 2; i >= 0; --i)
-                {
-                    float radius = 3.4f + i * 4.4f;
-                    g.DrawArc(pen, cx - radius, bottom - radius, radius * 2, radius * 2, 225, 90);
-                }
-                _renderer.FillCircle(cx, bottom, 1.7f, color);
+                _renderer.DrawLucideIcon("wifi", cx, cy, 15.5f, color);
             }
             else
             {
-                // Ethernet: a plug with a cable stub.
-                _renderer.DrawRoundedRect(new RectangleF(r.X + 2, r.Y + 4, 14, 10), 2.5f, color, 1.4f);
-                _renderer.DrawLine(r.X + 5, r.Y + 4, r.X + 5, r.Y + 1, color, 1.4f);
-                _renderer.DrawLine(r.X + 13, r.Y + 4, r.X + 13, r.Y + 1, color, 1.4f);
+                // Ethernet: crisp RJ45/monitor plug silhouette
+                _renderer.DrawRoundedRect(new RectangleF(cx - 6.5f, cy - 4.5f, 13, 8.5f), 2.0f, color, 1.35f);
+                _renderer.DrawLine(cx - 3.0f, cy + 4.0f, cx - 3.0f, cy + 6.5f, color, 1.35f);
+                _renderer.DrawLine(cx + 3.0f, cy + 4.0f, cx + 3.0f, cy + 6.5f, color, 1.35f);
+                _renderer.DrawLine(cx - 5.5f, cy + 6.5f, cx + 5.5f, cy + 6.5f, color, 1.35f);
             }
         }
 
         private void DrawVolumeIcon(RectangleF r, Color color, float volumePercent)
         {
-            Graphics g = _renderer.G;
-            using var brush = new SolidBrush(color);
+            float cx = r.X + r.Width * 0.5f;
             float cy = r.Y + r.Height * 0.5f;
-            g.FillPolygon(brush, new[]
-            {
-                new PointF(r.X + 2, cy - 3),
-                new PointF(r.X + 6, cy - 3),
-                new PointF(r.X + 10, cy - 7),
-                new PointF(r.X + 10, cy + 7),
-                new PointF(r.X + 6, cy + 3),
-                new PointF(r.X + 2, cy + 3)
-            });
-            if (volumePercent > 0)
-            {
-                using var pen = new Pen(color, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(pen, r.X + 6, cy - 5, 8, 10, -55, 110);
-                if (volumePercent > 60) g.DrawArc(pen, r.X + 6, cy - 8, 13, 16, -50, 100);
-            }
-            else
-            {
-                _renderer.DrawLine(r.X + 12, cy - 4, r.X + 17, cy + 4, Color.FromArgb(255, 255, 105, 97), 1.5f);
-                _renderer.DrawLine(r.X + 17, cy - 4, r.X + 12, cy + 4, Color.FromArgb(255, 255, 105, 97), 1.5f);
-            }
+            string icon = volumePercent <= 0.5f ? "volume-x"
+                        : volumePercent > 55.0f ? "volume-2"
+                        : "volume1";
+            _renderer.DrawLucideIcon(icon, cx, cy, 15.5f, color);
         }
 
         private void DrawBatteryIcon(RectangleF r, Color color, int percent, bool charging)
         {
-            _renderer.DrawRoundedRect(r, 3.0f, color, 1.2f);
-            _renderer.FillRoundedRect(new RectangleF(r.Right, r.Y + 4, 2, r.Height - 8), 1.0f, color);
-            float fillWidth = Math.Max(0, (r.Width - 4) * Math.Clamp(percent, 0, 100) / 100.0f);
-            if (fillWidth > 1)
-                _renderer.FillRoundedRect(new RectangleF(r.X + 2, r.Y + 2, fillWidth, r.Height - 4), 2.0f,
-                    charging ? Color.FromArgb(255, 120, 220, 150) : color);
+            var body = new RectangleF(r.X, r.Y + 2.0f, r.Width - 2.5f, r.Height - 4.0f);
+            _renderer.DrawRoundedRect(body, 2.8f, Color.FromArgb(215, color), 1.25f);
+            _renderer.FillRoundedRect(new RectangleF(body.Right + 0.8f, body.Y + body.Height * 0.28f, 1.9f, body.Height * 0.44f), 0.9f, Color.FromArgb(200, color));
+            float pct01 = Math.Clamp(percent, 0, 100) / 100.0f;
+            float innerW = Math.Max(0, (body.Width - 3.6f) * pct01);
+            Color fillCol = charging
+                ? Color.FromArgb(255, 82, 214, 128)
+                : (percent <= 15 ? Color.FromArgb(255, 255, 92, 88) : color);
+            if (innerW > 1.0f)
+                _renderer.FillRoundedRect(new RectangleF(body.X + 1.8f, body.Y + 1.8f, innerW, body.Height - 3.6f), 1.4f, fillCol);
             if (charging)
-                _renderer.DrawTextStr("\u26A1", new RectangleF(r.X - 2, r.Y - 8, r.Width + 4, 10), 7.0f, false, color, hAlign: StringAlignment.Center);
+            {
+                float bx = body.X + body.Width * 0.5f;
+                float by = body.Y + body.Height * 0.5f;
+                using var boltBrush = new SolidBrush(Color.FromArgb(245, 255, 255, 255));
+                _renderer.G.FillPolygon(boltBrush, new[]
+                {
+                    new PointF(bx + 1.0f, by - 4.0f),
+                    new PointF(bx - 2.4f, by + 0.4f),
+                    new PointF(bx + 0.1f, by + 0.4f),
+                    new PointF(bx - 1.0f, by + 4.0f),
+                    new PointF(bx + 2.4f, by - 0.4f),
+                    new PointF(bx - 0.1f, by - 0.4f)
+                });
+            }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -1556,14 +1597,30 @@ namespace OpenPixel.UI
                     ? $"app:{z.App.Label}:{z.App.Window}"
                     : $"lbl:{z.Label}";
                 if (key == _lastHoverKey && _hoverPopup != null && _hoverPopup.Visible) return;
-                _lastHoverKey = key;
+                if (key == _pendingHoverKey && _hoverDwellTimer != null && _hoverDwellTimer.Enabled) return;
 
-                _hoverPopup ??= new TaskbarHoverPopupForm(_state);
-                int anchorScreenX = Left + (int)(z.Rect.X + z.Rect.Width * 0.5f);
-                int anchorScreenTop = Top - 6;
-                bool showLivePreview = _state.Settings.TaskbarLiveHoverPreviews &&
-                                       z.App != null && z.App.Running && z.App.Window != IntPtr.Zero;
-                _hoverPopup.ShowFor(z.Label, showLivePreview ? z.App : null, anchorScreenX, anchorScreenTop);
+                _pendingHoverKey = key;
+                _pendingHoverLabel = z.Label;
+                _pendingHoverApp = (_state.Settings.TaskbarLiveHoverPreviews && z.App != null && z.App.Running && z.App.Window != IntPtr.Zero) ? z.App : null;
+                _pendingHoverX = Left + (int)(z.Rect.X + z.Rect.Width * 0.5f);
+                _pendingHoverTop = Top - 6;
+
+                // Wait 280ms of hover dwell before capturing live window preview so sweeping across the dock stays silky smooth
+                if (_hoverDwellTimer == null)
+                {
+                    _hoverDwellTimer = new System.Windows.Forms.Timer { Interval = 280 };
+                    _hoverDwellTimer.Tick += (_, _) =>
+                    {
+                        _hoverDwellTimer.Stop();
+                        if (IsDisposed || string.IsNullOrEmpty(_pendingHoverKey)) return;
+                        _lastHoverKey = _pendingHoverKey;
+                        _hoverPopup ??= new TaskbarHoverPopupForm(_state);
+                        _hoverPopup.ShowFor(_pendingHoverLabel, _pendingHoverApp, _pendingHoverX, _pendingHoverTop);
+                    };
+                }
+                _hoverDwellTimer.Stop();
+                _hoverDwellTimer.Interval = _pendingHoverApp != null ? 280 : 120;
+                _hoverDwellTimer.Start();
                 return;
             }
             ScheduleHideHoverPopup();
@@ -1571,6 +1628,8 @@ namespace OpenPixel.UI
 
         private void ScheduleHideHoverPopup()
         {
+            _hoverDwellTimer?.Stop();
+            _pendingHoverKey = "";
             _lastHoverKey = "";
             if (_hoverPopup != null && _hoverPopup.Visible && !_hoverPopup.Bounds.Contains(Cursor.Position))
             {
@@ -1701,11 +1760,38 @@ namespace OpenPixel.UI
 
                 if (hitApp.Running && hitApp.Window != IntPtr.Zero)
                 {
+                    if (hitApp.Windows.Count > 1)
+                    {
+                        menu.Items.Add(new ToolStripSeparator());
+                        foreach (IntPtr winHwnd in hitApp.Windows)
+                        {
+                            IntPtr wCopy = winHwnd;
+                            var sb = new System.Text.StringBuilder(96);
+                            Win32Layered.GetWindowTextW(wCopy, sb, sb.Capacity);
+                            string wTitle = sb.ToString();
+                            if (string.IsNullOrWhiteSpace(wTitle)) wTitle = title;
+                            if (wTitle.Length > 34) wTitle = wTitle.Substring(0, 31) + "...";
+                            var winItem = new ToolStripMenuItem(wTitle);
+                            winItem.Click += (_, _) => TaskbarApps.ActivateWindow(wCopy);
+                            menu.Items.Add(winItem);
+                        }
+                    }
+
                     menu.Items.Add(new ToolStripSeparator());
-                    var closeItem = new ToolStripMenuItem("Close window");
+                    var closeItem = new ToolStripMenuItem(hitApp.Windows.Count > 1 ? $"Close all windows ({hitApp.Windows.Count})" : "Close window");
                     closeItem.Click += (_, _) =>
                     {
-                        try { PostMessageW(hitApp.Window, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        if (hitApp.Windows.Count > 1)
+                        {
+                            foreach (IntPtr w in hitApp.Windows)
+                            {
+                                try { PostMessageW(w, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero); } catch { }
+                            }
+                        }
+                        else
+                        {
+                            try { PostMessageW(hitApp.Window, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        }
                     };
                     menu.Items.Add(closeItem);
 

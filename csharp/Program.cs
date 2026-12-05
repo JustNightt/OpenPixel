@@ -2080,6 +2080,7 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
                 try { AuxiliaryWindows.RestoreWindowsNativeTaskbar(); } catch { }
+                try { Services.NativeOsd.RestoreAllSystemWide(); } catch { }
             };
 
             bool forceOnboarding = false;
@@ -2105,6 +2106,7 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                     }
                     catch { }
                     AuxiliaryWindows.RestoreWindowsNativeTaskbar();
+                    Services.NativeOsd.RestoreAllSystemWide();
                     return 0;
                 }
                 if (args[i] == "--self-test")

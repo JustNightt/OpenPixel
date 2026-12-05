@@ -560,6 +560,19 @@ public final class PinnedDeckClient {
         authedCall("POST", "/deck/pad?" + actionQuery);
     }
 
+    public boolean sendOtpCode(String code, String sender, String source) {
+        if (!store.isPaired() || code == null || code.isEmpty()) return false;
+        try {
+            String q = "/deck/otp?code=" + URLEncoder.encode(code, "UTF-8")
+                    + "&sender=" + URLEncoder.encode(sender == null ? "" : sender, "UTF-8")
+                    + "&source=" + URLEncoder.encode(source == null ? "SMS" : source, "UTF-8");
+            authedCall("POST", q);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public void sendMediaAction(String actionQuery) throws Exception {
         authedCall("POST", "/deck/media?" + actionQuery);
     }

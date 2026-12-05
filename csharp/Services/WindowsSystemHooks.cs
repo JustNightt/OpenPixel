@@ -154,6 +154,9 @@ namespace OpenPixel.Services
             try { _uiWakeCallback?.Invoke(); } catch { }
         }
 
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
         public static void Initialize(GlobalAppState state)
         {
             _prevCapsState = Win32Layered.GetKeyState(0x14);   // VK_CAPITAL
@@ -181,6 +184,7 @@ namespace OpenPixel.Services
             }
 
             SyncInitialSystemToggles(state);
+            NativeOsd.StartBrightnessWatcher(state);
             InitializeSmtcAsync(state);
             PollRealMediaSession(state);
             PollCodingAgents(state);
@@ -189,6 +193,8 @@ namespace OpenPixel.Services
         public static void Shutdown(GlobalAppState state)
         {
             try { StopScreenRecording(state); } catch { }
+            try { NativeOsd.Shutdown(); } catch { }
+            try { UI.TrayIcons.Shutdown(); } catch { }
             try { CoreAudioInterop.Shutdown(); } catch { }
             try { _lyricsCts?.Cancel(); } catch { }
             try
@@ -625,6 +631,73 @@ namespace OpenPixel.Services
             if (inserted) NotifyUiWake();
         }
 
+        public static bool IsCloaked(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                const int DWMWA_CLOAKED = 14;
+                return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloakedVal, sizeof(int)) == 0 && cloakedVal != 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Checks whether visible, non-cloaked app windows collectively cover the given monitor working area
+        /// (e.g. a maximized window OR two side-by-side tiled/snapped windows). Samples a 16x12 grid.
+        /// </summary>
+        public static bool IsScreenCoveredByAppWindows(Rectangle workArea)
+        {
+            if (workArea.Width <= 32 || workArea.Height <= 32) return false;
+            var rects = new List<Rectangle>();
+            int ownPid = Environment.ProcessId;
+            try
+            {
+                Win32Layered.EnumWindows((hwnd, _) =>
+                {
+                    try
+                    {
+                        if (!Win32Layered.IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd)) return true;
+                        long ex = Win32Layered.GetWindowLongPtr(hwnd, -20).ToInt64();
+                        if ((ex & 0x80L) != 0 || (ex & 0x08000000L) != 0 || (ex & 0x20L) != 0) return true; // TOOLWINDOW | NOACTIVATE | TRANSPARENT
+                        Win32Layered.GetWindowThreadProcessId(hwnd, out uint pid);
+                        if (pid == 0 || (int)pid == ownPid) return true;
+                        var clsSb = new StringBuilder(64);
+                        Win32Layered.GetClassNameW(hwnd, clsSb, clsSb.Capacity);
+                        string cls = clsSb.ToString();
+                        if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd")
+                            return true;
+                        if (!Win32Layered.GetWindowRect(hwnd, out var rc)) return true;
+                        var r = Rectangle.FromLTRB(rc.left, rc.top, rc.right, rc.bottom);
+                        if (r.Width < 120 || r.Height < 120) return true;
+                        var inter = Rectangle.Intersect(r, workArea);
+                        if (inter.Width >= 80 && inter.Height >= 80) rects.Add(inter);
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { return false; }
+
+            if (rects.Count == 0) return false;
+            const int cols = 16, rows = 12;
+            int covered = 0;
+            int total = cols * rows;
+            for (int gy = 0; gy < rows; ++gy)
+            {
+                int py = workArea.Top + (int)((gy + 0.5f) * workArea.Height / rows);
+                for (int gx = 0; gx < cols; ++gx)
+                {
+                    int px = workArea.Left + (int)((gx + 0.5f) * workArea.Width / cols);
+                    for (int i = 0; i < rects.Count; ++i)
+                    {
+                        if (rects[i].Contains(px, py)) { covered++; break; }
+                    }
+                }
+            }
+            return covered >= (int)(total * 0.90f);
+        }
+
         [DllImport("shell32.dll")]
         private static extern int SHQueryUserNotificationState(out int pquns);
 
@@ -765,19 +838,26 @@ namespace OpenPixel.Services
             return false;
         }
 
+        private static readonly object BrightnessWriteGate = new();
+        private static float _pendingBrightness = -1.0f;
+        private static Screen _pendingBrightnessScreen;
+        private static GlobalAppState _pendingBrightnessState;
+        private static bool _brightnessWriterRunning = false;
+        private static long _lastSelfBrightnessWriteMs = 0;
+
+        public static bool IsRecentSelfBrightnessWrite()
+            => (ConfigManager.GetTickMs() - System.Threading.Volatile.Read(ref _lastSelfBrightnessWriteMs)) < 700;
+
         public static void SetMonitorBrightnessLevel(GlobalAppState state, float brightness0to100, bool showPopup = true)
         {
             float clamped = MathF.Round(Math.Clamp(brightness0to100, 0.0f, 100.0f));
             Screen target = GetTargetScreen(state);
 
-            bool written = TryWriteDdcBrightness(target, clamped);
-            if (!written) written = TryWriteWmiBrightness(target, (byte)clamped);
-            else TryWriteWmiBrightnessIfMatched(target, (byte)clamped);
-
+            // Update UI state immediately (0ms UI latency) and coalesce DDC/CI + WMI writes on a background thread
+            System.Threading.Volatile.Write(ref _lastSelfBrightnessWriteMs, ConfigManager.GetTickMs());
             lock (state.SyncRoot)
             {
                 state.MonitorBrightness = clamped;
-                if (written) state.BrightnessSupported = true;
                 if (showPopup && !state.IslandOpen)
                 {
                     state.ToastPopupType = TopPopupType.Brightness;
@@ -789,6 +869,56 @@ namespace OpenPixel.Services
                     state.ToastActive = true;
                     state.ToastExpireMs = ConfigManager.GetTickMs() + 2200;
                 }
+            }
+
+            bool startWorker = false;
+            lock (BrightnessWriteGate)
+            {
+                _pendingBrightness = clamped;
+                _pendingBrightnessScreen = target;
+                _pendingBrightnessState = state;
+                if (!_brightnessWriterRunning)
+                {
+                    _brightnessWriterRunning = true;
+                    startWorker = true;
+                }
+            }
+
+            if (startWorker)
+            {
+                _ = Task.Run(() =>
+                {
+                    while (true)
+                    {
+                        float val;
+                        Screen scr;
+                        GlobalAppState st;
+                        lock (BrightnessWriteGate)
+                        {
+                            if (_pendingBrightness < 0.0f)
+                            {
+                                _brightnessWriterRunning = false;
+                                return;
+                            }
+                            val = _pendingBrightness;
+                            scr = _pendingBrightnessScreen;
+                            st = _pendingBrightnessState;
+                            _pendingBrightness = -1.0f;
+                        }
+                        try
+                        {
+                            bool written = TryWriteDdcBrightness(scr, val);
+                            if (!written) written = TryWriteWmiBrightness(scr, (byte)val);
+                            else TryWriteWmiBrightnessIfMatched(scr, (byte)val);
+                            System.Threading.Volatile.Write(ref _lastSelfBrightnessWriteMs, ConfigManager.GetTickMs());
+                            if (written && st != null)
+                            {
+                                lock (st.SyncRoot) st.BrightnessSupported = true;
+                            }
+                        }
+                        catch { }
+                    }
+                });
             }
         }
 
@@ -3150,27 +3280,52 @@ namespace OpenPixel.Services
                 SyncSystemTogglesIfChanged(state);
             }
 
-            // Refresh brightness if target MonitorIndex changed or periodically every 5s
+            // Refresh brightness in the background if target MonitorIndex changed or periodically every 5s
+            // (dropped if a slider write is in flight so UI never stalls and slider never snaps back).
             int curMonIdx;
             lock (state.SyncRoot) curMonIdx = state.Settings.MonitorIndex;
-            if (curMonIdx != _lastBrightnessMonitorIndex || (nowMs - _lastBrightnessRefreshMs) >= 5000)
+            if ((curMonIdx != _lastBrightnessMonitorIndex || (nowMs - _lastBrightnessRefreshMs) >= 5000) &&
+                !IsRecentSelfBrightnessWrite())
             {
                 _lastBrightnessMonitorIndex = curMonIdx;
                 _lastBrightnessRefreshMs = nowMs;
-                if (ReadMonitorBrightnessLevel(state, out float br))
+                _ = Task.Run(() =>
                 {
-                    lock (state.SyncRoot)
+                    try
                     {
-                        state.MonitorBrightness = br;
-                        state.BrightnessSupported = true;
+                        if (IsRecentSelfBrightnessWrite()) return;
+                        if (ReadMonitorBrightnessLevel(state, out float br) && !IsRecentSelfBrightnessWrite())
+                        {
+                            lock (state.SyncRoot)
+                            {
+                                state.MonitorBrightness = br;
+                                state.BrightnessSupported = true;
+                            }
+                        }
                     }
-                }
+                    catch { }
+                });
             }
 
             // 1. Check Caps / Num / Scroll Lock changes (suppressed over fullscreen games)
             CheckLockKey(state, 0x14, ref _prevCapsState, "Caps Lock");
             CheckLockKey(state, 0x90, ref _prevNumState, "Num Lock");
             CheckLockKey(state, 0x91, ref _prevScrollState, "Scroll Lock");
+
+            // 1b. Hardware volume keys at 0%/100% don't always trigger CoreAudio OnNotify;
+            // still raise the island volume popup and keep the native Windows OSD suppressed.
+            if (((GetAsyncKeyState(0xAE) & 1) != 0) || ((GetAsyncKeyState(0xAF) & 1) != 0) || ((GetAsyncKeyState(0xAD) & 1) != 0))
+            {
+                lock (state.SyncRoot)
+                {
+                    if (state.Settings.VolumeInIsland && !state.IslandOpen && !state.IslandHidden)
+                    {
+                        ShowVolumeToastLocked(state, state.MasterVolume, state.MasterOutputMuted);
+                    }
+                }
+                NotifyUiWake();
+            }
+            NativeOsd.SyncSuppression(state);
 
             // 2. Real CPU Utilization
             float cpuPct = state.Telemetry.CpuPercent;
@@ -5507,7 +5662,7 @@ namespace OpenPixel.Services
 
             public int OnDeviceAdded(string pwstrDeviceId)
             {
-                ReapplyMicMuteIfNeeded();
+                System.Threading.ThreadPool.QueueUserWorkItem(_ => ReapplyMicMuteIfNeeded());
                 return 0;
             }
 
@@ -5515,19 +5670,36 @@ namespace OpenPixel.Services
 
             public int OnDefaultDeviceChanged(int flow, int role, string pwstrDefaultDeviceId)
             {
+                // CoreAudio callbacks must NEVER block, acquire AudioLock, or release MMDevice objects inline
+                // (doing so deadlocks the UI thread when switching Bluetooth off). Queue async work and return at once.
                 var st = _boundState;
                 if (st == null) return 0;
                 if (flow == 0 && role == 1) // eRender, eMultimedia
                 {
                     _lastRenderSwitchMs = ConfigManager.GetTickMs();
-                    lock (st.SyncRoot) st.ActiveAudioRenderDeviceId = pwstrDefaultDeviceId ?? "";
-                    RebindRenderCallback();
-                    WindowsSystemHooks.SyncSystemAudioState(st, allowPopup: false);
+                    string devId = pwstrDefaultDeviceId ?? "";
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            lock (st.SyncRoot) st.ActiveAudioRenderDeviceId = devId;
+                            RebindRenderCallback();
+                            WindowsSystemHooks.SyncSystemAudioState(st, allowPopup: false);
+                        }
+                        catch { }
+                    });
                 }
                 else if (flow == 1) // eCapture
                 {
-                    RebindCaptureMeter();
-                    ReapplyMicMuteIfNeeded();
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            RebindCaptureMeter();
+                            ReapplyMicMuteIfNeeded();
+                        }
+                        catch { }
+                    });
                 }
                 return 0;
             }
@@ -5676,7 +5848,8 @@ namespace OpenPixel.Services
 
         public static float TryGetCapturePeakLevel()
         {
-            lock (AudioLock)
+            if (!System.Threading.Monitor.TryEnter(AudioLock)) return 0.0f;
+            try
             {
                 try
                 {
@@ -5686,12 +5859,14 @@ namespace OpenPixel.Services
                 }
                 catch { _captureMeter = null; }
             }
+            finally { System.Threading.Monitor.Exit(AudioLock); }
             return 0.0f;
         }
 
         public static float TryGetRenderPeakLevel()
         {
-            lock (AudioLock)
+            if (!System.Threading.Monitor.TryEnter(AudioLock)) return 0.0f;
+            try
             {
                 try
                 {
@@ -5714,6 +5889,7 @@ namespace OpenPixel.Services
                 }
                 catch { _renderMeter = null; }
             }
+            finally { System.Threading.Monitor.Exit(AudioLock); }
             return 0.0f;
         }
 

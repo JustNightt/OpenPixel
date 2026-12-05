@@ -1461,7 +1461,47 @@ namespace OpenPixel.Services
                 return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
             }
 
-            // 10b. Deck Clipboard & Shelf endpoints (for live Shelf & Clipboard access on phone)
+            // 10b. Deck Clipboard, OTP Verification Code & Shelf endpoints
+            if (path.Equals("/deck/otp", StringComparison.OrdinalIgnoreCase))
+            {
+                string code = ExtractParam("code").Trim();
+                string sender = ExtractParam("sender").Trim();
+                string source = ExtractParam("source").Trim();
+                if (string.IsNullOrEmpty(code))
+                    return ("400 Bad Request", "application/json", Encoding.UTF8.GetBytes("{\"error\":\"Missing code\"}"), "");
+
+                if (string.IsNullOrEmpty(sender)) sender = string.IsNullOrEmpty(source) ? "Verification" : source;
+                string headerLabel = (!string.IsNullOrEmpty(source) && !sender.Equals(source, StringComparison.OrdinalIgnoreCase))
+                    ? $"{sender} \u00B7 {source}"
+                    : sender;
+
+                long nowMs = ConfigManager.GetTickMs();
+                lock (state.SyncRoot)
+                {
+                    state.ToastPopupType = TopPopupType.VerificationCode;
+                    state.ToastAppName = sender;
+                    state.ToastTitle = headerLabel;
+                    state.ToastSubtitle = string.IsNullOrEmpty(source) ? "Verification code" : source;
+                    state.ToastOtpCode = code;
+                    state.ToastOtpCopied = false;
+                    state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
+                    state.ToastIsReminder = false;
+                    state.ToastStartMs = nowMs;
+                    state.ToastExpireMs = nowMs + 18_000;
+                    state.ToastActive = true;
+                }
+                WindowsSystemHooks.PushNotification(
+                    state,
+                    sender,
+                    $"{headerLabel} \u00B7 {code}",
+                    "Verification code received from phone",
+                    Color.FromArgb(255, 43, 228, 234),
+                    processId: 0,
+                    showNotchToast: false);
+                WindowsSystemHooks.RequestUiWake();
+                return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
+            }
+
             if (path.Equals("/deck/clipboard", StringComparison.OrdinalIgnoreCase))
             {
                 string txt = ExtractParam("text");

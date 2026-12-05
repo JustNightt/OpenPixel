@@ -219,12 +219,15 @@ namespace OpenPixel.UI
             RenderNow();
         }
 
+        public int ScreenX => _screenX;
+        public int ScreenY => _screenY;
+
         public void MoveAndScale(int x, int y, int scalePercent)
         {
             _screenX = x;
             _screenY = y;
             if (scalePercent >= 50 && scalePercent <= 200 && scalePercent != ScalePercent)
-                ApplyScale(scalePercent);
+                ApplyScale(scalePercent, keepTopLeft: true);
             else
                 PositionWindow();
             ForceRenderNow();
@@ -291,7 +294,7 @@ namespace OpenPixel.UI
             ConfigManager.SaveAtomic(_state);
         }
 
-        public void ApplyScale(int percent)
+        public void ApplyScale(int percent, bool keepTopLeft = false)
         {
             ScalePercent = Math.Clamp(percent, 60, 200);
             float k = ScalePercent / 100.0f;
@@ -301,8 +304,11 @@ namespace OpenPixel.UI
             int h = Math.Max(80, (int)MathF.Round(BaseHeight(WidgetType) * k));
             Width = w;
             Height = h;
-            _screenX = cx - w / 2;
-            _screenY = cy - h / 2;
+            if (!keepTopLeft)
+            {
+                _screenX = cx - w / 2;
+                _screenY = cy - h / 2;
+            }
             PositionWindow();
             RenderNow();
             AuxiliaryWindows.NotifyWidgetLayoutChanged(_state, this);

@@ -125,6 +125,7 @@ namespace OpenPixel.UI
                     TopPopupType.Bluetooth => 334.0f,
                     TopPopupType.Wifi => 320.0f,
                     TopPopupType.AgentNudge => 328.0f,
+                    TopPopupType.VerificationCode => 368.0f,
                     TopPopupType.Charging => 282.0f,
                     TopPopupType.Volume or TopPopupType.Brightness => 262.0f,
                     _ => 312.0f
@@ -167,6 +168,7 @@ namespace OpenPixel.UI
                     TopPopupType.Bluetooth => 54.0f * (s.PillSizePercent / 100.0f),
                     TopPopupType.Wifi => 54.0f * (s.PillSizePercent / 100.0f),
                     TopPopupType.AgentNudge => 54.0f * (s.PillSizePercent / 100.0f),
+                    TopPopupType.VerificationCode => 60.0f * (s.PillSizePercent / 100.0f),
                     TopPopupType.Charging => 38.0f * (s.PillSizePercent / 100.0f),
                     TopPopupType.Volume or TopPopupType.Brightness => 36.0f * (s.PillSizePercent / 100.0f),
                     _ when state.ToastIsReminder => 46.0f * (s.PillSizePercent / 100.0f),
@@ -818,6 +820,75 @@ namespace OpenPixel.UI
                             : state.ToastSubtitle;
                         r.Opacity = prevOp * toastAlpha * subEase;
                         r.DrawTextStr(subText, new RectangleF(textX + subDx, top + 26.0f, textW, 16.0f), 9.5f, false, theme.TextMuted);
+
+                        r.Opacity = prevOp;
+                        return;
+                    }
+                    if (state.ToastPopupType == TopPopupType.VerificationCode)
+                    {
+                        float toastAlpha = Math.Clamp(state.ToastSpring.Value / 100.0f, 0.0f, 1.0f);
+                        float prevOp = r.Opacity;
+                        r.Opacity = prevOp * toastAlpha;
+
+                        Color acc = state.ToastOtpCopied
+                            ? Color.FromArgb(255, 48, 209, 88)
+                            : theme.Accent;
+
+                        // Left badge tile with crisp lock/key icon
+                        float tileSz = Math.Min(38.0f, height - 16.0f);
+                        var tileRect = new RectangleF(left + 12.0f, cy - tileSz * 0.5f, tileSz, tileSz);
+                        r.FillRoundedRect(tileRect, Math.Max(8.0f, tileSz * 0.30f), Color.FromArgb(46, acc.R, acc.G, acc.B));
+                        r.DrawRoundedRect(tileRect, Math.Max(8.0f, tileSz * 0.30f), Color.FromArgb(130, acc.R, acc.G, acc.B), 1.0f);
+                        r.DrawLucideIcon(state.ToastOtpCopied ? "check" : "lock",
+                            tileRect.X + tileSz * 0.5f, tileRect.Y + tileSz * 0.5f, 16.5f, acc, 1.85f);
+
+                        // Right "Copy" / "Copied" pill button
+                        string btnLabel = state.ToastOtpCopied ? "Copied" : "Copy";
+                        float copyW = MeasureButtonWidth(r, state, "Copied", 11.0f, true, 24.0f, 68.0f, 96.0f);
+                        float copyH = Math.Min(32.0f, height - 20.0f);
+                        var copyBtn = new RectangleF(left + width - copyW - 12.0f, cy - copyH * 0.5f, copyW, copyH);
+                        float cHov = EaseHover(state, "otp-copy", r.IsHovered(copyBtn, state.PointerDipX, state.PointerDipY));
+                        Color btnFill = state.ToastOtpCopied
+                            ? Color.FromArgb(240, 48, 209, 88)
+                            : Color.FromArgb((int)(225 + 30 * cHov), theme.Accent.R, theme.Accent.G, theme.Accent.B);
+                        r.FillRoundedRect(copyBtn, copyH * 0.5f, btnFill);
+                        r.DrawTextStr(btnLabel, copyBtn, 11.0f, true,
+                            ThemeSpec.AdaptiveInkForBackground(btnFill), hAlign: StringAlignment.Center);
+
+                        string rawCode = state.ToastOtpCode ?? "";
+                        r.AddHitRegion("otp-copy", copyBtn, () =>
+                        {
+                            if (!string.IsNullOrEmpty(rawCode))
+                            {
+                                try
+                                {
+                                    var th = new System.Threading.Thread(() =>
+                                    {
+                                        try { System.Windows.Forms.Clipboard.SetText(rawCode); } catch { }
+                                    });
+                                    th.SetApartmentState(System.Threading.ApartmentState.STA);
+                                    th.Start();
+                                    th.Join(400);
+                                }
+                                catch { }
+                            }
+                            lock (state.SyncRoot)
+                            {
+                                state.ToastOtpCopied = true;
+                                state.ToastExpireMs = ConfigManager.GetTickMs() + 1400;
+                            }
+                            WindowsSystemHooks.RequestUiWake();
+                        });
+
+                        // Middle: sender/source on top + bold spaced verification code below
+                        float textX = tileRect.Right + 11.0f;
+                        float textW = Math.Max(60.0f, copyBtn.X - textX - 10.0f);
+                        string senderLine = string.IsNullOrWhiteSpace(state.ToastTitle) ? "Verification Code" : state.ToastTitle;
+                        string displayCode = rawCode.Length == 6 && long.TryParse(rawCode, out _)
+                            ? rawCode.Substring(0, 3) + " " + rawCode.Substring(3, 3)
+                            : rawCode;
+                        r.DrawTextStr(senderLine, new RectangleF(textX, top + 7.0f, textW, 17.0f), 10.0f, false, theme.TextMuted);
+                        r.DrawTextStr(displayCode, new RectangleF(textX, top + 24.0f, textW, 26.0f), 16.5f, true, theme.TextPrimary, mono: true);
 
                         r.Opacity = prevOp;
                         return;
@@ -1515,31 +1586,30 @@ namespace OpenPixel.UI
                         ? (float)(state.Media.PositionSec / state.Media.DurationSec) : 0.0f;
                     RenderProgressBar(r, state, L + 22.0f, top + 124.0f, progW, prog, musicTheme, timeSec);
                     Color timeCol = Color.FromArgb(205, musicInk.R, musicInk.G, musicInk.B);
-                    r.DrawTextStr(FormatTimeSec(state.Media.PositionSec), new RectangleF(L + 22.0f, top + 139.0f - 10.0f, 48.0f, 18), 11.2f, false, timeCol, mono: true);
+                    r.DrawTextStr(FormatTimeSec(state.Media.PositionSec), new RectangleF(L + 22.0f, top + 138.0f, 64.0f, 18.0f), 11.0f, false, timeCol, mono: true);
                     double remain = Math.Max(0.0, state.Media.DurationSec - state.Media.PositionSec);
-                    r.DrawTextStr("-" + FormatTimeSec(remain), new RectangleF(L + width - 70.0f, top + 139.0f - 10.0f, 48.0f, 18), 11.2f, false, timeCol, mono: true, hAlign: StringAlignment.Far);
+                    r.DrawTextStr("-" + FormatTimeSec(remain), new RectangleF(L + width - 86.0f, top + 138.0f, 64.0f, 18.0f), 11.0f, false, timeCol, mono: true, hAlign: StringAlignment.Far);
 
-                    // volume + Loop + Lyrics + Palette cleanly laid out in the bottom control bar
-                    // (completely below the top tab bar so nothing ever overlaps Settings gear or tabs!)
+                    // volume + Loop + Lyrics + Palette cleanly laid out 10 DIP below the seek bar
                     bool isLocalMedia = IsLocalMediaFile(state.Media);
                     if (isLocalMedia && state.ShowLyricsInIsland) state.ShowLyricsInIsland = false;
 
-                    float vx = L + 74.0f;
-                    var muteBtn = new RectangleF(vx - 3.0f, top + 128.0f, 24.0f, 22.0f);
+                    float vx = L + 86.0f;
+                    var muteBtn = new RectangleF(vx - 3.0f, top + 138.0f, 24.0f, 22.0f);
                     float muteHov = EaseHover(state, "m-mute", r.IsHovered(muteBtn, state.PointerDipX, state.PointerDipY));
                     bool muted = state.MasterOutputMuted;
                     float level = muted ? 0.0f : Math.Clamp(state.MasterVolume / 100.0f, 0.0f, 1.0f);
                     r.DrawLucideIcon(level <= 0.001f ? "volume-x" : level > 0.5f ? "volume-2" : "volume1",
-                        vx + 9.0f, top + 139.0f, 15.0f,
+                        vx + 9.0f, top + 149.0f, 15.0f,
                         Color.FromArgb((int)((0.78f + 0.22f * muteHov) * 255), musicInk.R, musicInk.G, musicInk.B));
                     Color sliderCol = ResolveMusicSliderColor(state, theme);
-                    var volTrack = new RectangleF(vx + 24.0f, top + 130.0f, 76.0f, 18.0f);
+                    var volTrack = new RectangleF(vx + 24.0f, top + 140.0f, 76.0f, 18.0f);
                     float vk = EaseHover(state, "m-vol", r.IsHovered(volTrack, state.PointerDipX, state.PointerDipY));
                     float vh = 3.2f + 3.0f * vk;
-                    r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, 76.0f, vh), vh * 0.5f,
+                    r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 149.0f - vh * 0.5f, 76.0f, vh), vh * 0.5f,
                         Color.FromArgb(62, 255, 255, 255));
                     if (level > 0.0f)
-                        r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 139.0f - vh * 0.5f, Math.Max(vh, 76.0f * level), vh), vh * 0.5f, sliderCol);
+                        r.FillRoundedRect(new RectangleF(vx + 24.0f, top + 149.0f - vh * 0.5f, Math.Max(vh, 76.0f * level), vh), vh * 0.5f, sliderCol);
                     r.AddHitRegion("m-vol", volTrack, null, normX => WindowsSystemHooks.SetMasterVolume(state, normX * 100.0f, showPopup: false));
                     r.AddHitRegion("m-mute", muteBtn, () => WindowsSystemHooks.ToggleMasterOutputMute(state, showPopup: false));
 
@@ -1547,7 +1617,7 @@ namespace OpenPixel.UI
                     bool loopOn = state.MediaLoopEnabled;
                     string loopLabel = loopOn ? "\u21BB On" : "\u21BB Loop";
                     float loopW = MeasureButtonWidth(r, state, loopLabel, 10.0f, true, 18.0f, 56.0f, 108.0f);
-                    var loopBtn = new RectangleF(volTrack.Right + 10.0f, top + 128.0f, loopW, 22.0f);
+                    var loopBtn = new RectangleF(volTrack.Right + 10.0f, top + 138.0f, loopW, 22.0f);
                     float loopHov = EaseHover(state, "m-loop", r.IsHovered(loopBtn, state.PointerDipX, state.PointerDipY));
                     r.FillRoundedRect(loopBtn, 11.0f, loopOn
                         ? musicInk
@@ -1559,7 +1629,7 @@ namespace OpenPixel.UI
                     // Palette button (album gradient toggle) positioned in the bottom control row, clear of the tab bar
                     bool albumBg = s.CardBackground == CardBackgroundMode.AlbumColours;
                     float palX = loopBtn.Right + 8.0f;
-                    var palBtn = new RectangleF(palX, top + 127.0f, 24.0f, 24.0f);
+                    var palBtn = new RectangleF(palX, top + 137.0f, 24.0f, 24.0f);
                     float palHov = EaseHover(state, "m-pal", r.IsHovered(palBtn, state.PointerDipX, state.PointerDipY));
                     if (albumBg)
                     {
@@ -1583,7 +1653,7 @@ namespace OpenPixel.UI
                     // Lyrics button + Fullscreen BetterLyrics button right next to it (hidden for local media files)
                     if (!isLocalMedia)
                     {
-                        var lyrBtn = new RectangleF(palBtn.Right + 6.0f, top + 127.0f, 24.0f, 24.0f);
+                        var lyrBtn = new RectangleF(palBtn.Right + 6.0f, top + 137.0f, 24.0f, 24.0f);
                         r.FillRoundedRect(lyrBtn, 8.0f, state.ShowLyricsInIsland ? sliderCol : Color.FromArgb(28, musicInk.R, musicInk.G, musicInk.B));
                         r.DrawLucideIcon("message-circle", lyrBtn.X + 12.0f, lyrBtn.Y + 12.0f, 13.0f,
                             state.ShowLyricsInIsland ? ThemeSpec.AdaptiveInkForBackground(sliderCol) : musicInk);
@@ -1594,7 +1664,7 @@ namespace OpenPixel.UI
                         });
 
                         // Built-in Fullscreen BetterLyrics button right next to Lyrics
-                        var fsBtn = new RectangleF(lyrBtn.Right + 6.0f, top + 127.0f, 24.0f, 24.0f);
+                        var fsBtn = new RectangleF(lyrBtn.Right + 6.0f, top + 137.0f, 24.0f, 24.0f);
                         bool fsOpen = FullscreenLyricsForm.IsOpen;
                         r.FillRoundedRect(fsBtn, 8.0f, fsOpen ? sliderCol : Color.FromArgb(28, musicInk.R, musicInk.G, musicInk.B));
                         r.DrawLucideIcon("maximize", fsBtn.X + 12.0f, fsBtn.Y + 12.0f, 12.5f,
@@ -1606,7 +1676,7 @@ namespace OpenPixel.UI
                     {
                         // Seamless, box-free lyrics directly on the unified Music card gradient
                         // with smooth top & bottom opacity fade so lines appear/dissolve out of nowhere.
-                        float lyrY = top + 154.0f;
+                        float lyrY = top + 164.0f;
                         float lyrH = 136.0f;
                         var lyrBox = new RectangleF(bodyLeft - 4.0f, lyrY, bodyW + 8.0f, lyrH);
 

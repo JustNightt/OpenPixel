@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using OpenPixel.Core;
 using OpenPixel.Rendering;
+using OpenPixel.Services;
 
 namespace OpenPixel.UI
 {
@@ -16,6 +18,7 @@ namespace OpenPixel.UI
         public string LaunchPath = "";
         public string ProcessName = "";
         public IntPtr Window = IntPtr.Zero;
+        public readonly List<IntPtr> Windows = new();
         public uint ProcessId = 0;
         public bool IsActive = false;
         public int UnreadCount = 0;
@@ -42,6 +45,9 @@ namespace OpenPixel.UI
             Color.FromArgb(255, 195, 166, 255),
             Color.FromArgb(255, 255, 179, 138)
         };
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
         private static readonly List<TaskbarApp> Cached = new();
         private static long _lastRefreshMs;
@@ -113,7 +119,7 @@ namespace OpenPixel.UI
             var pinnedList = new List<TaskbarApp>(Pinned());
             foreach (TaskbarApp pinned in pinnedList) Cached.Add(pinned);
 
-            var seenProcesses = new HashSet<int>();
+            var groups = new Dictionary<string, TaskbarApp>(StringComparer.OrdinalIgnoreCase);
             IntPtr fg = Win32Layered.GetForegroundWindow();
 
             try
@@ -124,15 +130,17 @@ namespace OpenPixel.UI
                     try
                     {
                         if (!Win32Layered.IsWindowVisible(hwnd)) return true;
+                        if (WindowsSystemHooks.IsCloaked(hwnd)) return true;
                         if (Win32Layered.GetWindowTextLengthW(hwnd) <= 0) return true;
 
                         long exStyle = Win32Layered.GetWindowLongPtr(hwnd, -20).ToInt64();
+                        bool isAppWindow = (exStyle & 0x00040000L) != 0; // WS_EX_APPWINDOW
                         if ((exStyle & 0x80L) != 0) return true;        // WS_EX_TOOLWINDOW
                         if ((exStyle & 0x08000000L) != 0) return true;  // WS_EX_NOACTIVATE
+                        if (!isAppWindow && GetWindow(hwnd, 4 /* GW_OWNER */) != IntPtr.Zero) return true;
 
                         Win32Layered.GetWindowThreadProcessId(hwnd, out uint pid);
                         if (pid == 0 || (int)pid == ownPid) return true;
-                        if (!seenProcesses.Add((int)pid)) return true;
 
                         var title = new StringBuilder(192);
                         Win32Layered.GetWindowTextW(hwnd, title, title.Capacity);
@@ -147,18 +155,44 @@ namespace OpenPixel.UI
                         }
                         catch { }
 
+                        bool isUwpHost = procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
+                        string groupKey = isUwpHost
+                            ? $"uwp:{label}"
+                            : (!string.IsNullOrEmpty(procName) ? $"proc:{procName}" : $"pid:{pid}");
+
                         bool isFg = hwnd == fg;
-                        TaskbarApp match = pinnedList.Find(p => p.Window == IntPtr.Zero && MatchesPinned(p, procName, label));
-                        if (match != null)
+
+                        // 1. Already grouped under an existing button?
+                        if (groups.TryGetValue(groupKey, out TaskbarApp existing))
                         {
-                            match.Window = hwnd;
-                            match.ProcessId = pid;
-                            match.ProcessName = procName;
-                            match.IsActive = isFg;
+                            if (!existing.Windows.Contains(hwnd)) existing.Windows.Add(hwnd);
+                            if (isFg)
+                            {
+                                existing.Window = hwnd;
+                                existing.ProcessId = pid;
+                                existing.IsActive = true;
+                            }
                             return true;
                         }
 
-                        Cached.Add(new TaskbarApp
+                        // 2. Match a pinned shortcut (even if already bound to another window of the same app)?
+                        TaskbarApp match = pinnedList.Find(p => MatchesPinned(p, procName, label));
+                        if (match != null)
+                        {
+                            if (!match.Windows.Contains(hwnd)) match.Windows.Add(hwnd);
+                            if (match.Window == IntPtr.Zero || isFg)
+                            {
+                                match.Window = hwnd;
+                                match.ProcessId = pid;
+                                match.ProcessName = procName;
+                            }
+                            if (isFg) match.IsActive = true;
+                            groups[groupKey] = match;
+                            return true;
+                        }
+
+                        // 3. New unpinned running app group
+                        var entry = new TaskbarApp
                         {
                             Label = label.Length > 26 ? label.Substring(0, 26) : label,
                             ProcessName = procName,
@@ -166,7 +200,10 @@ namespace OpenPixel.UI
                             ProcessId = pid,
                             IsActive = isFg,
                             Accent = AccentFor(label)
-                        });
+                        };
+                        entry.Windows.Add(hwnd);
+                        groups[groupKey] = entry;
+                        Cached.Add(entry);
                     }
                     catch { }
                     return true;
@@ -204,14 +241,35 @@ namespace OpenPixel.UI
             return result;
         }
 
+        public static void ActivateWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                if (Win32Layered.IsIconic(hwnd)) Win32Layered.ShowWindow(hwnd, 9);
+                Win32Layered.SetForegroundWindow(hwnd);
+            }
+            catch { }
+        }
+
         public static void Activate(TaskbarApp app)
         {
             try
             {
                 if (app.Running)
                 {
-                    if (Win32Layered.IsIconic(app.Window)) Win32Layered.ShowWindow(app.Window, 9);
-                    Win32Layered.SetForegroundWindow(app.Window);
+                    IntPtr target = app.Window;
+                    if (app.Windows.Count > 1)
+                    {
+                        IntPtr fg = Win32Layered.GetForegroundWindow();
+                        int idx = app.Windows.IndexOf(fg);
+                        if (idx >= 0)
+                        {
+                            target = app.Windows[(idx + 1) % app.Windows.Count];
+                            app.Window = target;
+                        }
+                    }
+                    ActivateWindow(target);
                     return;
                 }
                 if (!string.IsNullOrEmpty(app.LaunchPath))

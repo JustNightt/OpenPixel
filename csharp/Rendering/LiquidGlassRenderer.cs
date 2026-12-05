@@ -849,6 +849,29 @@ namespace OpenPixel.Rendering
                 SpringPresets.SnapDipToWholePixel(y2, _dpiScale));
         }
 
+        public float MeasureTextEndX(string text, RectangleF rect, float fontSizeDip, bool bold = false, bool mono = false)
+        {
+            if (_g == null || string.IsNullOrEmpty(text)) return rect.X;
+            float scale = Math.Clamp(GlobalAppState.Instance.Settings.TextScale, 0.85f, 1.5f);
+            float surfaceDpi = _g.DpiY > 1.0f ? _g.DpiY : 96.0f;
+            float dipToPoints = UiFonts.IsGeist ? 0.77f : 0.80f;
+            float effectiveDip = fontSizeDip < 11.0f ? (fontSizeDip * 1.08f) : fontSizeDip;
+            float sz = Math.Max(7.5f, effectiveDip * scale * Math.Clamp(TextScaleMultiplier, 0.72f, 2.2f) * dipToPoints * (96.0f / surfaceDpi));
+            int activeFontIdx = GlobalAppState.Instance.Settings.FontIndex;
+            var fontKey = (FontIndex: activeFontIdx, Mono: mono, Size: MathF.Round(sz * 10.0f) / 10.0f, Bold: bold);
+            if (!_fontCache.TryGetValue(fontKey, out Font font))
+            {
+                font = UiFonts.Get(fontKey.Size, bold, mono);
+                _fontCache[fontKey] = font;
+            }
+            using var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+            };
+            float w = _g.MeasureString(text, font, int.MaxValue, sf).Width;
+            return Math.Min(rect.Right - 2.0f, rect.X + w);
+        }
+
         public void DrawTextStr(
             string text, RectangleF rect, float fontSizeDip, bool bold, Color color,
             bool mono = false, StringAlignment hAlign = StringAlignment.Near,
@@ -1126,32 +1149,46 @@ namespace OpenPixel.Rendering
                 case "volume-2":
                 case "volume1":
                 case "volume-x":
-                    DrawLine(cx - r * 0.72f, cy - r * 0.28f, cx - r * 0.72f, cy + r * 0.28f, color, strokeWidth);
-                    DrawLine(cx - r * 0.72f, cy - r * 0.28f, cx - r * 0.40f, cy - r * 0.28f, color, strokeWidth);
-                    DrawLine(cx - r * 0.72f, cy + r * 0.28f, cx - r * 0.40f, cy + r * 0.28f, color, strokeWidth);
-                    DrawLine(cx - r * 0.40f, cy - r * 0.28f, cx - r * 0.05f, cy - r * 0.62f, color, strokeWidth);
-                    DrawLine(cx - r * 0.40f, cy + r * 0.28f, cx - r * 0.05f, cy + r * 0.62f, color, strokeWidth);
-                    DrawLine(cx - r * 0.05f, cy - r * 0.62f, cx - r * 0.05f, cy + r * 0.62f, color, strokeWidth);
+                {
+                    using var spkPath = new GraphicsPath();
+                    spkPath.AddPolygon(new[]
+                    {
+                        new PointF(cx - r * 0.72f, cy - r * 0.28f),
+                        new PointF(cx - r * 0.36f, cy - r * 0.28f),
+                        new PointF(cx - r * 0.04f, cy - r * 0.58f),
+                        new PointF(cx - r * 0.04f, cy + r * 0.58f),
+                        new PointF(cx - r * 0.36f, cy + r * 0.28f),
+                        new PointF(cx - r * 0.72f, cy + r * 0.28f)
+                    });
+                    using var spkPen = new Pen(ApplyOpacity(color), strokeWidth)
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round,
+                        LineJoin = LineJoin.Round
+                    };
+                    _g.DrawPath(spkPen, spkPath);
                     if (iconName == "volume-x")
                     {
-                        DrawLine(cx + r * 0.28f, cy - r * 0.28f, cx + r * 0.78f, cy + r * 0.28f, color, strokeWidth);
-                        DrawLine(cx + r * 0.78f, cy - r * 0.28f, cx + r * 0.28f, cy + r * 0.28f, color, strokeWidth);
+                        DrawLine(cx + r * 0.26f, cy - r * 0.26f, cx + r * 0.76f, cy + r * 0.26f, color, strokeWidth);
+                        DrawLine(cx + r * 0.76f, cy - r * 0.26f, cx + r * 0.26f, cy + r * 0.26f, color, strokeWidth);
                     }
                     else
                     {
-                        using var arcPen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                        _g.DrawArc(arcPen, cx + r * 0.02f, cy - r * 0.36f, r * 0.44f, r * 0.72f, -55, 110);
+                        _g.DrawArc(spkPen, cx + r * 0.00f, cy - r * 0.34f, r * 0.42f, r * 0.68f, -52, 104);
                         if (iconName == "volume-2" || iconName == "volume")
-                            _g.DrawArc(arcPen, cx + r * 0.14f, cy - r * 0.62f, r * 0.68f, r * 1.24f, -55, 110);
+                            _g.DrawArc(spkPen, cx + r * 0.10f, cy - r * 0.60f, r * 0.66f, r * 1.20f, -52, 104);
                     }
                     break;
+                }
                 case "wifi":
                     using (var wfPen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
-                        _g.DrawArc(wfPen, cx - r * 0.85f, cy - r * 0.55f, r * 1.70f, r * 1.70f, 225, 90);
-                        _g.DrawArc(wfPen, cx - r * 0.52f, cy - r * 0.22f, r * 1.04f, r * 1.04f, 225, 90);
+                        float dotY = cy + r * 0.52f;
+                        _g.DrawArc(wfPen, cx - r * 0.92f, dotY - r * 1.22f, r * 1.84f, r * 1.84f, 225, 90);
+                        _g.DrawArc(wfPen, cx - r * 0.62f, dotY - r * 0.90f, r * 1.24f, r * 1.24f, 225, 90);
+                        _g.DrawArc(wfPen, cx - r * 0.34f, dotY - r * 0.58f, r * 0.68f, r * 0.68f, 225, 90);
                     }
-                    FillCircle(cx, cy + r * 0.50f, r * 0.14f, color);
+                    FillCircle(cx, cy + r * 0.54f, r * 0.13f, color);
                     break;
                 case "bluetooth":
                     DrawLine(cx, cy - r * 0.78f, cx, cy + r * 0.78f, color, strokeWidth);

@@ -109,17 +109,32 @@ namespace OpenPixel.UI
             r.DrawRoundedRect(field, radius,
                 active ? Color.FromArgb(165, theme.Accent.R, theme.Accent.G, theme.Accent.B) : FeatureBorder(theme), 1.0f);
 
-            string text = active ? (state.InlineInputText ?? "") : "";
-            string display = text.Length == 0 ? placeholder : TailText(text, mono ? 68 : 74);
+            string rawText = active ? (state.InlineInputText ?? "") : "";
+            string text = rawText.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+            var textRect = new RectangleF(field.X + 12.0f, field.Y + 1.0f, Math.Max(16.0f, field.Width - 22.0f), field.Height - 2.0f);
+
+            // Trim leading characters until the tail fits so the end and caret always stay visible
+            string visibleText = text;
+            if (visibleText.Length > 0)
+            {
+                int guard = 0;
+                while (visibleText.Length > 1 && guard++ < 256 &&
+                       r.MeasureTextEndX(visibleText, textRect, 9.6f, false, mono) >= textRect.Right - 3.0f)
+                {
+                    visibleText = visibleText.Substring(1);
+                }
+            }
+
+            string display = text.Length == 0 ? placeholder : visibleText;
             Color ink = text.Length == 0 ? FeatureInk(theme, 115) : theme.TextPrimary;
-            var textRect = new RectangleF(field.X + 12.0f, field.Y + 1.0f, field.Width - 22.0f, field.Height - 2.0f);
             r.DrawTextStr(display, textRect, 9.6f, false, ink, mono: mono);
 
             if (active && (ConfigManager.GetTickMs() / 530) % 2 == 0)
             {
-                float charW = mono ? 5.35f : 5.05f;
-                float caretX = field.X + 12.0f + Math.Min(display.Length, mono ? 68 : 74) * charW;
-                caretX = Math.Min(caretX, field.Right - 12.0f);
+                float caretX = text.Length == 0
+                    ? textRect.X
+                    : r.MeasureTextEndX(visibleText, textRect, 9.6f, false, mono);
+                caretX = Math.Clamp(caretX, textRect.X, field.Right - 10.0f);
                 r.DrawLine(caretX, field.Y + 8.0f, caretX, field.Bottom - 8.0f,
                     Color.FromArgb(210, theme.Accent.R, theme.Accent.G, theme.Accent.B), 1.4f);
             }

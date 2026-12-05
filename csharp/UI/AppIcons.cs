@@ -81,9 +81,18 @@ namespace OpenPixel.UI
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
 
+        private static readonly Dictionary<IntPtr, (Bitmap Icon, long CachedMs)> WindowIconCache = new();
+
         public static Bitmap ForWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return null;
+            long now = Environment.TickCount64;
+            lock (Sync)
+            {
+                if (WindowIconCache.TryGetValue(hwnd, out var cached) && (now - cached.CachedMs) < 5000)
+                    return cached.Icon;
+            }
+            Bitmap result = null;
             try
             {
                 IntPtr icon = SendMessageW(hwnd, WM_GETICON, new IntPtr(ICON_BIG), IntPtr.Zero);
@@ -95,16 +104,21 @@ namespace OpenPixel.UI
                 {
                     using Icon managed = Icon.FromHandle(icon);
                     using Bitmap raw = managed.ToBitmap();
-                    return Normalise(raw);
+                    result = Normalise(raw);
                 }
-
-                // UWP / ApplicationFrameHost fallback (Windows Settings, Calculator, Store, Photos, etc.)
-                return TryExtractUwpWindowIcon(hwnd);
+                else
+                {
+                    // UWP / ApplicationFrameHost fallback (Windows Settings, Calculator, Store, Photos, etc.)
+                    result = TryExtractUwpWindowIcon(hwnd);
+                }
             }
-            catch
+            catch { }
+            lock (Sync)
             {
-                return null;
+                if (WindowIconCache.Count > 128) WindowIconCache.Clear();
+                WindowIconCache[hwnd] = (result, now);
             }
+            return result;
         }
 
         private static readonly Dictionary<IntPtr, Bitmap> UwpHwndCache = new();

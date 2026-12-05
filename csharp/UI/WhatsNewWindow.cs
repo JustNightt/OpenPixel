@@ -29,12 +29,12 @@ namespace OpenPixel.UI
         private Point _dragStartForm;
 
         public static readonly string DefaultReleaseNotes =
-            "Per-App Volume Mixer: Open the Controls tab and tap Mixer to adjust or mute individual apps.\n" +
-            "Real Active Mic Detection: Shows the actual app using your mic (Gemini, Discord, etc.) with a live timer and 4.5s post-speech hold.\n" +
-            "AI Alerts & Status Outlines: Bigger app logos with green (finished), yellow (needs input), and red (stopped) outlines, plus a NotchAI 'N' badge for simulated alerts.\n" +
-            "Widget Upgrades: Automatic Liquid Glass wallpaper sync, 48px drag grid with smart alignment guides, per-wallpaper widget layouts, live weather, and interactive play/skip/seek controls.\n" +
-            "AI Usage & Pricing: Full token cost calculation for Gemini, Claude, OpenAI/Codex, and FreeBuff credits lookup.\n" +
-            "Notch Auto-Hide & Polish: Customizable idle notch length (0% hides until top-center hover), rock-solid Home Screen stability, instant idle on close, and crisp text at larger font scales.";
+            "Auto Verification Code (OTP) Popup: Android companion automatically detects SMS and all-email verification codes and displays an expanded notch popup with a one-click Copy button.\n" +
+            "Native Volume & Brightness OSD Replacement: Suppresses the Windows 11 volume/brightness popup when 'Volume in the island' is enabled, with laptop brightness key support and automatic restore on exit.\n" +
+            "Windows 11 System Tray & Grouped Taskbar: Real system tray icons with tooltips and click forwarding, grouped app windows under a single taskbar button with window cycling, and smooth hover magnification.\n" +
+            "Smart Taskbar Auto-Hide & Clean Filtering: Auto-hides when tiled/snapped windows cover the screen and hides cloaked background system windows.\n" +
+            "Stability & Performance: Fixed Custom Date widget position drift on reboot, eliminated Bluetooth switch-off freeze/deadlock, and moved monitor brightness writes to a non-blocking background worker.\n" +
+            "Visual & Input Polish: Redrawn crisp Wi-Fi, volume, and battery icons, fixed Terminal/AI input caret tracking, and improved Music tab seek bar spacing.";
 
         public static void ShowFor(GlobalAppState state, string notesOverride = null)
         {

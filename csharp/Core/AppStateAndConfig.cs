@@ -512,6 +512,8 @@ namespace OpenPixel.Core
         public float ToastProgress01 = 0.0f;
         public string ToastTitle = "";
         public string ToastSubtitle = "";
+        public string ToastOtpCode = "";
+        public bool ToastOtpCopied = false;
         public string ToastAppName = "";
         public Color ToastAccent = Color.FromArgb(255, 78, 179, 255);
         public long ToastStartMs = 0;

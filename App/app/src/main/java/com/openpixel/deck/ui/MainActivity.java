@@ -37,6 +37,7 @@ import com.openpixel.deck.network.WakeOnLanSender;
 import com.openpixel.deck.security.PinnedDeckClient;
 import com.openpixel.deck.security.SecurePairingStore;
 import com.openpixel.deck.service.DeckMediaNotificationService;
+import com.openpixel.deck.service.OtpNotificationListenerService;
 import com.openpixel.deck.update.ApkAutoUpdater;
 
 import java.io.File;
@@ -57,6 +58,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class MainActivity extends Activity {
     private static final int REQ_PAIR = 2010;
     private static final int REQ_NOTIF = 2011;
+    private static final int REQ_SMS = 2012;
 
     private static final int ACCENT_FALLBACK = Color.rgb(43, 228, 234);
 
@@ -162,6 +164,8 @@ public final class MainActivity extends Activity {
     private LiquidStatCardView cardCpu, cardGpu, cardRam;
     private HoldPowerButton btnSleep, btnRestart, btnShutdown;
     private TextView tvPairedSummary, tvPcTabNotice;
+    private TextView tvOtpStatus;
+    private TextView btnOtpEnable;
     private final Button[] lookButtons = new Button[4];
     private LiquidToggleView swTrailToggle, swHapticsToggle, swMediaNotif;
 
@@ -281,6 +285,7 @@ public final class MainActivity extends Activity {
         // Reload pairing secrets saved by QrPairingActivity so connection starts immediately.
         store.reload();
         refreshPairingSummary();
+        refreshOtpRelayUi();
         uiHandler.removeCallbacks(pollRunnable);
         uiHandler.post(pollRunnable);
     }
@@ -2057,7 +2062,87 @@ public final class MainActivity extends Activity {
         prefCard.addView(tvPcTabNotice);
 
         tabPc.addView(prefCard);
+
+        // Auto Verification Code Relay Card (All Emails + SMS -> PC Notch, zero login required)
+        LinearLayout otpCard = makeCardContainer();
+        TextView tvOtpTitle = new TextView(this);
+        tvOtpTitle.setText("Verification Codes (SMS & All Emails)");
+        Type.style(tvOtpTitle, 14f, Type.SEMIBOLD, -0.01f);
+        tvOtpTitle.setTextColor(surfaceInk());
+        tvOtpTitle.setPadding(0, 0, 0, Math.round(dp(6)));
+        otpCard.addView(tvOtpTitle);
+
+        tvOtpStatus = new TextView(this);
+        tvOtpStatus.setTextSize(12.5f);
+        tvOtpStatus.setPadding(0, 0, 0, Math.round(dp(10)));
+        otpCard.addView(tvOtpStatus);
+
+        LinearLayout otpBtnRow = new LinearLayout(this);
+        otpBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        btnOtpEnable = new TextView(this);
+        btnOtpEnable.setGravity(Gravity.CENTER);
+        btnOtpEnable.setPadding(Math.round(dp(14)), Math.round(dp(10)), Math.round(dp(14)), Math.round(dp(10)));
+        Type.style(btnOtpEnable, 12.5f, Type.SEMIBOLD, 0f);
+        btnOtpEnable.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (Exception ignored) { }
+            if (checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) {
+                try {
+                    requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS}, REQ_SMS);
+                } catch (Exception ignored) { }
+            }
+        });
+        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        eLp.rightMargin = Math.round(dp(8));
+        otpBtnRow.addView(btnOtpEnable, eLp);
+
+        TextView btnOtpTest = new TextView(this);
+        btnOtpTest.setText("Send Test Code");
+        btnOtpTest.setGravity(Gravity.CENTER);
+        btnOtpTest.setPadding(Math.round(dp(14)), Math.round(dp(10)), Math.round(dp(14)), Math.round(dp(10)));
+        Type.style(btnOtpTest, 12.5f, Type.SEMIBOLD, 0f);
+        btnOtpTest.setTextColor(surfaceInk());
+        btnOtpTest.setBackground(pillDrawable(Color.argb(26, 255, 255, 255), Color.argb(38, 255, 255, 255), 14));
+        btnOtpTest.setOnClickListener(v -> {
+            if (!store.isPaired()) {
+                Toast.makeText(this, "Pair with your Windows PC first", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            sendAsync(() -> {
+                boolean ok = client.sendOtpCode("482910", "Google", "Gmail");
+                runOnUiThread(() -> Toast.makeText(this,
+                        ok ? "Test code 482910 sent to Notch!" : "Could not reach PC Notch",
+                        Toast.LENGTH_SHORT).show());
+            });
+        });
+        otpBtnRow.addView(btnOtpTest, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        otpCard.addView(otpBtnRow);
+
+        tabPc.addView(otpCard);
+        refreshOtpRelayUi();
         refreshPairingSummary();
+    }
+
+    private void refreshOtpRelayUi() {
+        if (tvOtpStatus == null || btnOtpEnable == null) return;
+        boolean notifOn = OtpNotificationListenerService.isEnabled(this);
+        boolean smsOn = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+        if (notifOn) {
+            tvOtpStatus.setText("Active · Automatically detects SMS & all email verification codes (Gmail, Outlook, Yahoo, Proton, etc.) with no login required"
+                    + (smsOn ? " + direct SMS backup." : "."));
+            tvOtpStatus.setTextColor(Color.rgb(48, 209, 88));
+            btnOtpEnable.setText(smsOn ? "Permissions Active" : "Add Direct SMS");
+            btnOtpEnable.setTextColor(surfaceInk());
+            btnOtpEnable.setBackground(pillDrawable(Color.argb(24, 48, 209, 88), Color.argb(72, 48, 209, 88), 14));
+        } else {
+            tvOtpStatus.setText("Off · Grant Notification Access once so OpenPixel automatically relays verification codes from all your email accounts & SMS to your PC notch.");
+            tvOtpStatus.setTextColor(mutedInk());
+            btnOtpEnable.setText("Enable Auto Codes");
+            btnOtpEnable.setTextColor(Color.rgb(12, 12, 14));
+            btnOtpEnable.setBackground(pillDrawable(Color.rgb(239, 237, 232), Color.TRANSPARENT, 14));
+        }
     }
 
     private void refreshPairingSummary() {
