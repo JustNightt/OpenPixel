@@ -112,35 +112,13 @@ namespace OpenPixel.UI
             float recT = Math.Clamp(state.RecSpring.Value / 100.0f, 0.0f, 1.0f);
             float slimT = Math.Clamp(state.SlimIdleSpring.Value / 100.0f, 0.0f, 1.0f);
 
-            float normalPillW = DipMetrics.PillW + (DipMetrics.RecPillW - DipMetrics.PillW) * recT;
-            bool isPureIdle = !state.IslandOpen && !state.ToastActive && !state.IsRecordingScreen &&
-                              !state.Sensors.MicActive && !state.FocusTimerRunning && !state.ObsRecordingActive;
-            bool restingLyricsLive = isPureIdle && s.ShowLyricsOnRestingNotch && !s.NotchAutoHide &&
-                                     state.Media.HasSession && state.Media.Lyrics.Count > 0 && state.Media.ActiveLyricIndex >= 0;
-            if (state.ToastActive && !state.IslandOpen)
-            {
-                normalPillW = state.ToastPopupType switch
-                {
-                    TopPopupType.Usb => 328.0f,
-                    TopPopupType.Bluetooth => 334.0f,
-                    TopPopupType.Wifi => 320.0f,
-                    TopPopupType.AgentNudge => 328.0f,
-                    TopPopupType.VerificationCode => 368.0f,
-                    TopPopupType.Charging => 282.0f,
-                    TopPopupType.Volume or TopPopupType.Brightness => 262.0f,
-                    _ => 312.0f
-                };
-            }
-            else if (restingLyricsLive)
-            {
-                normalPillW = 324.0f;
-            }
-            else if (s.ShowSongTitleInClosedPill && state.Media.HasSession && !state.IslandOpen)
-            {
-                normalPillW = 276.0f;
-            }
+            // Lock the normal closed notch permanently to the user's configured PillSizePercent
+            // so charging, mic, notifications, lyrics, and other animations never shrink or enlarge it.
+            // Only the slim idle strip over apps (slimT) and the expanded open card (openT) change size.
+            float pillScale = Math.Clamp(s.PillSizePercent / 100.0f, 0.70f, 1.40f);
+            float normalPillW = DipMetrics.PillW * pillScale;
+            float normalPillH = DipMetrics.PillH * pillScale;
 
-            // Normal home-screen / Always-On pill stays full original size (248x40).
             // ONLY the slim idling strip over apps (slimT == 1) uses customizable idle length (0% = completely hidden).
             float idleLenFactor = Math.Clamp(s.IdleNotchLengthPercent / 100.0f, 0.0f, 1.5f);
             bool hideIdleCompletely = idleLenFactor <= 0.01f && slimT > 0.90f &&
@@ -155,33 +133,16 @@ namespace OpenPixel.UI
                 outRadius = 0.0f;
                 return;
             }
+            // Original idle length (154px) with a much thinner vertical profile (1.75 DIP)
             float idleBaseW = idleLenFactor <= 0.01f ? 48.0f : (154.0f * idleLenFactor);
-            float pillBaseW = normalPillW + (idleBaseW - normalPillW) * slimT;
-            float notchGrow = state.ToastActive ? 1.0f : (1.0f + 0.07f * notchT);
-            float targetPillW = pillBaseW * (s.PillSizePercent / 100.0f) * notchGrow;
-            float normalPillH = DipMetrics.PillH * (s.PillSizePercent / 100.0f) * notchGrow;
-            if (state.ToastActive && !state.IslandOpen)
-            {
-                normalPillH = state.ToastPopupType switch
-                {
-                    TopPopupType.Usb => 54.0f * (s.PillSizePercent / 100.0f),
-                    TopPopupType.Bluetooth => 54.0f * (s.PillSizePercent / 100.0f),
-                    TopPopupType.Wifi => 54.0f * (s.PillSizePercent / 100.0f),
-                    TopPopupType.AgentNudge => 54.0f * (s.PillSizePercent / 100.0f),
-                    TopPopupType.VerificationCode => 60.0f * (s.PillSizePercent / 100.0f),
-                    TopPopupType.Charging => 38.0f * (s.PillSizePercent / 100.0f),
-                    TopPopupType.Volume or TopPopupType.Brightness => 36.0f * (s.PillSizePercent / 100.0f),
-                    _ when state.ToastIsReminder => 46.0f * (s.PillSizePercent / 100.0f),
-                    _ => normalPillH
-                };
-            }
-            float targetPillH = normalPillH + (2.75f - normalPillH) * slimT;
+            float targetPillW = normalPillW + (idleBaseW - normalPillW) * slimT;
+            float targetPillH = normalPillH + (1.75f - normalPillH) * slimT;
 
-            // Morph pill width & height smoothly on a shared spring (WinOrbit-style liquid bubble expansion)
+            // Morph pill width & height smoothly on a shared spring
             state.PillWidthSpring.SetTarget(targetPillW, s.ReduceMotion);
             state.PillHeightSpring.SetTarget(targetPillH, s.ReduceMotion);
             float pillW = Math.Max(48.0f, state.PillWidthSpring.Value);
-            float pillH = Math.Max(2.2f, state.PillHeightSpring.Value);
+            float pillH = Math.Max(1.5f, state.PillHeightSpring.Value);
 
             // If ActivePanel was mutated directly outside SelectPanel (e.g. drag-drop,
             // snapshots, or tests) while PanelSpring is settled at 100, sync ShownPanel.
@@ -279,7 +240,7 @@ namespace OpenPixel.UI
                 r.G.SetClip(path, CombineMode.Replace);
 
                 // 1. Surface Fill: Exact Kyant0/AndroidLiquidGlass C# port covering the full
-                // flared notch silhouette (including both left & right top ears so no seam shows).
+                // flared notch silhouette — including the idling strip so it blurs its real background fast & efficiently.
                 bool drewGlass = false;
                 if (s.Theme == SurfaceTheme.LiquidGlass || s.Theme == SurfaceTheme.CandyGlass || s.Theme == SurfaceTheme.Acrylic)
                 {
@@ -288,44 +249,55 @@ namespace OpenPixel.UI
                         : 0.0f;
                     float glassL = left - flare;
                     float glassW = width + flare * 2.0f;
+                    int sampleH = collapsedShape
+                        ? Math.Max(20, (int)MathF.Ceiling(height * r.DpiScale))
+                        : Math.Max(4, (int)MathF.Ceiling(height * r.DpiScale));
                     var subScreen = new Rectangle(
                         windowScreenRect.Left + (int)(glassL * r.DpiScale),
                         windowScreenRect.Top + (int)(top * r.DpiScale),
                         Math.Max(16, (int)(glassW * r.DpiScale)),
-                        Math.Max(4, (int)MathF.Ceiling(height * r.DpiScale)));
-                    // The resting pill animates continuously, so the expensive part —
-                    // sampling the desktop and running the glass lens — runs on a slower
-                    // clock than the shape itself. Open or hovered it refreshes ~18 fps
-                    // (live enough to read moving windows), closed it settles to ~4 fps.
-                    // Between refreshes the last lens is simply scaled into the new rect.
+                        sampleH);
                     bool liveGlass = state.IslandOpen || state.PointerInsideIsland;
                     bool springsMoving = !state.OpenSpring.IsSettled() || !state.PanelSpring.IsSettled() ||
                                          !state.CardWidthSpring.IsSettled() || !state.CardHeightSpring.IsSettled();
-                    // During tab-switch / open / close spring animations, reuse the pre-blurred zone slice
-                    // (0.1ms/frame -> buttery 120fps) instead of stalling to re-capture desktop every 33ms.
                     float glassRefreshMs = springsMoving ? 220.0f : (liveGlass ? 45.0f : 140.0f);
                     drewGlass = r.RenderLiquidGlassBackdrop(
-                        subScreen, glassL, top, glassW, height,
-                        s.GlassBlurRadius, s.Theme, radius * r.DpiScale, flare * r.DpiScale,
+                        subScreen, glassL, top, glassW, collapsedShape ? Math.Max(height, 6.0f) : height,
+                        collapsedShape ? Math.Clamp(s.GlassBlurRadius, 8.0f, 18.0f) : s.GlassBlurRadius,
+                        s.Theme, radius * r.DpiScale, collapsedShape ? 0.0f : flare * r.DpiScale,
                         reuseWithoutCaptureMs: glassRefreshMs,
-                        minRefreshIntervalMs: glassRefreshMs);
-                    if (drewGlass)
+                        minRefreshIntervalMs: glassRefreshMs,
+                        cornerSheen: collapsedShape ? 0.0f : 1.0f);
+                    if (drewGlass && !collapsedShape)
                     {
-                        // Adaptive Apple-style Liquid Glass legibility scrim: stays clear on dark
-                        // backgrounds and smoothly darkens over white/bright windows so Terminal,
-                        // GitHub, Music, and every notch tab remain effortlessly readable.
                         int minScrim = state.IslandOpen ? 42 : 22;
                         int maxScrim = state.IslandOpen ? 186 : 158;
                         r.ApplyAdaptiveGlassLegibilityScrim(
                             new RectangleF(left - 20, top - 20, width + 40, height + 40),
                             1.0f, s.Theme, minScrim, maxScrim);
                     }
+                    else if (drewGlass && collapsedShape)
+                    {
+                        // Subtle translucent tint on the blurred idle glass strip (no heavy black scrim, no flat white)
+                        Color idleTint = s.Theme switch
+                        {
+                            SurfaceTheme.CandyGlass => Color.FromArgb(62, 218, 92, 170),
+                            SurfaceTheme.Acrylic    => Color.FromArgb(56, 28, 32, 42),
+                            _                       => Color.FromArgb(24, 255, 255, 255)
+                        };
+                        r.FillRoundedRect(new RectangleF(left - 20, top - 20, width + 40, height + 40), 1.0f, idleTint);
+                    }
                 }
 
                 if (!drewGlass)
                 {
-                    // Automatic graceful fallback to Black (#0B0B0C) if glass capture fails
-                    Color surfaceFill = theme.IsGlass ? Color.FromArgb(255, 11, 11, 12) : theme.Fill;
+                    Color surfaceFill = s.Theme switch
+                    {
+                        SurfaceTheme.LiquidGlass => Color.FromArgb(145, 210, 220, 236),
+                        SurfaceTheme.CandyGlass  => Color.FromArgb(185, 212, 88, 168),
+                        SurfaceTheme.Acrylic     => Color.FromArgb(175, 42, 46, 58),
+                        _                        => theme.Fill
+                    };
                     if (state.IsFullscreenGameActive && !state.IslandOpen && !s.GameStripShowBackground)
                     {
                         surfaceFill = Color.FromArgb(4, 0, 0, 0);
@@ -722,12 +694,10 @@ namespace OpenPixel.UI
                             ? Color.FromArgb(255, 10, 132, 255)
                             : state.ToastAccent;
 
-                        // Concentric rounded icon tile (gradient 0x50 -> 0x24 + crisp hairline rim)
+                        // Concentric rounded icon tile scaled cleanly to the configured pill height
                         bool isAgentToast = state.ToastPopupType == TopPopupType.AgentNudge;
                         bool isNotchAiToast = isAgentToast && IsNotchAiName(state.ToastAppName);
-                        float baseTile = isAgentToast
-                            ? Math.Min(40.0f, height - 10.0f)
-                            : Math.Min(36.0f, height - 16.0f);
+                        float baseTile = Math.Clamp(height - 10.0f, 20.0f, 36.0f);
                         float tileSz = baseTile * tileScale;
                         float tileCx = left + 10.0f + baseTile * 0.5f;
                         var tileRect = new RectangleF(tileCx - tileSz * 0.5f, cy - tileSz * 0.5f, tileSz, tileSz);
@@ -806,20 +776,25 @@ namespace OpenPixel.UI
                             }
                         }
 
-                        // Staggered Title & Subtitle glide-in
-                        float textX = left + 18.0f + baseTile;
-                        float textW = Math.Max(40.0f, width - (textX - left) - 18.0f);
+                        // Staggered Title & Subtitle glide-in centered cleanly inside the configured pill height
+                        float textX = left + 16.0f + baseTile;
+                        float textW = Math.Max(40.0f, width - (textX - left) - 14.0f);
                         float titleDx = (1.0f - titleEase) * 8.0f;
                         float subDx = (1.0f - subEase) * 8.0f;
+                        float titleH = Math.Min(18.0f, height * 0.46f);
+                        float subH = Math.Min(15.0f, height * 0.40f);
+                        float blockTop = top + Math.Max(2.0f, (height - (titleH + subH)) * 0.5f);
 
                         r.Opacity = prevOp * toastAlpha * titleEase;
-                        r.DrawTextStr(state.ToastTitle, new RectangleF(textX + titleDx, top + 8.0f, textW, 19.0f), 11.8f, true, theme.TextPrimary);
+                        r.DrawTextStr(state.ToastTitle, new RectangleF(textX + titleDx, blockTop, textW, titleH),
+                            height < 36.0f ? 10.2f : 11.2f, true, theme.TextPrimary);
 
                         string subText = state.ToastPopupType == TopPopupType.Bluetooth
                             ? "Bluetooth \u00B7 Connected"
                             : state.ToastSubtitle;
                         r.Opacity = prevOp * toastAlpha * subEase;
-                        r.DrawTextStr(subText, new RectangleF(textX + subDx, top + 26.0f, textW, 16.0f), 9.5f, false, theme.TextMuted);
+                        r.DrawTextStr(subText, new RectangleF(textX + subDx, blockTop + titleH - 1.0f, textW, subH),
+                            height < 36.0f ? 8.6f : 9.2f, false, theme.TextMuted);
 
                         r.Opacity = prevOp;
                         return;
@@ -828,31 +803,42 @@ namespace OpenPixel.UI
                     {
                         float toastAlpha = Math.Clamp(state.ToastSpring.Value / 100.0f, 0.0f, 1.0f);
                         float prevOp = r.Opacity;
-                        r.Opacity = prevOp * toastAlpha;
+                        float elapsed = Math.Max(0.0f, (ConfigManager.GetTickMs() - state.ToastStartMs) / 1000.0f);
+
+                        // Ease-out-back pop animation for badge tile + staggered glide-in for sender & code
+                        float tTile = Math.Clamp(elapsed / 0.36f, 0.0f, 1.0f);
+                        float tileEase = 1.0f + 2.1f * MathF.Pow(tTile - 1.0f, 3.0f) + 1.1f * MathF.Pow(tTile - 1.0f, 2.0f);
+                        float tileScale = 0.62f + 0.38f * Math.Clamp(tileEase, 0.0f, 1.10f);
+                        float tText = Math.Clamp((elapsed - 0.06f) / 0.28f, 0.0f, 1.0f);
+                        float textEase = 1.0f - MathF.Pow(1.0f - tText, 3.0f);
 
                         Color acc = state.ToastOtpCopied
                             ? Color.FromArgb(255, 48, 209, 88)
                             : theme.Accent;
 
-                        // Left badge tile with crisp lock/key icon
-                        float tileSz = Math.Min(38.0f, height - 16.0f);
-                        var tileRect = new RectangleF(left + 12.0f, cy - tileSz * 0.5f, tileSz, tileSz);
-                        r.FillRoundedRect(tileRect, Math.Max(8.0f, tileSz * 0.30f), Color.FromArgb(46, acc.R, acc.G, acc.B));
-                        r.DrawRoundedRect(tileRect, Math.Max(8.0f, tileSz * 0.30f), Color.FromArgb(130, acc.R, acc.G, acc.B), 1.0f);
+                        // Left badge tile with animated lock/check icon
+                        float baseTile = Math.Clamp(height - 10.0f, 22.0f, 34.0f);
+                        float tileSz = baseTile * tileScale;
+                        float tileCx = left + 10.0f + baseTile * 0.5f;
+                        var tileRect = new RectangleF(tileCx - tileSz * 0.5f, cy - tileSz * 0.5f, tileSz, tileSz);
+                        r.Opacity = prevOp * toastAlpha * Math.Clamp(tTile * 1.8f, 0.0f, 1.0f);
+                        r.FillRoundedRect(tileRect, Math.Max(6.0f, tileSz * 0.30f), Color.FromArgb(52, acc.R, acc.G, acc.B));
+                        r.DrawRoundedRect(tileRect, Math.Max(6.0f, tileSz * 0.30f), Color.FromArgb(145, acc.R, acc.G, acc.B), 1.1f);
                         r.DrawLucideIcon(state.ToastOtpCopied ? "check" : "lock",
-                            tileRect.X + tileSz * 0.5f, tileRect.Y + tileSz * 0.5f, 16.5f, acc, 1.85f);
+                            tileCx, cy, Math.Clamp(tileSz * 0.46f, 11.0f, 16.5f), acc, 1.85f);
 
                         // Right "Copy" / "Copied" pill button
+                        r.Opacity = prevOp * toastAlpha * textEase;
                         string btnLabel = state.ToastOtpCopied ? "Copied" : "Copy";
-                        float copyW = MeasureButtonWidth(r, state, "Copied", 11.0f, true, 24.0f, 68.0f, 96.0f);
-                        float copyH = Math.Min(32.0f, height - 20.0f);
-                        var copyBtn = new RectangleF(left + width - copyW - 12.0f, cy - copyH * 0.5f, copyW, copyH);
+                        float copyW = MeasureButtonWidth(r, state, "Copied", 10.2f, true, 18.0f, 54.0f, 78.0f);
+                        float copyH = Math.Clamp(height - 12.0f, 22.0f, 28.0f);
+                        var copyBtn = new RectangleF(left + width - copyW - 10.0f, cy - copyH * 0.5f, copyW, copyH);
                         float cHov = EaseHover(state, "otp-copy", r.IsHovered(copyBtn, state.PointerDipX, state.PointerDipY));
                         Color btnFill = state.ToastOtpCopied
                             ? Color.FromArgb(240, 48, 209, 88)
                             : Color.FromArgb((int)(225 + 30 * cHov), theme.Accent.R, theme.Accent.G, theme.Accent.B);
                         r.FillRoundedRect(copyBtn, copyH * 0.5f, btnFill);
-                        r.DrawTextStr(btnLabel, copyBtn, 11.0f, true,
+                        r.DrawTextStr(btnLabel, copyBtn, 10.2f, true,
                             ThemeSpec.AdaptiveInkForBackground(btnFill), hAlign: StringAlignment.Center);
 
                         string rawCode = state.ToastOtpCode ?? "";
@@ -880,15 +866,20 @@ namespace OpenPixel.UI
                             WindowsSystemHooks.RequestUiWake();
                         });
 
-                        // Middle: sender/source on top + bold spaced verification code below
-                        float textX = tileRect.Right + 11.0f;
-                        float textW = Math.Max(60.0f, copyBtn.X - textX - 10.0f);
+                        // Middle: sender/source on top + bold spaced verification code centered cleanly inside pill height
+                        float textX = left + 16.0f + baseTile + (1.0f - textEase) * 8.0f;
+                        float textW = Math.Max(52.0f, copyBtn.X - textX - 8.0f);
                         string senderLine = string.IsNullOrWhiteSpace(state.ToastTitle) ? "Verification Code" : state.ToastTitle;
                         string displayCode = rawCode.Length == 6 && long.TryParse(rawCode, out _)
                             ? rawCode.Substring(0, 3) + " " + rawCode.Substring(3, 3)
                             : rawCode;
-                        r.DrawTextStr(senderLine, new RectangleF(textX, top + 7.0f, textW, 17.0f), 10.0f, false, theme.TextMuted);
-                        r.DrawTextStr(displayCode, new RectangleF(textX, top + 24.0f, textW, 26.0f), 16.5f, true, theme.TextPrimary, mono: true);
+                        float senderH = Math.Min(14.0f, height * 0.36f);
+                        float codeH = Math.Min(20.0f, height * 0.54f);
+                        float blockTop = top + Math.Max(2.0f, (height - (senderH + codeH)) * 0.5f);
+                        r.DrawTextStr(senderLine, new RectangleF(textX, blockTop, textW, senderH),
+                            height < 36.0f ? 8.2f : 9.0f, false, theme.TextMuted);
+                        r.DrawTextStr(displayCode, new RectangleF(textX, blockTop + senderH - 1.0f, textW, codeH),
+                            height < 36.0f ? 12.0f : 14.2f, true, theme.TextPrimary, mono: true);
 
                         r.Opacity = prevOp;
                         return;
@@ -959,9 +950,10 @@ namespace OpenPixel.UI
                 return;
             }
 
-            // 4. Live Volume-Reactive Mic Pill: bright light green when speaking loudly, fading darker when silent,
-            //    with live elapsed timer (0:00, 0:27...) and active app/purpose directly underneath.
-            if (state.Sensors.MicActive || (!state.GlobalMicMuted && state.MicPeakSmoothed > 0.025f))
+            // 4. Live Volume-Reactive Mic Pill (Discord is bypassed at the closed notch)
+            bool showMicPill = (state.Sensors.MicActive && !WindowsSystemHooks.IsDiscordMicApp(state.Sensors.MicAppName)) ||
+                               (!state.GlobalMicMuted && !state.Discord.InVoice && state.MicPeakSmoothed > 0.025f);
+            if (showMicPill)
             {
                 if (state.Sensors.MicCallStartMs <= 0) state.Sensors.MicCallStartMs = ConfigManager.GetTickMs();
                 float level = state.GlobalMicMuted ? 0.0f : Math.Clamp(MathF.Pow(state.MicPeakSmoothed * 2.2f, 0.72f), 0.0f, 1.0f);
@@ -1067,8 +1059,8 @@ namespace OpenPixel.UI
                 }
             }
 
-            // 5. Active Mic / Call Pill (image_3) or Active Focus Timer Pill (image_1)
-            if (state.Sensors.MicActive)
+            // 5. Active Mic / Call Pill (Discord bypassed) or Active Focus Timer Pill
+            if (state.Sensors.MicActive && !WindowsSystemHooks.IsDiscordMicApp(state.Sensors.MicAppName))
             {
                 Color micCol = state.GlobalMicMuted ? Color.FromArgb(255, 255, 69, 58) : Color.FromArgb(255, 48, 209, 88);
                 r.DrawLucideIcon("mic", left + 22.0f, cy, 14.5f, micCol, 1.8f);
@@ -2135,11 +2127,11 @@ namespace OpenPixel.UI
                         PhoneTransferQrWindow.ShowFor(state);
                     });
 
-                    float trHov = EaseHover(state, "shelf-clr", r.IsHovered(clrBtn, state.PointerDipX, state.PointerDipY));
-                    if (trHov > 0.02f) r.FillRoundedRect(clrBtn, 13.0f, Color.FromArgb((int)(28 * trHov), 255, 255, 255));
-                    r.DrawLucideIcon(state.ShelfFiles.Count > 0 ? "trash" : "download", clrBtn.X + 13.0f, clrBtn.Y + 13.0f, 14.5f, theme.TextMuted);
                     if (state.ShelfFiles.Count > 0)
                     {
+                        float trHov = EaseHover(state, "shelf-clr", r.IsHovered(clrBtn, state.PointerDipX, state.PointerDipY));
+                        if (trHov > 0.02f) r.FillRoundedRect(clrBtn, 13.0f, Color.FromArgb((int)(28 * trHov), 255, 255, 255));
+                        r.DrawLucideIcon("trash", clrBtn.X + 13.0f, clrBtn.Y + 13.0f, 14.5f, theme.TextMuted);
                         r.AddHitRegion("shelf-clr", clrBtn, () => state.ShelfFiles.Clear());
                     }
 
@@ -2172,7 +2164,6 @@ namespace OpenPixel.UI
                         var frontCard = new RectangleF(midX - 13.0f, midY - 37.0f - 2.0f * dzHov, 26.0f, 29.0f);
                         r.FillRoundedRect(frontCard, 5.5f, Color.FromArgb(95, 255, 255, 255));
                         r.DrawRoundedRect(frontCard, 5.5f, Color.FromArgb(145, 255, 255, 255), 1.0f);
-                        r.DrawLucideIcon("download", midX, frontCard.Y + 14.5f, 13.5f, Color.FromArgb(255, 16, 16, 18), 1.8f);
 
                         r.DrawTextStr("Drop files here", new RectangleF(dropZone.X + 16.0f, midY + 1.0f, dropZone.Width - 32.0f, 22.0f), 13.5f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
                         r.DrawTextStr("They wait here until you need them", new RectangleF(dropZone.X + 16.0f, midY + 23.0f, dropZone.Width - 32.0f, 20.0f), 11.6f, false, theme.TextMuted, hAlign: StringAlignment.Center);
@@ -2217,17 +2208,8 @@ namespace OpenPixel.UI
                             }
                             else
                             {
-                                Bitmap ico = AppIcons.ForShortcut(f.FullPath);
-                                if (ico != null)
-                                {
-                                    r.FillRoundedRect(tile, 12.0f, Color.FromArgb(20, 255, 255, 255));
-                                    try { r.G.DrawImage(ico, tile.X + 14.0f, tile.Y + 14.0f, 40.0f, 40.0f); } catch { }
-                                }
-                                else
-                                {
-                                    r.FillRoundedRect(tile, 12.0f, Color.FromArgb(20, 255, 255, 255));
-                                    DrawShelfThumb(r, tile, ext);
-                                }
+                                r.FillRoundedRect(tile, 12.0f, Color.FromArgb(20, 255, 255, 255));
+                                DrawShelfThumb(r, tile, ext);
                             }
 
                             // Hover remove button in top-right of tile
@@ -2771,6 +2753,130 @@ namespace OpenPixel.UI
 
                 case PanelId.Controls:
                 {
+                    if (state.ShowControlsEasySnap)
+                    {
+                        float backW = MeasureButtonWidth(r, state, "Controls", 10.0f, true, 22.0f, 74.0f, 120.0f);
+                        r.DrawTextStr("Easy Snap", new RectangleF(bodyLeft, bodyTop - 2.0f, Math.Max(100.0f, bodyW - backW - 10.0f), 24.0f),
+                            14.5f, true, theme.TextPrimary);
+
+                        var backBtn = new RectangleF(bodyLeft + bodyW - backW, bodyTop - 1.0f, backW, 24.0f);
+                        float bHov = EaseHover(state, "c-snap-back", r.IsHovered(backBtn, state.PointerDipX, state.PointerDipY));
+                        r.FillRoundedRect(backBtn, 12.0f, Color.FromArgb((int)(24 + 22 * bHov), 255, 255, 255));
+                        r.DrawTextStr("Controls", backBtn, 10.0f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                        r.AddHitRegion("c-snap-back", backBtn, () =>
+                        {
+                            state.ShowControlsEasySnap = false;
+                            WindowsSystemHooks.RequestUiWake();
+                        });
+
+                        // Row 1: Master toggle + Shortcut selector
+                        float r1Y = bodyTop + 28.0f;
+                        var enBtn = new RectangleF(bodyLeft, r1Y, 96.0f, 26.0f);
+                        r.FillRoundedRect(enBtn, 13.0f, s.EasySnapEnabled ? theme.Accent : Color.FromArgb(26, 255, 255, 255));
+                        r.DrawTextStr(s.EasySnapEnabled ? "Snap: ON" : "Snap: OFF", enBtn, 9.6f, true,
+                            s.EasySnapEnabled ? ThemeSpec.AdaptiveInkForBackground(theme.Accent) : theme.TextPrimary, hAlign: StringAlignment.Center);
+                        r.AddHitRegion("c-snap-en", enBtn, () =>
+                        {
+                            s.EasySnapEnabled = !s.EasySnapEnabled;
+                            ConfigManager.SaveAtomic(state);
+                            WindowsSystemHooks.RequestUiWake();
+                        });
+
+                        EasySnapShortcut[] shortcuts = { EasySnapShortcut.Shift, EasySnapShortcut.Ctrl, EasySnapShortcut.Alt, EasySnapShortcut.RightClick, EasySnapShortcut.Always };
+                        float scX = bodyLeft + 104.0f;
+                        float scGap = 4.0f;
+                        float scW = (bodyW - 104.0f - scGap * (shortcuts.Length - 1)) / shortcuts.Length;
+                        for (int i = 0; i < shortcuts.Length; ++i)
+                        {
+                            var scRect = new RectangleF(scX + i * (scW + scGap), r1Y, scW, 26.0f);
+                            bool act = s.EasySnapShortcut == shortcuts[i];
+                            r.FillRoundedRect(scRect, 13.0f, act ? Color.FromArgb(230, theme.Accent.R, theme.Accent.G, theme.Accent.B) : Color.FromArgb(22, 255, 255, 255));
+                            string lbl = shortcuts[i] == EasySnapShortcut.RightClick ? "R-Click" : EasySnapService.ShortcutDisplayName(shortcuts[i]);
+                            r.DrawTextStr(lbl, scRect, 8.6f, act, act ? ThemeSpec.AdaptiveInkForBackground(theme.Accent) : theme.TextMuted, hAlign: StringAlignment.Center);
+                            EasySnapShortcut capSc = shortcuts[i];
+                            r.AddHitRegion($"c-snap-sc-{i}", scRect, () =>
+                            {
+                                s.EasySnapShortcut = capSc;
+                                ConfigManager.SaveAtomic(state);
+                                WindowsSystemHooks.RequestUiWake();
+                            });
+                        }
+
+                        // Row 2: Per-monitor selector pills + Preview button
+                        Screen[] screens = Screen.AllScreens;
+                        if (screens.Length == 0) screens = new[] { Screen.PrimaryScreen };
+                        state.EasySnapSelectedMonitorIdx = Math.Clamp(state.EasySnapSelectedMonitorIdx, 0, screens.Length - 1);
+                        Screen selScreen = screens[state.EasySnapSelectedMonitorIdx];
+                        var monCfg = EasySnapService.GetOrCreateMonitorConfig(s, selScreen.DeviceName);
+
+                        float r2Y = r1Y + 34.0f;
+                        float mx = bodyLeft;
+                        for (int m = 0; m < Math.Min(4, screens.Length); ++m)
+                        {
+                            float mw = 74.0f;
+                            var mRect = new RectangleF(mx, r2Y, mw, 24.0f);
+                            bool mAct = m == state.EasySnapSelectedMonitorIdx;
+                            r.FillRoundedRect(mRect, 12.0f, mAct ? Color.FromArgb(62, theme.Accent.R, theme.Accent.G, theme.Accent.B) : Color.FromArgb(22, 255, 255, 255));
+                            r.DrawTextStr($"Mon {m + 1}", mRect, 9.0f, mAct, mAct ? theme.TextPrimary : theme.TextMuted, hAlign: StringAlignment.Center);
+                            int capM = m;
+                            r.AddHitRegion($"c-snap-mon-{m}", mRect, () =>
+                            {
+                                state.EasySnapSelectedMonitorIdx = capM;
+                                EasySnapService.PreviewMonitorLayout(state, screens[capM]);
+                                WindowsSystemHooks.RequestUiWake();
+                            });
+                            mx += mw + 6.0f;
+                        }
+
+                        var monEnBtn = new RectangleF(bodyLeft + bodyW - 134.0f, r2Y, 64.0f, 24.0f);
+                        r.FillRoundedRect(monEnBtn, 12.0f, monCfg.Enabled ? Color.FromArgb(56, 48, 209, 88) : Color.FromArgb(26, 255, 255, 255));
+                        r.DrawTextStr(monCfg.Enabled ? "Active" : "Muted", monEnBtn, 8.6f, true,
+                            monCfg.Enabled ? Color.FromArgb(255, 118, 255, 156) : theme.TextMuted, hAlign: StringAlignment.Center);
+                        r.AddHitRegion("c-snap-mon-en", monEnBtn, () =>
+                        {
+                            monCfg.Enabled = !monCfg.Enabled;
+                            ConfigManager.SaveAtomic(state);
+                            WindowsSystemHooks.RequestUiWake();
+                        });
+
+                        var prevBtn = new RectangleF(bodyLeft + bodyW - 64.0f, r2Y, 64.0f, 24.0f);
+                        r.FillRoundedRect(prevBtn, 12.0f, Color.FromArgb(28, 255, 255, 255));
+                        r.DrawTextStr("Preview", prevBtn, 8.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                        r.AddHitRegion("c-snap-prev", prevBtn, () => EasySnapService.PreviewMonitorLayout(state, selScreen));
+
+                        // Row 3 & 4: 8 per-monitor layout presets (4x2 grid)
+                        EasySnapLayoutPreset[] presets =
+                        {
+                            EasySnapLayoutPreset.PriorityGrid, EasySnapLayoutPreset.Columns2,
+                            EasySnapLayoutPreset.Columns3, EasySnapLayoutPreset.Grid2x2,
+                            EasySnapLayoutPreset.Rows2, EasySnapLayoutPreset.LeftMainRightStack,
+                            EasySnapLayoutPreset.RightMainLeftStack, EasySnapLayoutPreset.FocusCenter
+                        };
+                        float gridY = r2Y + 32.0f;
+                        float pGap = 6.0f;
+                        float pw = (bodyW - pGap * 3.0f) / 4.0f;
+                        float ph = 38.0f;
+                        for (int i = 0; i < presets.Length; ++i)
+                        {
+                            int col = i % 4, row = i / 4;
+                            var pr = new RectangleF(bodyLeft + col * (pw + pGap), gridY + row * (ph + pGap), pw, ph);
+                            bool pAct = monCfg.Layout == presets[i];
+                            r.FillRoundedRect(pr, 11.0f, pAct ? Color.FromArgb(72, theme.Accent.R, theme.Accent.G, theme.Accent.B) : Color.FromArgb(22, 255, 255, 255));
+                            if (pAct) r.DrawRoundedRect(pr, 11.0f, theme.Accent, 1.2f);
+                            r.DrawTextStr(EasySnapService.PresetDisplayName(presets[i]), pr, 8.8f, pAct,
+                                pAct ? theme.TextPrimary : theme.TextMuted, hAlign: StringAlignment.Center);
+                            EasySnapLayoutPreset capP = presets[i];
+                            r.AddHitRegion($"c-snap-p-{i}", pr, () =>
+                            {
+                                monCfg.Layout = capP;
+                                ConfigManager.SaveAtomic(state);
+                                EasySnapService.PreviewMonitorLayout(state, selScreen);
+                                WindowsSystemHooks.RequestUiWake();
+                            });
+                        }
+                        break;
+                    }
+
                     if (state.ShowControlsMixer)
                     {
                         WindowsSystemHooks.RefreshAppAudioSessions(state);
@@ -2949,10 +3055,11 @@ namespace OpenPixel.UI
                         r.AddHitRegion($"c-t-{i}", baseRect, toggles[i].act);
                     }
 
-                    // Bottom: 3-segment power mode pill + Per-App Volume Mixer button
+                    // Bottom: 3-segment power mode pill + Easy Snap + Per-App Volume Mixer buttons
                     float pwrY = bodyTop + pillH + 12.0f;
-                    float mixerBtnW = MeasureButtonWidth(r, state, "Mixer", 11.2f, true, 34.0f, 78.0f, 118.0f);
-                    float pwrW = bodyW - mixerBtnW - 8.0f;
+                    float mixerBtnW = MeasureButtonWidth(r, state, "Mixer", 10.6f, true, 28.0f, 68.0f, 96.0f);
+                    float snapBtnW = MeasureButtonWidth(r, state, "Snap", 10.6f, true, 28.0f, 66.0f, 92.0f);
+                    float pwrW = bodyW - mixerBtnW - snapBtnW - 14.0f;
                     var pwrTrack = new RectangleF(bodyLeft, pwrY, pwrW, 34.0f);
                     r.FillRoundedRect(pwrTrack, 17, Color.FromArgb(22, 255, 255, 255));
                     string[] pwrModes = { "Battery", "Balanced", "Perf" };
@@ -2962,18 +3069,28 @@ namespace OpenPixel.UI
                         var segRect = new RectangleF(bodyLeft + 3.0f + p * segW, pwrY + 3.0f, segW, 28.0f);
                         bool pAct = (state.PowerModeIndex % 3) == p;
                         if (pAct) r.FillRoundedRect(segRect, 14, theme.Accent);
-                        r.DrawTextStr(pwrModes[p], segRect, 11.4f, true,
+                        r.DrawTextStr(pwrModes[p], segRect, 10.8f, true,
                             pAct ? ThemeSpec.AdaptiveInkForBackground(theme.Accent) : theme.TextMuted, hAlign: StringAlignment.Center);
                         int capP = p;
                         r.AddHitRegion($"c-pwr-{p}", segRect, () => WindowsSystemHooks.SetPowerMode(state, capP));
                     }
 
-                    var mixerBtn = new RectangleF(bodyLeft + pwrW + 8.0f, pwrY, mixerBtnW, 34.0f);
+                    var snapBtn = new RectangleF(bodyLeft + pwrW + 7.0f, pwrY, snapBtnW, 34.0f);
+                    float sHov = EaseHover(state, "c-snap-open", r.IsHovered(snapBtn, state.PointerDipX, state.PointerDipY));
+                    r.FillRoundedRect(snapBtn, 17.0f, s.EasySnapEnabled
+                        ? Color.FromArgb((int)(56 + 26 * sHov), theme.Accent.R, theme.Accent.G, theme.Accent.B)
+                        : Color.FromArgb((int)(24 + 22 * sHov), 255, 255, 255));
+                    r.DrawTextStr("Snap", snapBtn, 10.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                    r.AddHitRegion("c-snap-open", snapBtn, () =>
+                    {
+                        state.ShowControlsEasySnap = true;
+                        WindowsSystemHooks.RequestUiWake();
+                    });
+
+                    var mixerBtn = new RectangleF(snapBtn.Right + 7.0f, pwrY, mixerBtnW, 34.0f);
                     float mHov = EaseHover(state, "c-mix-open", r.IsHovered(mixerBtn, state.PointerDipX, state.PointerDipY));
                     r.FillRoundedRect(mixerBtn, 17.0f, Color.FromArgb((int)(28 + 22 * mHov), 255, 255, 255));
-                    r.DrawLucideIcon("sliders-horizontal", mixerBtn.X + 16.0f, mixerBtn.Y + 17.0f, 13.0f, theme.TextPrimary, 1.7f);
-                    r.DrawTextStr("Mixer", new RectangleF(mixerBtn.X + 26.0f, mixerBtn.Y, mixerBtnW - 30.0f, 34.0f),
-                        11.2f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                    r.DrawTextStr("Mixer", mixerBtn, 10.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
                     r.AddHitRegion("c-mix-open", mixerBtn, () =>
                     {
                         state.ShowControlsMixer = true;
@@ -3137,22 +3254,32 @@ namespace OpenPixel.UI
                         r.DrawTextStr("Get the app", new RectangleF(getAppBtn.X + 30.0f, getAppBtn.Y, getAppBtn.Width - 36.0f, getAppBtn.Height), 12.2f, true, theme.TextPrimary);
                         r.AddHitRegion("deck-getapp", getAppBtn, () =>
                         {
-                            state.SendToPhoneUrl = LocalNetworkServers.BuildDeckPairingQrPayload(state);
-                            state.SendToPhoneQrActive = true;
-                            PhoneTransferQrWindow.ShowFor(state);
+                            PhoneTransferQrWindow.ShowFor(state, mode: PhoneQrMode.PairPc, startOnAppDownload: true);
                         });
                     }
                     else
                     {
                         // TURNED-ON STATE: Active Phone Deck dashboard right inside the notch
-                        int pairedCount = state.PairedDeckDevices?.Count ?? 0;
-                        bool hasPaired = pairedCount > 0;
+                        long nowTickMs = ConfigManager.GetTickMs();
+                        var liveDevices = new List<PairedDeckDevice>();
+                        if (state.PairedDeckDevices != null)
+                        {
+                            foreach (var dev in state.PairedDeckDevices)
+                            {
+                                if (dev != null && dev.LastSeenMs > 0 && (nowTickMs - dev.LastSeenMs) < 18_000)
+                                    liveDevices.Add(dev);
+                            }
+                        }
+                        int liveCount = liveDevices.Count;
+                        bool hasLive = liveCount > 0;
 
-                        // Header bar: live green status dot + LAN endpoint + quick Turn off pill
-                        r.FillCircle(bodyLeft + 8.0f, bodyTop + 12.0f, 4.5f, Color.FromArgb(255, 48, 209, 88));
-                        r.DrawTextStr("Phone Deck \u00B7 Live", new RectangleF(bodyLeft + 18.0f, bodyTop, 140.0f, 24.0f), 14.0f, true, theme.TextPrimary);
+                        // Header bar: green "Live" ONLY when a phone is actively connected; otherwise muted "Ready"
+                        r.FillCircle(bodyLeft + 8.0f, bodyTop + 12.0f, 4.5f,
+                            hasLive ? Color.FromArgb(255, 48, 209, 88) : Color.FromArgb(255, 255, 190, 40));
+                        r.DrawTextStr(hasLive ? "Phone Deck \u00B7 Live" : "Phone Deck \u00B7 Waiting",
+                            new RectangleF(bodyLeft + 18.0f, bodyTop, 162.0f, 24.0f), 14.0f, true, theme.TextPrimary);
                         r.DrawTextStr($"{state.LocalPrivateIp}:{s.PcDeckTlsPort}",
-                            new RectangleF(bodyLeft + 158.0f, bodyTop + 2.0f, 138.0f, 20.0f), 11.4f, false, theme.TextMuted, mono: true);
+                            new RectangleF(bodyLeft + 182.0f, bodyTop + 2.0f, 124.0f, 20.0f), 11.0f, false, theme.TextMuted, mono: true);
 
                         var turnOffBtn = new RectangleF(bodyLeft + bodyW - 88.0f, bodyTop - 1.0f, 88.0f, 26.0f);
                         float offHov = EaseHover(state, "deck-off", r.IsHovered(turnOffBtn, state.PointerDipX, state.PointerDipY));
@@ -3165,7 +3292,7 @@ namespace OpenPixel.UI
                             ConfigManager.SaveAtomic(state);
                         });
 
-                        // Left card: Pairing Code + QR quick launch
+                        // Left card: Pairing Code + Link Phone QR quick launch
                         float cardY = bodyTop + 34.0f;
                         float cardH = 88.0f;
                         var pairCard = new RectangleF(bodyLeft, cardY, 196.0f, cardH);
@@ -3179,9 +3306,9 @@ namespace OpenPixel.UI
                         r.DrawTextStr("Show QR", qrBtn, 10.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
                         r.AddHitRegion("deck-qr", qrBtn, () =>
                         {
-                            state.SendToPhoneUrl = LocalNetworkServers.BuildDeckPairingQrPayload(state);
-                            state.SendToPhoneQrActive = true;
-                            PhoneTransferQrWindow.ShowFor(state);
+                            if (string.IsNullOrWhiteSpace(state.ActivePairingCode) || ConfigManager.GetTickMs() > state.PairingCodeExpireMs)
+                                LocalNetworkServers.GenerateTwoMinutePairingCode(state);
+                            PhoneTransferQrWindow.ShowFor(state, mode: PhoneQrMode.PairPc);
                         });
 
                         var newCodeBtn = new RectangleF(qrBtn.Right + 8.0f, pairCard.Bottom - 28.0f, 80.0f, 22.0f);
@@ -3189,22 +3316,22 @@ namespace OpenPixel.UI
                         r.DrawTextStr("Refresh", newCodeBtn, 10.6f, false, theme.TextMuted, hAlign: StringAlignment.Center);
                         r.AddHitRegion("deck-newcode", newCodeBtn, () => LocalNetworkServers.GenerateTwoMinutePairingCode(state));
 
-                        // Right card: Connected / Allowed phones
+                        // Right card: Strictly CONNECTED phones right now (never stale offline phones)
                         var phonesCard = new RectangleF(pairCard.Right + 10.0f, cardY, bodyW - pairCard.Width - 10.0f, cardH);
                         r.FillRoundedRect(phonesCard, 14.0f, Color.FromArgb(22, 255, 255, 255));
-                        r.DrawTextStr(hasPaired ? $"ALLOWED PHONES ({pairedCount})" : "ALLOWED PHONES",
+                        r.DrawTextStr(hasLive ? $"CONNECTED ({liveCount})" : "CONNECTED PHONES",
                             new RectangleF(phonesCard.X + 12.0f, phonesCard.Y + 8.0f, phonesCard.Width - 24.0f, 15.0f), 9.8f, true, theme.TextFaint, mono: true);
-                        if (!hasPaired)
+                        if (!hasLive)
                         {
-                            r.DrawTextStr("Waiting for phone...", new RectangleF(phonesCard.X + 12.0f, phonesCard.Y + 30.0f, phonesCard.Width - 24.0f, 20.0f), 12.2f, true, theme.TextPrimary);
-                            r.DrawTextStr("Scan QR or enter the code in OpenPixel Deck.", new RectangleF(phonesCard.X + 12.0f, phonesCard.Y + 50.0f, phonesCard.Width - 24.0f, 30.0f), 10.8f, false, theme.TextMuted, noWrap: false);
+                            r.DrawTextStr("No phone connected", new RectangleF(phonesCard.X + 12.0f, phonesCard.Y + 30.0f, phonesCard.Width - 24.0f, 20.0f), 12.2f, true, theme.TextPrimary);
+                            r.DrawTextStr("Open OpenPixel Deck on your phone or click Show QR to link.", new RectangleF(phonesCard.X + 12.0f, phonesCard.Y + 50.0f, phonesCard.Width - 24.0f, 30.0f), 10.4f, false, theme.TextMuted, noWrap: false);
                         }
                         else
                         {
-                            int showP = Math.Min(2, pairedCount);
+                            int showP = Math.Min(2, liveCount);
                             for (int pi = 0; pi < showP; ++pi)
                             {
-                                var dev = state.PairedDeckDevices[pi];
+                                var dev = liveDevices[pi];
                                 float py = phonesCard.Y + 28.0f + pi * 28.0f;
                                 r.FillCircle(phonesCard.X + 18.0f, py + 11.0f, 3.5f, Color.FromArgb(255, 48, 209, 88));
                                 string devLabel = string.IsNullOrWhiteSpace(dev.DeviceName) ? dev.Model : dev.DeviceName;
@@ -3325,11 +3452,11 @@ namespace OpenPixel.UI
         private static string ShelfTileArt(string ext) => ext switch
         {
             "PNG" or "JPG" or "JPEG" or "GIF" or "WEBP" or "BMP" => "shelf-tile-1",
-            "MP4" or "MOV" or "WEBM" => "shelf-tile-2",
-            "MP3" or "WAV" or "M4A" or "FLAC" => "shelf-tile-3",
+            "MP4" or "MOV" or "WEBM" or "MKV" or "AVI" => "shelf-tile-2",
+            "MP3" or "WAV" or "M4A" or "FLAC" or "OGG" or "AAC" => "shelf-tile-3",
             "PDF" => "shelf-tile-4",
-            "ZIP" or "RAR" or "7Z" => "shelf-tile-5",
-            _ => "shelf-tile-5"
+            "ZIP" or "RAR" or "7Z" or "TAR" or "GZ" => "shelf-tile-5",
+            _ => ""
         };
 
         private static void DrawShelfThumb(LiquidGlassRenderer r, RectangleF tile, string ext)
@@ -3400,18 +3527,33 @@ namespace OpenPixel.UI
                 }
                 default:
                 {
-                    bool zip = ext == "ZIP" || ext == "RAR" || ext == "7Z";
-                    var page = new RectangleF(tile.X + 12.0f, tile.Y + 7.0f, 34.0f, 44.0f);
-                    r.FillRoundedRect(page, 4.0f, zip ? Color.FromArgb(255, 236, 228, 210) : Color.FromArgb(255, 247, 210, 214));
-                    using (var line = new SolidBrush(zip ? Color.FromArgb(120, 150, 130, 100) : Color.FromArgb(120, 170, 90, 100)))
+                    string cleanExt = string.IsNullOrWhiteSpace(ext) ? "FILE" : ext.Trim().ToUpperInvariant();
+                    if (cleanExt.Length > 5) cleanExt = cleanExt.Substring(0, 5);
+                    (Color PageBg, Color LineCol, Color BadgeCol) palette = cleanExt switch
                     {
-                        g.FillRectangle(line, page.X + 7.0f, page.Y + 11.0f, 20.0f, 2.0f);
-                        g.FillRectangle(line, page.X + 7.0f, page.Y + 17.0f, 15.0f, 2.0f);
+                        "APK" or "AAB" => (Color.FromArgb(255, 224, 248, 232), Color.FromArgb(120, 42, 138, 78), Color.FromArgb(255, 42, 184, 96)),
+                        "EXE" or "MSI" or "APPX" or "BAT" or "CMD" or "PS1" => (Color.FromArgb(255, 224, 236, 252), Color.FromArgb(120, 56, 102, 178), Color.FromArgb(255, 48, 118, 240)),
+                        "ZIP" or "RAR" or "7Z" or "TAR" or "GZ" or "ISO" => (Color.FromArgb(255, 244, 234, 212), Color.FromArgb(120, 156, 122, 62), Color.FromArgb(255, 206, 144, 38)),
+                        "DOC" or "DOCX" or "RTF" or "TXT" or "MD" or "LOG" => (Color.FromArgb(255, 232, 240, 252), Color.FromArgb(120, 74, 112, 168), Color.FromArgb(255, 52, 120, 246)),
+                        "XLS" or "XLSX" or "CSV" => (Color.FromArgb(255, 224, 246, 234), Color.FromArgb(120, 46, 132, 86), Color.FromArgb(255, 24, 158, 88)),
+                        "PPT" or "PPTX" => (Color.FromArgb(255, 252, 234, 222), Color.FromArgb(120, 178, 92, 48), Color.FromArgb(255, 234, 94, 34)),
+                        "CS" or "JS" or "TS" or "PY" or "RS" or "JAVA" or "CPP" or "C" or "H" or "JSON" or "XML" or "YAML" or "HTML" or "CSS" =>
+                            (Color.FromArgb(255, 238, 230, 252), Color.FromArgb(120, 110, 78, 176), Color.FromArgb(255, 132, 74, 236)),
+                        "PDF" => (Color.FromArgb(255, 250, 224, 228), Color.FromArgb(120, 170, 76, 86), Color.FromArgb(255, 220, 52, 62)),
+                        _ => (Color.FromArgb(255, 236, 238, 244), Color.FromArgb(120, 110, 118, 136), Color.FromArgb(255, 92, 102, 122))
+                    };
+                    var page = new RectangleF(tile.X + (tile.Width - 38.0f) * 0.5f, tile.Y + (tile.Height - 48.0f) * 0.5f, 38.0f, 48.0f);
+                    r.FillRoundedRect(page, 5.0f, palette.PageBg);
+                    using (var line = new SolidBrush(palette.LineCol))
+                    {
+                        g.FillRectangle(line, page.X + 7.0f, page.Y + 11.0f, 22.0f, 2.2f);
+                        g.FillRectangle(line, page.X + 7.0f, page.Y + 17.0f, 16.0f, 2.2f);
+                        g.FillRectangle(line, page.X + 7.0f, page.Y + 23.0f, 19.0f, 2.2f);
                     }
-                    var pill = new RectangleF(page.X + 3.0f, page.Bottom - 15.0f, page.Width - 6.0f, 11.0f);
-                    r.FillRoundedRect(pill, 3.0f, zip ? Color.FromArgb(255, 196, 144, 46) : Color.FromArgb(255, 214, 58, 64));
-                    r.DrawTextStr(zip ? "ZIP" : (ext.Length > 4 || ext.Length == 0 ? "FILE" : ext), pill, 7.0f, true,
-                        Color.FromArgb(255, 255, 255, 255), mono: true, hAlign: StringAlignment.Center);
+                    var pill = new RectangleF(page.X + 3.0f, page.Bottom - 16.0f, page.Width - 6.0f, 12.5f);
+                    r.FillRoundedRect(pill, 3.5f, palette.BadgeCol);
+                    r.DrawTextStr(cleanExt, pill, cleanExt.Length >= 4 ? 6.6f : 7.4f, true,
+                        Color.White, mono: true, hAlign: StringAlignment.Center);
                     break;
                 }
             }
@@ -3555,6 +3697,7 @@ namespace OpenPixel.UI
                 "netspeed" => WidgetType.NetSpeed,
                 "countdown" => WidgetType.Countdown,
                 "quote" => WidgetType.DailyQuote,
+                "friends" => WidgetType.OnlineFriends,
                 _ => WidgetType.DayClock
             };
 
@@ -3794,6 +3937,25 @@ namespace OpenPixel.UI
                     r.DrawLucideIcon("image", t.X + 26, t.Y + t.Height * 0.5f, 18.0f, theme.TextMuted);
                     r.DrawTextStr("Photos", new RectangleF(t.X + 44, t.Y + 14, t.Width - 52, 18), 11.0f, true, theme.TextPrimary);
                     r.DrawTextStr("Local gallery", new RectangleF(t.X + 44, t.Y + 32, t.Width - 52, 16), 9.0f, false, theme.TextMuted);
+                    break;
+                }
+
+                case "friends":
+                {
+                    OnlineFriendsService.RefreshIfStale(state);
+                    int cnt = state.OnlineFriends.Friends.Count;
+                    r.FillCircle(t.X + 18, t.Y + 20, 4.5f, cnt > 0 ? Color.FromArgb(255, 48, 209, 88) : theme.TextMuted);
+                    r.DrawTextStr($"Friends · {cnt}", new RectangleF(t.X + 28, t.Y + 11, t.Width - 36, 18), 10.6f, true, theme.TextPrimary);
+                    if (cnt > 0)
+                    {
+                        var f0 = state.OnlineFriends.Friends[0];
+                        string line = string.IsNullOrWhiteSpace(f0.Activity) ? $"{f0.Name} · {f0.Platform}" : $"{f0.Name} · {f0.Activity}";
+                        r.DrawTextStr(line, new RectangleF(t.X + 14, t.Y + 33, t.Width - 24, 16), 9.0f, false, theme.TextMuted);
+                    }
+                    else
+                    {
+                        r.DrawTextStr("Discord · Xbox · Steam", new RectangleF(t.X + 14, t.Y + 33, t.Width - 24, 16), 9.0f, false, theme.TextMuted);
+                    }
                     break;
                 }
 

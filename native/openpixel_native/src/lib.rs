@@ -280,3 +280,955 @@ fn find_json_i64(haystack: &[u8], key: &[u8]) -> Option<i64> {
     }
     if digits > 0 { Some(val) } else { None }
 }
+
+/// Fast zero-GC reverse scanner over the tail of an AI agent JSONL transcript
+/// to extract the latest user prompt text (e.g. Antigravity USER_INPUT).
+#[no_mangle]
+pub unsafe extern "C" fn op_extract_jsonl_last_prompt(
+    path_utf8: *const u8,
+    path_len: i32,
+    out_buf: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    use std::io::{Read, Seek, SeekFrom};
+    if path_utf8.is_null() || path_len <= 0 || out_buf.is_null() || out_cap <= 4 {
+        return 0;
+    }
+    let path_bytes = slice::from_raw_parts(path_utf8, path_len as usize);
+    let Ok(path_str) = std::str::from_utf8(path_bytes) else {
+        return 0;
+    };
+    let Ok(mut file) = File::open(path_str) else {
+        return 0;
+    };
+    let Ok(meta) = file.metadata() else {
+        return 0;
+    };
+    let file_len = meta.len();
+    if file_len == 0 {
+        return 0;
+    }
+    let read_len = file_len.min(131_072) as usize;
+    if file.seek(SeekFrom::End(-(read_len as i64))).is_err() {
+        return 0;
+    }
+    let mut buf = vec![0u8; read_len];
+    let Ok(n) = file.read(&mut buf) else {
+        return 0;
+    };
+    let tail = &buf[..n];
+
+    for line in tail.rsplit(|&b| b == b'\n') {
+        if line.len() < 12 {
+            continue;
+        }
+        let is_user = contains_bytes(line, b"\"USER_INPUT\"")
+            || contains_bytes(line, b"\"role\":\"user\"")
+            || contains_bytes(line, b"\"role\": \"user\"")
+            || contains_bytes(line, b"\"type\":\"user\"");
+        if !is_user {
+            continue;
+        }
+        if let Some(raw_val) = extract_json_string(line, b"\"content\"")
+            .or_else(|| extract_json_string(line, b"\"text\""))
+        {
+            let cap = (out_cap as usize).min(raw_val.len());
+            if cap > 0 {
+                let dst = slice::from_raw_parts_mut(out_buf, out_cap as usize);
+                dst[..cap].copy_from_slice(&raw_val[..cap]);
+                return cap as i32;
+            }
+        }
+    }
+    0
+}
+
+#[inline]
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn extract_json_string(haystack: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+    let klen = key.len();
+    if haystack.len() < klen + 4 {
+        return None;
+    }
+    let pos = haystack.windows(klen).position(|w| w == key)?;
+    let mut i = pos + klen;
+    while i < haystack.len() && (haystack[i] == b' ' || haystack[i] == b':' || haystack[i] == b'\t') {
+        i += 1;
+    }
+    if i >= haystack.len() || haystack[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    let mut out = Vec::with_capacity(256);
+    while i < haystack.len() && out.len() < 512 {
+        let b = haystack[i];
+        if b == b'"' {
+            break;
+        }
+        if b == b'\\' && i + 1 < haystack.len() {
+            i += 1;
+            match haystack[i] {
+                b'n' | b'r' | b't' => out.push(b' '),
+                b'"' => out.push(b'"'),
+                b'\\' => out.push(b'\\'),
+                b'/' => out.push(b'/'),
+                other => out.push(other),
+            }
+        } else {
+            out.push(b);
+        }
+        i += 1;
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Native Easy Snap zone layout calculator.
+/// Writes up to `max_zones` rectangles as [x, y, w, h] into `out_rects_xywh` (len >= max_zones * 4).
+/// Presets:
+///   0 = Columns2, 1 = Columns3, 2 = PriorityGrid (25/50/25), 3 = Grid2x2,
+///   4 = Rows2, 5 = LeftMainRightStack, 6 = RightMainLeftStack, 7 = FocusCenter, 8 = Custom
+#[no_mangle]
+pub unsafe extern "C" fn op_easysnap_compute_zones(
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+    preset: i32,
+    gap_px: i32,
+    custom_norm_xywh: *const f32,
+    custom_count: i32,
+    out_rects_xywh: *mut i32,
+    max_zones: i32,
+) -> i32 {
+    if out_rects_xywh.is_null() || max_zones <= 0 || work_w <= 32 || work_h <= 32 {
+        return 0;
+    }
+    let gap = gap_px.clamp(0, 32);
+    let half = gap / 2;
+
+    let mut norm: Vec<[f32; 4]> = Vec::with_capacity(8);
+    if preset == 8 && !custom_norm_xywh.is_null() && custom_count > 0 {
+        let cnt = (custom_count as usize).min(max_zones as usize).min(16);
+        let raw = slice::from_raw_parts(custom_norm_xywh, cnt * 4);
+        for i in 0..cnt {
+            let x = raw[i * 4].clamp(0.0, 0.95);
+            let y = raw[i * 4 + 1].clamp(0.0, 0.95);
+            let w = raw[i * 4 + 2].clamp(0.05, 1.0 - x);
+            let h = raw[i * 4 + 3].clamp(0.05, 1.0 - y);
+            norm.push([x, y, w, h]);
+        }
+    }
+    if norm.is_empty() {
+        match preset {
+            0 => {
+                // Columns 2
+                norm.push([0.0, 0.0, 0.5, 1.0]);
+                norm.push([0.5, 0.0, 0.5, 1.0]);
+            }
+            1 => {
+                // Columns 3
+                norm.push([0.0, 0.0, 1.0 / 3.0, 1.0]);
+                norm.push([1.0 / 3.0, 0.0, 1.0 / 3.0, 1.0]);
+                norm.push([2.0 / 3.0, 0.0, 1.0 / 3.0, 1.0]);
+            }
+            3 => {
+                // Grid 2x2
+                norm.push([0.0, 0.0, 0.5, 0.5]);
+                norm.push([0.5, 0.0, 0.5, 0.5]);
+                norm.push([0.0, 0.5, 0.5, 0.5]);
+                norm.push([0.5, 0.5, 0.5, 0.5]);
+            }
+            4 => {
+                // Rows 2
+                norm.push([0.0, 0.0, 1.0, 0.5]);
+                norm.push([0.0, 0.5, 1.0, 0.5]);
+            }
+            5 => {
+                // Left Main + Right Stack
+                norm.push([0.0, 0.0, 0.60, 1.0]);
+                norm.push([0.60, 0.0, 0.40, 0.5]);
+                norm.push([0.60, 0.5, 0.40, 0.5]);
+            }
+            6 => {
+                // Left Stack + Right Main
+                norm.push([0.0, 0.0, 0.40, 0.5]);
+                norm.push([0.0, 0.5, 0.40, 0.5]);
+                norm.push([0.40, 0.0, 0.60, 1.0]);
+            }
+            7 => {
+                // Focus Center + Side Strips
+                norm.push([0.0, 0.0, 0.16, 1.0]);
+                norm.push([0.16, 0.05, 0.68, 0.90]);
+                norm.push([0.84, 0.0, 0.16, 1.0]);
+            }
+            _ => {
+                // 2 = Priority Grid (PowerToys classic 25 / 50 / 25)
+                norm.push([0.0, 0.0, 0.25, 1.0]);
+                norm.push([0.25, 0.0, 0.50, 1.0]);
+                norm.push([0.75, 0.0, 0.25, 1.0]);
+            }
+        }
+    }
+
+    let count = norm.len().min(max_zones as usize);
+    let out = slice::from_raw_parts_mut(out_rects_xywh, count * 4);
+    let inner_x = work_x + gap;
+    let inner_y = work_y + gap;
+    let inner_w = (work_w - gap * 2).max(32) as f32;
+    let inner_h = (work_h - gap * 2).max(32) as f32;
+
+    for i in 0..count {
+        let [nx, ny, nw, nh] = norm[i];
+        let mut x0 = inner_x + (nx * inner_w).round() as i32;
+        let mut y0 = inner_y + (ny * inner_h).round() as i32;
+        let mut x1 = inner_x + ((nx + nw) * inner_w).round() as i32;
+        let mut y1 = inner_y + ((ny + nh) * inner_h).round() as i32;
+
+        if nx > 0.001 {
+            x0 += half;
+        }
+        if ny > 0.001 {
+            y0 += half;
+        }
+        if nx + nw < 0.999 {
+            x1 -= half;
+        }
+        if ny + nh < 0.999 {
+            y1 -= half;
+        }
+        let rw = (x1 - x0).max(24);
+        let rh = (y1 - y0).max(24);
+        out[i * 4] = x0;
+        out[i * 4 + 1] = y0;
+        out[i * 4 + 2] = rw;
+        out[i * 4 + 3] = rh;
+    }
+    count as i32
+}
+
+/// Fast native cursor hit-testing against Easy Snap zone rects [x, y, w, h].
+#[no_mangle]
+pub unsafe extern "C" fn op_easysnap_hit_test(
+    cursor_x: i32,
+    cursor_y: i32,
+    rects_xywh: *const i32,
+    count: i32,
+) -> i32 {
+    if rects_xywh.is_null() || count <= 0 {
+        return -1;
+    }
+    let rects = slice::from_raw_parts(rects_xywh, (count as usize) * 4);
+    for i in 0..(count as usize) {
+        let x = rects[i * 4];
+        let y = rects[i * 4 + 1];
+        let w = rects[i * 4 + 2];
+        let h = rects[i * 4 + 3];
+        if cursor_x >= x && cursor_x <= x + w && cursor_y >= y && cursor_y <= y + h {
+            return i as i32;
+        }
+    }
+    // Magnetic fallback within 14px of a zone gap so dragging over a divider still picks the nearest zone
+    let mut best_idx: i32 = -1;
+    let mut best_dist: i64 = 14 * 14;
+    for i in 0..(count as usize) {
+        let x0 = rects[i * 4];
+        let y0 = rects[i * 4 + 1];
+        let x1 = x0 + rects[i * 4 + 2];
+        let y1 = y0 + rects[i * 4 + 3];
+        let dx = if cursor_x < x0 { x0 - cursor_x } else if cursor_x > x1 { cursor_x - x1 } else { 0 } as i64;
+        let dy = if cursor_y < y0 { y0 - cursor_y } else if cursor_y > y1 { cursor_y - y1 } else { 0 } as i64;
+        let d2 = dx * dx + dy * dy;
+        if d2 <= best_dist {
+            best_dist = d2;
+            best_idx = i as i32;
+        }
+    }
+    best_idx
+}
+
+// ============================================================================
+// Quick Start Native Rust Engine (Raycast-speed App Indexer, Fuzzy Ranker & Math/Unit Eval)
+// ============================================================================
+
+/// Walks Windows Start Menu & Desktop natively in Rust and writes `Name\tFullPath\n` lines.
+/// Returns byte length written (0 if buffer too small or no entries).
+#[no_mangle]
+pub unsafe extern "C" fn op_qs_scan_start_menu(out_buf: *mut u8, out_cap: i32) -> i32 {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    if out_buf.is_null() || out_cap <= 64 {
+        return 0;
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(pd) = std::env::var("PROGRAMDATA") {
+        roots.push(Path::new(&pd).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+    }
+    if let Ok(ad) = std::env::var("APPDATA") {
+        roots.push(Path::new(&ad).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        roots.push(Path::new(&up).join("Desktop"));
+    }
+
+    let mut seen: HashSet<String> = HashSet::with_capacity(256);
+    let mut out = String::with_capacity(32 * 1024);
+
+    fn walk_dir(dir: &Path, depth: usize, seen: &mut HashSet<String>, out: &mut String, max_bytes: usize) {
+        if depth > 4 || out.len() >= max_bytes {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return; };
+        for entry in rd.flatten() {
+            if out.len() >= max_bytes {
+                break;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                walk_dir(&path, depth + 1, seen, out, max_bytes);
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else { continue; };
+            let ext_l = ext.to_ascii_lowercase();
+            if ext_l != "lnk" && ext_l != "exe" && ext_l != "url" {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue; };
+            let name = stem.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let low = name.to_ascii_lowercase();
+            if low.contains("uninstall") || low.contains("readme") || low.contains("license")
+                || low.contains("release notes") || low.contains("help") || low.contains("documentation")
+                || low.starts_with("visit ") || low.starts_with("website")
+            {
+                continue;
+            }
+            if !seen.insert(low) {
+                continue;
+            }
+            if let Some(full) = path.to_str() {
+                let line_len = name.len() + 1 + full.len() + 1;
+                if out.len() + line_len < max_bytes {
+                    out.push_str(name);
+                    out.push('\t');
+                    out.push_str(full);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
+    let cap = (out_cap as usize).saturating_sub(1);
+    for r in &roots {
+        if r.exists() {
+            walk_dir(r, 0, &mut seen, &mut out, cap);
+        }
+    }
+
+    let bytes = out.as_bytes();
+    let copy_len = bytes.len().min(cap);
+    if copy_len > 0 {
+        let dst = slice::from_raw_parts_mut(out_buf, out_cap as usize);
+        dst[..copy_len].copy_from_slice(&bytes[..copy_len]);
+    }
+    copy_len as i32
+}
+
+/// Raycast-grade fuzzy subsequence + word-boundary + frecency scorer in native Rust.
+/// `items_utf8`: newline-separated `Title\tSubtitle\tKeywords\tBoostInt` lines.
+/// Writes top `max_results` indices into `out_indices` and scores into `out_scores`.
+#[no_mangle]
+pub unsafe extern "C" fn op_qs_fuzzy_rank(
+    query_utf8: *const u8,
+    query_len: i32,
+    items_utf8: *const u8,
+    items_len: i32,
+    out_indices: *mut i32,
+    out_scores: *mut i32,
+    max_results: i32,
+) -> i32 {
+    if items_utf8.is_null() || items_len <= 0 || out_indices.is_null() || max_results <= 0 {
+        return 0;
+    }
+    let items_str = match std::str::from_utf8(slice::from_raw_parts(items_utf8, items_len as usize)) {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let query_str = if !query_utf8.is_null() && query_len > 0 {
+        std::str::from_utf8(slice::from_raw_parts(query_utf8, query_len as usize))
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let qb = query_str.as_bytes();
+
+    let mut ranked: Vec<(i32, i32)> = Vec::with_capacity(128);
+    for (idx, line) in items_str.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let title = parts.next().unwrap_or("");
+        let subtitle = parts.next().unwrap_or("");
+        let keywords = parts.next().unwrap_or("");
+        let boost: i32 = parts.next().and_then(|b| b.trim().parse().ok()).unwrap_or(0);
+
+        if qb.is_empty() {
+            ranked.push((idx as i32, 1000 + boost));
+            continue;
+        }
+
+        let s_title = fuzzy_score_field(qb, title.as_bytes());
+        let s_sub = fuzzy_score_field(qb, subtitle.as_bytes()) / 2;
+        let s_kw = fuzzy_score_field(qb, keywords.as_bytes()) * 3 / 4;
+        let best = s_title.max(s_sub).max(s_kw);
+        if best > 0 {
+            ranked.push((idx as i32, best + boost));
+        }
+    }
+
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let count = ranked.len().min(max_results as usize);
+    let dst_idx = slice::from_raw_parts_mut(out_indices, max_results as usize);
+    let mut dst_sc = if !out_scores.is_null() {
+        Some(slice::from_raw_parts_mut(out_scores, max_results as usize))
+    } else {
+        None
+    };
+
+    for i in 0..count {
+        dst_idx[i] = ranked[i].0;
+        if let Some(ref mut sc) = dst_sc {
+            sc[i] = ranked[i].1;
+        }
+    }
+    count as i32
+}
+
+#[inline]
+fn fuzzy_score_field(q: &[u8], raw_text: &[u8]) -> i32 {
+    if q.is_empty() || raw_text.is_empty() {
+        return 0;
+    }
+    // Lowercase ASCII copy on stack/vec
+    let mut text = Vec::with_capacity(raw_text.len());
+    for &b in raw_text {
+        text.push(b.to_ascii_lowercase());
+    }
+
+    // Exact prefix or substring check first
+    if text == q {
+        return 500;
+    }
+    if text.starts_with(q) {
+        return 340 - ((text.len().saturating_sub(q.len())).min(60) as i32);
+    }
+
+    let mut qi = 0usize;
+    let mut score: i32 = 0;
+    let mut streak: i32 = 0;
+    let mut first_match: Option<usize> = None;
+
+    for (ti, &tb) in text.iter().enumerate() {
+        if qi < q.len() && tb == q[qi] {
+            if first_match.is_none() {
+                first_match = Some(ti);
+            }
+            score += 18;
+            if streak > 0 {
+                score += 24 + (streak.min(4) * 6);
+            }
+            streak += 1;
+            // Word boundary or CamelCase bonus
+            let is_boundary = ti == 0
+                || matches!(raw_text[ti - 1], b' ' | b'-' | b'_' | b'.' | b'/' | b'\\')
+                || (raw_text[ti].is_ascii_uppercase() && raw_text[ti - 1].is_ascii_lowercase());
+            if is_boundary {
+                score += 42;
+            }
+            qi += 1;
+            if qi == q.len() {
+                break;
+            }
+        } else {
+            streak = 0;
+        }
+    }
+
+    if qi < q.len() {
+        return 0;
+    }
+    // Substring bonus
+    if text.windows(q.len()).any(|w| w == q) {
+        score += 85;
+    }
+    // Early-match preference
+    if let Some(fm) = first_match {
+        score -= (fm.min(30) as i32) * 2;
+    }
+    score.max(1)
+}
+
+/// Instant native calculator & unit converter for Quick Start (Raycast Calculator parity).
+/// Returns 1 if expression evaluated, 0 otherwise.
+#[no_mangle]
+pub unsafe extern "C" fn op_qs_eval_expr(
+    expr_utf8: *const u8,
+    expr_len: i32,
+    out_result: *mut u8,
+    res_cap: i32,
+    out_label: *mut u8,
+    label_cap: i32,
+) -> i32 {
+    if expr_utf8.is_null() || expr_len <= 0 || out_result.is_null() || res_cap <= 8 {
+        return 0;
+    }
+    let Ok(raw) = std::str::from_utf8(slice::from_raw_parts(expr_utf8, expr_len as usize)) else {
+        return 0;
+    };
+    let s = raw.trim();
+    if s.len() < 2 {
+        return 0;
+    }
+
+    // 1. Try natural-language unit conversion first (e.g. "72 f to c", "5 km in mi", "1024 mb to gb")
+    if let Some((res_str, lbl_str)) = try_eval_unit_conversion(s) {
+        write_c_str(out_result, res_cap, &res_str);
+        write_c_str(out_label, label_cap, &lbl_str);
+        return 1;
+    }
+
+    // 2. Try hex literal conversion (e.g. "0xff" -> "255")
+    if (s.starts_with("0x") || s.starts_with("0X")) && s.len() > 2 && s.len() <= 18 {
+        if let Ok(v) = u64::from_str_radix(&s[2..], 16) {
+            let formatted = format_number_commas(v as f64);
+            write_c_str(out_result, res_cap, &formatted);
+            write_c_str(out_label, label_cap, "Hexadecimal to Decimal");
+            return 1;
+        }
+    }
+
+    // 3. Require at least one operator or math function so plain numbers like "2026" don't pop calculator
+    let has_op = s.bytes().any(|b| matches!(b, b'+' | b'-' | b'*' | b'/' | b'^' | b'%' | b'('))
+        || s.to_ascii_lowercase().starts_with("sqrt")
+        || s.to_ascii_lowercase().starts_with("sin")
+        || s.to_ascii_lowercase().starts_with("cos")
+        || s.to_ascii_lowercase().starts_with("tan")
+        || s.to_ascii_lowercase().starts_with("log")
+        || s.to_ascii_lowercase().starts_with("ln")
+        || s.to_ascii_lowercase().starts_with("abs");
+    if !has_op {
+        return 0;
+    }
+
+    let mut parser = MathParser::new(s);
+    if let Some(val) = parser.parse_expr() {
+        parser.skip_ws();
+        if parser.pos == parser.bytes.len() && val.is_finite() {
+            let formatted = format_number_commas(val);
+            write_c_str(out_result, res_cap, &formatted);
+            write_c_str(out_label, label_cap, "Calculator");
+            return 1;
+        }
+    }
+    0
+}
+
+unsafe fn write_c_str(dst: *mut u8, cap: i32, s: &str) {
+    if dst.is_null() || cap <= 1 {
+        return;
+    }
+    let bytes = s.as_bytes();
+    let n = bytes.len().min((cap as usize) - 1);
+    let out = slice::from_raw_parts_mut(dst, cap as usize);
+    out[..n].copy_from_slice(&bytes[..n]);
+    out[n] = 0;
+}
+
+fn format_number_commas(val: f64) -> String {
+    let rounded = if (val - val.round()).abs() < 1e-9 && val.abs() < 1e15 {
+        format!("{:.0}", val.round())
+    } else {
+        let mut s = format!("{:.6}", val);
+        while s.contains('.') && s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+        s
+    };
+    let (neg, rest) = if let Some(r) = rounded.strip_prefix('-') {
+        (true, r)
+    } else {
+        (false, rounded.as_str())
+    };
+    let (int_part, frac_part) = match rest.find('.') {
+        Some(dot) => (&rest[..dot], Some(&rest[dot..])),
+        None => (rest, None),
+    };
+    let mut with_commas = String::with_capacity(rest.len() + 8);
+    if neg {
+        with_commas.push('-');
+    }
+    let len = int_part.len();
+    for (i, ch) in int_part.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            with_commas.push(',');
+        }
+        with_commas.push(ch);
+    }
+    if let Some(fp) = frac_part {
+        with_commas.push_str(fp);
+    }
+    with_commas
+}
+
+fn try_eval_unit_conversion(raw: &str) -> Option<(String, String)> {
+    let lower = raw.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    if tokens.len() < 3 || tokens.len() > 4 {
+        return None;
+    }
+    let (num_str, from_u, to_u) = if tokens.len() == 4 && (tokens[2] == "to" || tokens[2] == "in") {
+        (tokens[0], tokens[1], tokens[3])
+    } else if tokens.len() == 3 && (tokens[1] == "to" || tokens[1] == "in") {
+        // e.g. "72f to c"
+        let split_at = tokens[0].find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')?;
+        (&tokens[0][..split_at], &tokens[0][split_at..], tokens[2])
+    } else {
+        return None;
+    };
+    let v: f64 = num_str.parse().ok()?;
+    let (res, suffix, label) = match (from_u, to_u) {
+        ("f" | "fahrenheit", "c" | "celsius") => ((v - 32.0) * 5.0 / 9.0, "°C", "Temperature"),
+        ("c" | "celsius", "f" | "fahrenheit") => (v * 9.0 / 5.0 + 32.0, "°F", "Temperature"),
+        ("c" | "celsius", "k" | "kelvin") => (v + 273.15, "K", "Temperature"),
+        ("k" | "kelvin", "c" | "celsius") => (v - 273.15, "°C", "Temperature"),
+        ("km", "mi" | "miles") => (v * 0.621371, "mi", "Length"),
+        ("mi" | "miles", "km") => (v * 1.60934, "km", "Length"),
+        ("m" | "meters", "ft" | "feet") => (v * 3.28084, "ft", "Length"),
+        ("ft" | "feet", "m" | "meters") => (v * 0.3048, "m", "Length"),
+        ("cm", "in" | "inches") => (v / 2.54, "in", "Length"),
+        ("in" | "inches", "cm") => (v * 2.54, "cm", "Length"),
+        ("kg", "lb" | "lbs") => (v * 2.20462, "lb", "Weight"),
+        ("lb" | "lbs", "kg") => (v * 0.453592, "kg", "Weight"),
+        ("oz", "g") => (v * 28.3495, "g", "Weight"),
+        ("g", "oz") => (v / 28.3495, "oz", "Weight"),
+        ("kb", "mb") => (v / 1024.0, "MB", "Data Size"),
+        ("mb", "kb") => (v * 1024.0, "KB", "Data Size"),
+        ("mb", "gb") => (v / 1024.0, "GB", "Data Size"),
+        ("gb", "mb") => (v * 1024.0, "MB", "Data Size"),
+        ("gb", "tb") => (v / 1024.0, "TB", "Data Size"),
+        ("tb", "gb") => (v * 1024.0, "GB", "Data Size"),
+        ("hr" | "hrs" | "hours", "min" | "mins") => (v * 60.0, "min", "Time"),
+        ("min" | "mins", "hr" | "hrs" | "hours") => (v / 60.0, "hr", "Time"),
+        ("day" | "days", "hr" | "hrs" | "hours") => (v * 24.0, "hr", "Time"),
+        ("min" | "mins", "sec" | "s") => (v * 60.0, "sec", "Time"),
+        _ => return None,
+    };
+    let fmt = format!("{} {}", format_number_commas((res * 100.0).round() / 100.0), suffix);
+    Some((fmt, label.to_string()))
+}
+
+struct MathParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> MathParser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self { bytes: s.as_bytes(), pos: 0 }
+    }
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+    fn parse_expr(&mut self) -> Option<f64> {
+        let mut lhs = self.parse_term()?;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            match self.bytes[self.pos] {
+                b'+' => { self.pos += 1; lhs += self.parse_term()?; }
+                b'-' => { self.pos += 1; lhs -= self.parse_term()?; }
+                _ => break,
+            }
+        }
+        Some(lhs)
+    }
+    fn parse_term(&mut self) -> Option<f64> {
+        let mut lhs = self.parse_power()?;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            match self.bytes[self.pos] {
+                b'*' => { self.pos += 1; lhs *= self.parse_power()?; }
+                b'/' => {
+                    self.pos += 1;
+                    let r = self.parse_power()?;
+                    if r == 0.0 { return None; }
+                    lhs /= r;
+                }
+                b'%' => {
+                    self.pos += 1;
+                    let r = self.parse_power()?;
+                    if r == 0.0 { return None; }
+                    lhs %= r;
+                }
+                _ => break,
+            }
+        }
+        Some(lhs)
+    }
+    fn parse_power(&mut self) -> Option<f64> {
+        let base = self.parse_unary()?;
+        self.skip_ws();
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'^' {
+            self.pos += 1;
+            let exp = self.parse_power()?;
+            return Some(base.powf(exp));
+        }
+        Some(base)
+    }
+    fn parse_unary(&mut self) -> Option<f64> {
+        self.skip_ws();
+        if self.pos < self.bytes.len() {
+            if self.bytes[self.pos] == b'-' {
+                self.pos += 1;
+                return Some(-self.parse_unary()?);
+            }
+            if self.bytes[self.pos] == b'+' {
+                self.pos += 1;
+                return self.parse_unary();
+            }
+        }
+        self.parse_primary()
+    }
+    fn parse_primary(&mut self) -> Option<f64> {
+        self.skip_ws();
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        if self.bytes[self.pos] == b'(' {
+            self.pos += 1;
+            let v = self.parse_expr()?;
+            self.skip_ws();
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b')' {
+                self.pos += 1;
+                return Some(v);
+            }
+            return None;
+        }
+        if self.bytes[self.pos].is_ascii_alphabetic() {
+            let start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+                self.pos += 1;
+            }
+            let ident = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?.to_ascii_lowercase();
+            if ident == "pi" { return Some(std::f64::consts::PI); }
+            if ident == "e" { return Some(std::f64::consts::E); }
+            self.skip_ws();
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'(' {
+                self.pos += 1;
+                let arg = self.parse_expr()?;
+                self.skip_ws();
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b')' {
+                    self.pos += 1;
+                    return match ident.as_str() {
+                        "sqrt" => Some(arg.sqrt()),
+                        "sin" => Some(arg.to_radians().sin()),
+                        "cos" => Some(arg.to_radians().cos()),
+                        "tan" => Some(arg.to_radians().tan()),
+                        "abs" => Some(arg.abs()),
+                        "log" => Some(arg.log10()),
+                        "ln" => Some(arg.ln()),
+                        _ => None,
+                    };
+                }
+            }
+            return None;
+        }
+        let start = self.pos;
+        let mut saw_dot = false;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_digit() {
+                self.pos += 1;
+            } else if b == b'.' && !saw_dot {
+                saw_dot = true;
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return None;
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos]).ok()?.parse::<f64>().ok()
+    }
+}
+
+// ============================================================================
+// Quick Look Native Rust Engine (macOS Spacebar Preview) & GTA Radial Wheel
+// ============================================================================
+
+/// Classifies a file extension (without leading dot, UTF-8) for Quick Look preview:
+///   0 = Unsupported (e.g. .iso, .apk, .exe, .msi, .dll, .zip, .rar, .7z)
+///   1 = Image (png, jpg, jpeg, webp, bmp, gif, ico, tif, tiff)
+///   2 = Video (mp4, mkv, mov, webm, avi, wmv, m4v)
+///   3 = Text / Code (txt, md, json, xml, csv, log, cs, rs, py, js, ts, html, css, yaml, yml, toml, ini, sh, ps1, c, h, cpp, java)
+///   4 = Audio (mp3, wav, flac, m4a, ogg, aac)
+///   5 = PDF (pdf)
+#[no_mangle]
+pub unsafe extern "C" fn op_ql_classify_ext(ext_utf8: *const u8, ext_len: i32) -> i32 {
+    if ext_utf8.is_null() || ext_len <= 0 || ext_len > 16 {
+        return 0;
+    }
+    let Ok(raw) = std::str::from_utf8(slice::from_raw_parts(ext_utf8, ext_len as usize)) else {
+        return 0;
+    };
+    let e = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+    match e.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico" | "tif" | "tiff" => 1,
+        "mp4" | "mkv" | "mov" | "webm" | "avi" | "wmv" | "m4v" | "flv" | "m2ts"
+        | "mpg" | "mpeg" | "3gp" | "ogv" | "asf" => 2,
+        "txt" | "md" | "markdown" | "json" | "xml" | "csv" | "log" | "ini" | "cfg" | "toml"
+        | "yaml" | "yml" | "cs" | "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "html" | "htm"
+        | "css" | "scss" | "c" | "h" | "cpp" | "hpp" | "java" | "kt" | "go" | "sh" | "ps1"
+        | "bat" | "cmd" | "sql" | "svg" => 3,
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" => 4,
+        "pdf" => 5,
+        _ => 0,
+    }
+}
+
+/// Fast zero-GC Rust text preview reader (reads up to 16KB, rejects binary files with NUL bytes).
+#[no_mangle]
+pub unsafe extern "C" fn op_ql_read_text_preview(
+    path_utf8: *const u8,
+    path_len: i32,
+    out_buf: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    use std::io::Read;
+    if path_utf8.is_null() || path_len <= 0 || out_buf.is_null() || out_cap <= 16 {
+        return 0;
+    }
+    let Ok(path_str) = std::str::from_utf8(slice::from_raw_parts(path_utf8, path_len as usize)) else {
+        return 0;
+    };
+    let Ok(mut f) = File::open(path_str) else { return 0; };
+    let cap = (out_cap as usize).min(16384);
+    let mut raw = vec![0u8; cap];
+    let Ok(n) = f.read(&mut raw) else { return 0; };
+    if n == 0 {
+        return 0;
+    }
+    // Reject binary files containing NUL bytes
+    if raw[..n].contains(&0u8) {
+        return 0;
+    }
+    let text = String::from_utf8_lossy(&raw[..n]);
+    let clean = text.replace("\r\n", "\n").replace('\r', "\n");
+    let bytes = clean.as_bytes();
+    let copy_len = bytes.len().min((out_cap as usize) - 1);
+    let dst = slice::from_raw_parts_mut(out_buf, out_cap as usize);
+    dst[..copy_len].copy_from_slice(&bytes[..copy_len]);
+    dst[copy_len] = 0;
+    copy_len as i32
+}
+
+/// Exact aspect-ratio fit for Quick Look preview window.
+#[no_mangle]
+pub unsafe extern "C" fn op_ql_fit_aspect(
+    src_w: i32,
+    src_h: i32,
+    max_w: i32,
+    max_h: i32,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> i32 {
+    if src_w <= 0 || src_h <= 0 || max_w <= 64 || max_h <= 64 || out_w.is_null() || out_h.is_null() {
+        return 0;
+    }
+    let sw = src_w as f32;
+    let sh = src_h as f32;
+    let scale = (max_w as f32 / sw).min(max_h as f32 / sh).min(1.0);
+    *out_w = (sw * scale).round().max(180.0) as i32;
+    *out_h = (sh * scale).round().max(120.0) as i32;
+    1
+}
+
+/// Native Rust GTA-style Radial Wheel polar hit-tester.
+/// Returns hovered slice index (0..slice_count-1) or -1 if in center cancel hub / outside.
+#[no_mangle]
+pub extern "C" fn op_radial_hit_test(
+    dx: f32,
+    dy: f32,
+    inner_r: f32,
+    outer_r: f32,
+    slice_count: i32,
+) -> i32 {
+    if slice_count <= 0 {
+        return -1;
+    }
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist < inner_r || dist > outer_r {
+        return -1;
+    }
+    let mut angle = dy.atan2(dx).to_degrees() + 90.0;
+    if angle < 0.0 {
+        angle += 360.0;
+    }
+    let n = slice_count as f32;
+    let slice_span = if slice_count <= 4 { (360.0 / n).min(78.0) } else { 360.0 / n };
+    let total_arc = slice_span * n;
+    let start_base = -total_arc * 0.5;
+    let rel = if angle > 180.0 { angle - 360.0 } else { angle };
+    if rel < start_base || rel > start_base + total_arc {
+        return -1;
+    }
+    (((rel - start_base) / slice_span) as i32).clamp(0, slice_count - 1)
+}
+
+/// Native Rust batch exponential spring stepper for GTA Radial Wheel open + slice pop animations.
+#[no_mangle]
+pub unsafe extern "C" fn op_radial_step_springs(
+    dt: f32,
+    open_anim: *mut f32,
+    wedge_pops: *mut f32,
+    count: i32,
+    hovered_idx: i32,
+) -> i32 {
+    if open_anim.is_null() || dt <= 0.0 {
+        return 0;
+    }
+    let k = 1.0 - (-20.0 * dt.clamp(0.001, 0.05)).exp();
+    *open_anim += (1.0 - *open_anim) * k;
+    if !wedge_pops.is_null() && count > 0 {
+        let pops = slice::from_raw_parts_mut(wedge_pops, count as usize);
+        for (i, p) in pops.iter_mut().enumerate() {
+            let target = if (i as i32) == hovered_idx { 1.0 } else { 0.0 };
+            *p += (target - *p) * k;
+        }
+    }
+    1
+}

@@ -31,6 +31,7 @@ namespace OpenPixel.UI
         private int _hoveredIndex = -1;
         private float _openAnim = 0.0f;
         private float[] _wedgePop = Array.Empty<float>();
+        private Bitmap _cachedGlassBmp;
         private long _lastTickMs;
         private bool _isDemoPreview;
 
@@ -39,6 +40,7 @@ namespace OpenPixel.UI
         public RadialFileConverterForm(GlobalAppState state)
         {
             _state = state;
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -90,6 +92,7 @@ namespace OpenPixel.UI
             int x = Math.Clamp(cursor.X - Width / 2, mon.Left + 8, Math.Max(mon.Left + 8, mon.Right - Width - 8));
             int y = Math.Clamp(cursor.Y - Height / 2, mon.Top + 8, Math.Max(mon.Top + 8, mon.Bottom - Height - 8));
             Location = new Point(x, y);
+            CaptureGlassBackdropOnce();
 
             if (!Visible) Show();
             WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
@@ -151,6 +154,53 @@ namespace OpenPixel.UI
             }
         }
 
+        private void CaptureGlassBackdropOnce()
+        {
+            try { _cachedGlassBmp?.Dispose(); } catch { }
+            _cachedGlassBmp = null;
+
+            var surface = _state.Settings.Theme;
+            var theme = _state.CurrentTheme;
+            bool isGlass = theme.IsGlass || surface == SurfaceTheme.Acrylic || surface == SurfaceTheme.CandyGlass;
+            if (!isGlass) return;
+
+            try
+            {
+                int w = Math.Max(4, Width);
+                int h = Math.Max(4, Height);
+                using var srcBmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var sg = Graphics.FromImage(srcBmp))
+                {
+                    sg.CopyFromScreen(Location.X, Location.Y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                }
+
+                var dstBmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                Color tint = surface == SurfaceTheme.CandyGlass
+                    ? Color.FromArgb(118, 178, 56, 134)
+                    : surface == SurfaceTheme.Acrylic
+                        ? Color.FromArgb(128, 22, 26, 36)
+                        : Color.FromArgb(88, 20, 24, 34);
+                float radius = Math.Clamp(_state.Settings.GlassBlurRadius, 12.0f, 34.0f);
+
+                var sData = srcBmp.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                var dData = dstBmp.LockBits(new Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                bool nativeOk = false;
+                try
+                {
+                    nativeOk = RustNativeBridge.TryGlassBlurAndTint(sData.Scan0, dData.Scan0, w, h, radius, tint);
+                }
+                finally
+                {
+                    srcBmp.UnlockBits(sData);
+                    dstBmp.UnlockBits(dData);
+                }
+
+                if (nativeOk) _cachedGlassBmp = dstBmp;
+                else dstBmp.Dispose();
+            }
+            catch { }
+        }
+
         private void UpdateHoverFromCursor()
         {
             if (_formats.Length == 0) { _hoveredIndex = -1; return; }
@@ -159,30 +209,7 @@ namespace OpenPixel.UI
             float ly = pt.Y / _dpiScale;
             float cx = LogicalSize * 0.5f;
             float cy = LogicalSize * 0.5f;
-            float dx = lx - cx;
-            float dy = ly - cy;
-            float dist = MathF.Sqrt(dx * dx + dy * dy);
-            if (dist < 46.0f || dist > 175.0f)
-            {
-                _hoveredIndex = -1;
-                return;
-            }
-
-            // Angle in degrees, 0 at top (-90 deg), clockwise
-            float angle = MathF.Atan2(dy, dx) * (180.0f / MathF.PI) + 90.0f;
-            if (angle < 0.0f) angle += 360.0f;
-            int n = _formats.Length;
-            float sliceSpan = n <= 4 ? Math.Min(78.0f, 360.0f / n) : (360.0f / n);
-            float totalArc = sliceSpan * n;
-            float startBase = -totalArc * 0.5f; // centered around top (0 deg)
-            // Convert angle to [-180, 180]
-            float rel = angle > 180.0f ? angle - 360.0f : angle;
-            if (rel < startBase || rel > startBase + totalArc)
-            {
-                _hoveredIndex = -1;
-                return;
-            }
-            _hoveredIndex = Math.Clamp((int)((rel - startBase) / sliceSpan), 0, n - 1);
+            _hoveredIndex = RustNativeBridge.RadialHitTest(lx - cx, ly - cy, 46.0f, 175.0f, _formats.Length);
         }
 
         private void StepAndRender()
@@ -193,13 +220,7 @@ namespace OpenPixel.UI
             _lastTickMs = now;
 
             UpdateHoverFromCursor();
-            float k = 1.0f - MathF.Exp(-18.0f * dt);
-            _openAnim += (1.0f - _openAnim) * k;
-            for (int i = 0; i < _wedgePop.Length; i++)
-            {
-                float target = (i == _hoveredIndex) ? 1.0f : 0.0f;
-                _wedgePop[i] += (target - _wedgePop[i]) * k;
-            }
+            RustNativeBridge.RadialStepSprings(dt, ref _openAnim, _wedgePop, _hoveredIndex);
             RenderFrame();
         }
 
@@ -251,27 +272,33 @@ namespace OpenPixel.UI
                 path.AddArc(-rIn, -rIn, rIn * 2, rIn * 2, startDeg + arcDeg, -arcDeg);
                 path.CloseFigure();
 
-                if (isGlass)
+                if (isGlass && _cachedGlassBmp != null)
                 {
                     var st = g.Save();
                     g.SetClip(path, CombineMode.Intersect);
-                    _renderer.RenderBlurBackdrop(Bounds, -cx, -cy, LogicalSize, LogicalSize,
-                        MathF.Max(14.0f, _state.Settings.GlassBlurRadius), baseFill);
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                    g.DrawImage(_cachedGlassBmp, -cx, -cy, LogicalSize, LogicalSize);
+                    using var sheen = new LinearGradientBrush(
+                        new RectangleF(-rOut, -rOut, rOut * 2, rOut * 2),
+                        Color.FromArgb(62, 255, 255, 255),
+                        Color.FromArgb(14, 255, 255, 255),
+                        55.0f);
+                    g.FillPath(sheen, path);
                     g.Restore(st);
                 }
 
                 Color fill = pop > 0.05f
-                    ? Color.FromArgb((int)(210 + 38 * pop),
-                        (int)(baseFill.R + (theme.Accent.R - baseFill.R) * pop * 0.82f),
-                        (int)(baseFill.G + (theme.Accent.G - baseFill.G) * pop * 0.82f),
-                        (int)(baseFill.B + (theme.Accent.B - baseFill.B) * pop * 0.82f))
-                    : (isGlass ? Color.FromArgb(84, baseFill.R, baseFill.G, baseFill.B) : baseFill);
+                    ? Color.FromArgb((int)(168 + 64 * pop),
+                        (int)(baseFill.R + (theme.Accent.R - baseFill.R) * pop * 0.85f),
+                        (int)(baseFill.G + (theme.Accent.G - baseFill.G) * pop * 0.85f),
+                        (int)(baseFill.B + (theme.Accent.B - baseFill.B) * pop * 0.85f))
+                    : (isGlass ? Color.FromArgb(46, baseFill.R, baseFill.G, baseFill.B) : baseFill);
                 using (var br = new SolidBrush(fill)) g.FillPath(br, path);
 
                 Color edge = pop > 0.05f
-                    ? Color.FromArgb((int)(150 + 105 * pop), theme.Accent.R, theme.Accent.G, theme.Accent.B)
-                    : baseEdge;
-                using (var pen = new Pen(edge, pop > 0.05f ? 1.8f : 1.0f)) g.DrawPath(pen, path);
+                    ? Color.FromArgb((int)(175 + 80 * pop), Math.Min(255, theme.Accent.R + 40), Math.Min(255, theme.Accent.G + 40), Math.Min(255, theme.Accent.B + 40))
+                    : (isGlass ? Color.FromArgb(118, 255, 255, 255) : baseEdge);
+                using (var pen = new Pen(edge, pop > 0.05f ? 2.0f : 1.15f)) g.DrawPath(pen, path);
 
                 float labelR = (rIn + rOut) * 0.5f;
                 float lx = MathF.Cos(midRad) * labelR;
@@ -283,21 +310,27 @@ namespace OpenPixel.UI
                     true, textCol, mono: true, hAlign: StringAlignment.Center);
             }
 
-            // Center hub matching the active notch theme
+            // Center hub matching the active Liquid Glass / notch theme (reuses cached Rust glass!)
             using (var hubPath = new GraphicsPath())
             {
-                hubPath.AddEllipse(-(innerR - 4), -(innerR - 4), (innerR - 4) * 2, (innerR - 4) * 2);
-                if (isGlass)
+                float hubR = innerR - 4;
+                hubPath.AddEllipse(-hubR, -hubR, hubR * 2, hubR * 2);
+                if (isGlass && _cachedGlassBmp != null)
                 {
                     var st = g.Save();
                     g.SetClip(hubPath, CombineMode.Intersect);
-                    _renderer.RenderBlurBackdrop(Bounds, -cx, -cy, LogicalSize, LogicalSize,
-                        MathF.Max(14.0f, _state.Settings.GlassBlurRadius), baseFill);
+                    g.DrawImage(_cachedGlassBmp, -cx, -cy, LogicalSize, LogicalSize);
+                    using var hubSheen = new LinearGradientBrush(
+                        new RectangleF(-hubR, -hubR, hubR * 2, hubR * 2),
+                        Color.FromArgb(72, 255, 255, 255),
+                        Color.FromArgb(12, 255, 255, 255),
+                        60.0f);
+                    g.FillPath(hubSheen, hubPath);
                     g.Restore(st);
                 }
-                using var hubBrush = new SolidBrush(isGlass ? Color.FromArgb(140, baseFill.R, baseFill.G, baseFill.B) : baseFill);
+                using var hubBrush = new SolidBrush(isGlass ? Color.FromArgb(92, baseFill.R, baseFill.G, baseFill.B) : baseFill);
                 g.FillPath(hubBrush, hubPath);
-                using var hubPen = new Pen(baseEdge, 1.2f);
+                using var hubPen = new Pen(isGlass ? Color.FromArgb(135, 255, 255, 255) : baseEdge, 1.3f);
                 g.DrawPath(hubPen, hubPath);
             }
 
@@ -326,6 +359,7 @@ namespace OpenPixel.UI
         {
             if (disposing)
             {
+                _cachedGlassBmp?.Dispose();
                 _timer.Dispose();
                 _renderer.Dispose();
             }
@@ -373,15 +407,38 @@ namespace OpenPixel.UI
         private readonly GlobalAppState _state;
         private readonly Control _uiMarshal;
         private readonly RadialFileConverterForm _wheel;
+        private readonly QuickLookPreviewForm _quickLook;
         private readonly LowLevelKeyboardProc _proc;
         private IntPtr _hookId = IntPtr.Zero;
         private bool _holdingTrigger;
+        private bool _spaceDown;
+        private long _lastSpaceToggleMs;
 
-        public RadialConverterHook(GlobalAppState state, Control uiMarshal, RadialFileConverterForm wheel)
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public int flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public Rectangle rcCaret;
+        }
+
+        public RadialConverterHook(GlobalAppState state, Control uiMarshal, RadialFileConverterForm wheel, QuickLookPreviewForm quickLook = null)
         {
             _state = state;
             _uiMarshal = uiMarshal;
             _wheel = wheel;
+            _quickLook = quickLook;
             _proc = HookCallback;
             try
             {
@@ -394,7 +451,7 @@ namespace OpenPixel.UI
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && _state.Settings.RadialConverterEnabled)
+            if (nCode >= 0)
             {
                 int msg = wParam.ToInt32();
                 bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
@@ -402,27 +459,69 @@ namespace OpenPixel.UI
                 if (isDown || isUp)
                 {
                     var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-                    if (isDown && kb.vkCode == (uint)Keys.Escape && _holdingTrigger)
+
+                    // macOS Quick Look: Spacebar over a supported file in File Explorer or Desktop
+                    // Independent of RadialConverterEnabled, with key-repeat guard so holding Space doesn't flicker!
+                    if (kb.vkCode == (uint)Keys.Space && _quickLook != null && _state.Settings.QuickLookEnabled)
                     {
-                        _holdingTrigger = false;
-                        MarshalToUi(() => _wheel.CancelAndClose());
-                    }
-                    else if (MatchesTrigger(kb, isDown))
-                    {
-                        if (isDown && !_holdingTrigger)
+                        if (isUp)
                         {
-                            _holdingTrigger = true;
-                            MarshalToUi(() =>
-                            {
-                                string selected = FileConversionService.TryGetExplorerSelectedFile();
-                                if (!string.IsNullOrEmpty(selected) && !string.IsNullOrEmpty(FileConversionService.GetFileCategory(selected)))
-                                    _wheel.ShowForFile(selected);
-                            });
+                            _spaceDown = false;
                         }
-                        else if (isUp && _holdingTrigger)
+                        else if (isDown && !_spaceDown)
+                        {
+                            _spaceDown = true;
+                            long nowMs = Environment.TickCount64;
+                            if (nowMs - _lastSpaceToggleMs < 140) return CallNextHookEx(_hookId, nCode, wParam, lParam);
+                            _lastSpaceToggleMs = nowMs;
+                            bool anyMod = (GetAsyncKeyState((int)Keys.ControlKey) & 0x8000) != 0
+                                       || (GetAsyncKeyState((int)Keys.Menu) & 0x8000) != 0
+                                       || (GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) != 0
+                                       || (GetAsyncKeyState((int)Keys.LWin) & 0x8000) != 0;
+                            if (!anyMod)
+                            {
+                                bool explorerReady = IsExplorerOrDesktopNotTyping();
+                                MarshalToUi(() =>
+                                {
+                                    if (_quickLook.Visible) { _quickLook.ClosePreview(); return; }
+                                    if (!explorerReady) return;
+                                    string selected = FileConversionService.TryGetExplorerSelectedFile();
+                                    if (!string.IsNullOrEmpty(selected))
+                                        _quickLook.TryToggleForFile(selected);
+                                });
+                            }
+                        }
+                    }
+
+                    if (isDown && kb.vkCode == (uint)Keys.Escape && _quickLook != null && _quickLook.Visible)
+                    {
+                        MarshalToUi(() => _quickLook.ClosePreview());
+                    }
+
+                    if (_state.Settings.RadialConverterEnabled)
+                    {
+                        if (isDown && kb.vkCode == (uint)Keys.Escape && _holdingTrigger)
                         {
                             _holdingTrigger = false;
-                            MarshalToUi(() => _wheel.ConfirmAndClose());
+                            MarshalToUi(() => _wheel.CancelAndClose());
+                        }
+                        else if (MatchesTrigger(kb, isDown))
+                        {
+                            if (isDown && !_holdingTrigger)
+                            {
+                                _holdingTrigger = true;
+                                MarshalToUi(() =>
+                                {
+                                    string selected = FileConversionService.TryGetExplorerSelectedFile();
+                                    if (!string.IsNullOrEmpty(selected) && !string.IsNullOrEmpty(FileConversionService.GetFileCategory(selected)))
+                                        _wheel.ShowForFile(selected);
+                                });
+                            }
+                            else if (isUp && _holdingTrigger)
+                            {
+                                _holdingTrigger = false;
+                                MarshalToUi(() => _wheel.ConfirmAndClose());
+                            }
                         }
                     }
                 }
@@ -462,6 +561,34 @@ namespace OpenPixel.UI
             if (needAlt && (GetAsyncKeyState((int)Keys.Menu) & 0x8000) == 0) return false;
             if (needShift && (GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) == 0) return false;
             return true;
+        }
+
+        private static bool IsExplorerOrDesktopNotTyping()
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+                var cls = new System.Text.StringBuilder(64);
+                GetClassNameW(fg, cls, cls.Capacity);
+                string c = cls.ToString();
+                if (c != "CabinetWClass" && c != "Progman" && c != "WorkerW") return false;
+
+                uint tid = GetWindowThreadProcessId(fg, out _);
+                var gti = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+                if (GetGUIThreadInfo(tid, ref gti) && gti.hwndFocus != IntPtr.Zero)
+                {
+                    var fCls = new System.Text.StringBuilder(64);
+                    GetClassNameW(gti.hwndFocus, fCls, fCls.Capacity);
+                    string fc = fCls.ToString();
+                    if (fc.Contains("Edit", StringComparison.OrdinalIgnoreCase) ||
+                        fc.Contains("Search", StringComparison.OrdinalIgnoreCase) ||
+                        fc.Contains("ComboBox", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                return true;
+            }
+            catch { return false; }
         }
 
         private void MarshalToUi(Action action)

@@ -82,8 +82,14 @@ public final class QrPairingActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Type.init(this);
+        SecurePairingStore existingStore = new SecurePairingStore(this);
+        if (existingStore.isPaired()) {
+            android.widget.Toast.makeText(this, "Already paired with " + existingStore.getPcName() + ". Forget PC first to pair another.", android.widget.Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
         netExecutor = Executors.newSingleThreadExecutor();
-        client = new PinnedDeckClient(this, new SecurePairingStore(this));
+        client = new PinnedDeckClient(this, existingStore);
 
         final float dp = getResources().getDisplayMetrics().density;
 

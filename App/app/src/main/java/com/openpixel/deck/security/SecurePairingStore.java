@@ -45,6 +45,7 @@ public final class SecurePairingStore {
     private boolean mediaNotifEnabled = true;
     private boolean audioWaveEnabled = true;
     private boolean syncMusicColorEnabled = true;
+    private boolean phoneNotifMirrorEnabled = true;
     private String gradientPreset = "None"; // None, Midnight, Crimson, Aurora, Emerald
 
     public SecurePairingStore(Context ctx) {
@@ -134,6 +135,7 @@ public final class SecurePairingStore {
                 mediaNotifEnabled = s.optBoolean("mediaNotif", true);
                 audioWaveEnabled = s.optBoolean("audioWave", true);
                 syncMusicColorEnabled = s.optBoolean("syncMusicColor", true);
+                phoneNotifMirrorEnabled = s.optBoolean("phoneNotifMirror", true);
                 gradientPreset = s.optString("gradientPreset", "None");
             } catch (Exception ignored) { }
         }
@@ -171,6 +173,7 @@ public final class SecurePairingStore {
             s.put("mediaNotif", mediaNotifEnabled);
             s.put("audioWave", audioWaveEnabled);
             s.put("syncMusicColor", syncMusicColorEnabled);
+            s.put("phoneNotifMirror", phoneNotifMirrorEnabled);
             s.put("gradientPreset", gradientPreset);
             prefs.edit().putString(KEY_SETTINGS, s.toString()).apply();
         } catch (Exception ignored) { }
@@ -232,6 +235,8 @@ public final class SecurePairingStore {
     public synchronized void setAudioWaveEnabled(boolean v) { audioWaveEnabled = v; persistUiPrefs(); }
     public synchronized boolean isSyncMusicColorEnabled() { return syncMusicColorEnabled; }
     public synchronized void setSyncMusicColorEnabled(boolean v) { syncMusicColorEnabled = v; persistUiPrefs(); }
+    public synchronized boolean isPhoneNotifMirrorEnabled() { return phoneNotifMirrorEnabled; }
+    public synchronized void setPhoneNotifMirrorEnabled(boolean v) { phoneNotifMirrorEnabled = v; persistUiPrefs(); }
     public synchronized String getGradientPreset() { return gradientPreset; }
     public synchronized void setGradientPreset(String v) { gradientPreset = v == null ? "None" : v; persistUiPrefs(); }
 }

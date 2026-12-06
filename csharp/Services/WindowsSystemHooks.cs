@@ -170,24 +170,32 @@ namespace OpenPixel.Services
                 _prevUserTime = ToUInt64(user);
             }
 
-            InitializePdhGpuCounter();
-            CoreAudioInterop.EnsureRegistered(state, NotifyUiWake);
-            SyncSystemAudioState(state, allowPopup: false);
-
-            if (ReadMonitorBrightnessLevel(state, out float br))
+            // Offload heavy WMI / PDH / COM / SMTC initialization to a background thread so
+            // the notch renders its first frame immediately instead of blocking startup for 1-2s.
+            _ = Task.Run(() =>
             {
-                lock (state.SyncRoot)
+                try { CoreAudioInterop.EnsureRegistered(state, NotifyUiWake); } catch { }
+                try { SyncSystemAudioState(state, allowPopup: false); } catch { }
+                try { InitializePdhGpuCounter(); } catch { }
+                try
                 {
-                    state.MonitorBrightness = br;
-                    state.BrightnessSupported = true;
+                    if (ReadMonitorBrightnessLevel(state, out float br))
+                    {
+                        lock (state.SyncRoot)
+                        {
+                            state.MonitorBrightness = br;
+                            state.BrightnessSupported = true;
+                        }
+                    }
                 }
-            }
-
-            SyncInitialSystemToggles(state);
-            NativeOsd.StartBrightnessWatcher(state);
-            InitializeSmtcAsync(state);
-            PollRealMediaSession(state);
-            PollCodingAgents(state);
+                catch { }
+                try { SyncInitialSystemToggles(state); } catch { }
+                try { NativeOsd.StartBrightnessWatcher(state); } catch { }
+                try { InitializeSmtcAsync(state); } catch { }
+                try { PollRealMediaSession(state); } catch { }
+                try { PollCodingAgents(state); } catch { }
+                RequestUiWake();
+            });
         }
 
         public static void Shutdown(GlobalAppState state)
@@ -2196,17 +2204,135 @@ namespace OpenPixel.Services
         private static readonly Dictionary<int, long> _agentBusySinceMs = new();
         private const long AgentMeaningfulWorkMs = 9000;
 
+        // Disarm latch for process-based agents (e.g. Free Buff): after notifying once,
+        // stay completely silent until the user actually interacts with the agent window
+        // (new input while that agent is foreground) and it finishes a new sustained turn.
+        private sealed class ProcessNotifyLatch
+        {
+            public bool Disarmed;
+            public uint LastInputTickAtNotify;
+        }
+        private static readonly Dictionary<string, ProcessNotifyLatch> _processNotifyLatches = new(StringComparer.OrdinalIgnoreCase);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        private static uint GetLastUserInputTick()
+        {
+            try
+            {
+                var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+                if (GetLastInputInfo(ref info)) return info.dwTime;
+            }
+            catch { }
+            return 0;
+        }
+
         private sealed class TranscriptTracker
         {
             public string FilePath = "";
             public long LastLength = -1;
             public long LastNotifiedLength = -1;
             public string LastNotifiedKey = "";
+            public string LastUserPromptPreview = "";
             public bool SawActiveTurn = false;
             public bool BaselineSet = false;
         }
 
         private static readonly Dictionary<string, TranscriptTracker> _transcriptTrackers = new(StringComparer.OrdinalIgnoreCase);
+
+        internal static string CleanPromptPreview(string raw, int maxLen = 58)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = raw;
+            // Strip XML wrappers such as <USER_REQUEST> ... </USER_REQUEST>
+            int reqStart = s.IndexOf("<USER_REQUEST>", StringComparison.OrdinalIgnoreCase);
+            if (reqStart >= 0)
+            {
+                s = s.Substring(reqStart + "<USER_REQUEST>".Length);
+                int reqEnd = s.IndexOf("</USER_REQUEST>", StringComparison.OrdinalIgnoreCase);
+                if (reqEnd >= 0) s = s.Substring(0, reqEnd);
+            }
+            // Collapse whitespace/newlines into single spaces
+            var sb = new StringBuilder(Math.Min(s.Length, maxLen + 8));
+            bool prevWs = true;
+            for (int i = 0; i < s.Length && sb.Length < maxLen + 2; ++i)
+            {
+                char c = s[i];
+                if (char.IsWhiteSpace(c))
+                {
+                    if (!prevWs) { sb.Append(' '); prevWs = true; }
+                }
+                else
+                {
+                    sb.Append(c);
+                    prevWs = false;
+                }
+            }
+            string cleaned = sb.ToString().Trim();
+            if (cleaned.Length > maxLen)
+                cleaned = cleaned.Substring(0, maxLen - 1).TrimEnd() + "\u2026";
+            return cleaned;
+        }
+
+        private static string ExtractLatestUserPromptPreview(string path, string label)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            // Prefer native Rust reverse-scanner when available (zero managed allocation)
+            if (RustNativeBridge.TryExtractJsonlLastPrompt(path, out string nativeRaw) && !string.IsNullOrWhiteSpace(nativeRaw))
+            {
+                string preview = CleanPromptPreview(nativeRaw);
+                if (!string.IsNullOrEmpty(preview)) return preview;
+            }
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (fs.Length == 0) return "";
+                int readLen = (int)Math.Min(fs.Length, 131072);
+                fs.Seek(-readLen, SeekOrigin.End);
+                byte[] buf = new byte[readLen];
+                int n = fs.Read(buf, 0, readLen);
+                if (n <= 0) return "";
+                string tail = Encoding.UTF8.GetString(buf, 0, n);
+                string[] lines = tail.Split('\n');
+                for (int i = lines.Length - 1; i >= 0; --i)
+                {
+                    string s = lines[i].Trim();
+                    if (s.Length < 10 || s[0] != '{' || s[s.Length - 1] != '}') continue;
+                    bool isUserLine = label.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)
+                        ? s.Contains("\"USER_INPUT\"", StringComparison.OrdinalIgnoreCase)
+                        : (s.Contains("\"role\":\"user\"", StringComparison.OrdinalIgnoreCase) ||
+                           s.Contains("\"role\": \"user\"", StringComparison.OrdinalIgnoreCase) ||
+                           s.Contains("\"type\":\"user\"", StringComparison.OrdinalIgnoreCase));
+                    if (!isUserLine) continue;
+
+                    using var doc = JsonDocument.Parse(s);
+                    var root = doc.RootElement;
+                    string rawText = null;
+                    if (root.TryGetProperty("content", out var cEl) && cEl.ValueKind == JsonValueKind.String)
+                        rawText = cEl.GetString();
+                    else if (root.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                        rawText = tEl.GetString();
+                    else if (root.TryGetProperty("message", out var mEl))
+                    {
+                        if (mEl.ValueKind == JsonValueKind.String) rawText = mEl.GetString();
+                        else if (mEl.ValueKind == JsonValueKind.Object && mEl.TryGetProperty("content", out var mcEl) && mcEl.ValueKind == JsonValueKind.String)
+                            rawText = mcEl.GetString();
+                    }
+                    string preview = CleanPromptPreview(rawText);
+                    if (!string.IsNullOrEmpty(preview)) return preview;
+                }
+            }
+            catch { }
+            return "";
+        }
 
         private static string ReadLastNonEmptyJsonLine(string path)
         {
@@ -2477,21 +2603,27 @@ namespace OpenPixel.Services
 
                         if (isStopped)
                         {
-                            UpsertAgentSessionInternal(state, label, "Session stopped", "Stopped", 0, false, false,
+                            string promptSub = ExtractLatestUserPromptPreview(newestPath, label);
+                            if (string.IsNullOrEmpty(promptSub)) promptSub = "Stopped unexpectedly";
+                            UpsertAgentSessionInternal(state, label, promptSub, "Stopped", 0, false, false,
                                 source: "file", processId: 0, filePath: newestPath, workspace: label, suppressNotify: true);
-                            TriggerAgentAlert(state, label, $"{label} stopped", "Stopped unexpectedly", AgentStoppedColor);
+                            TriggerAgentAlert(state, label, $"{label} stopped", promptSub, AgentStoppedColor);
                         }
                         else if (isAwaitingInput)
                         {
-                            UpsertAgentSessionInternal(state, label, "Awaiting your input", "Needs input", 90, true, true,
+                            string promptSub = ExtractLatestUserPromptPreview(newestPath, label);
+                            if (string.IsNullOrEmpty(promptSub)) promptSub = "Awaiting your input";
+                            UpsertAgentSessionInternal(state, label, promptSub, "Needs input", 90, true, true,
                                 source: "file", processId: 0, filePath: newestPath, workspace: label, suppressNotify: true);
-                            TriggerAgentAlert(state, label, $"{label} needs input", "Awaiting your input", AgentNeedsInputColor);
+                            TriggerAgentAlert(state, label, $"{label} needs input", promptSub, AgentNeedsInputColor);
                         }
                         else
                         {
-                            UpsertAgentSessionInternal(state, label, "Ready for your reply", "Done", 100, true, false,
+                            string promptSub = ExtractLatestUserPromptPreview(newestPath, label);
+                            if (string.IsNullOrEmpty(promptSub)) promptSub = "Ready for your reply";
+                            UpsertAgentSessionInternal(state, label, promptSub, "Done", 100, true, false,
                                 source: "file", processId: 0, filePath: newestPath, workspace: label, suppressNotify: true);
-                            TriggerAgentAlert(state, label, $"{label} finished", "Ready for your reply", AgentFinishedColor);
+                            TriggerAgentAlert(state, label, $"{label} finished", promptSub, AgentFinishedColor);
                         }
                     }
                 }
@@ -2597,12 +2729,21 @@ namespace OpenPixel.Services
                     string chosenStep = "Session open (idle)";
                     bool processWorking = false;
                     long busyForLabelMs = 0;
+                    uint fgPid = 0;
+                    try
+                    {
+                        IntPtr fgHwnd = Win32Layered.GetForegroundWindow();
+                        if (fgHwnd != IntPtr.Zero) Win32Layered.GetWindowThreadProcessId(fgHwnd, out fgPid);
+                    }
+                    catch { }
+                    bool labelIsForeground = false;
                     foreach (var p in procs)
                     {
                         try
                         {
                             if (p.HasExited) continue;
                             activeProcessIds.Add(p.Id);
+                            if (fgPid != 0 && p.Id == (int)fgPid) labelIsForeground = true;
                             if (chosenPid == 0) chosenPid = p.Id;
                             if (!string.IsNullOrWhiteSpace(p.MainWindowTitle))
                             {
@@ -2616,7 +2757,8 @@ namespace OpenPixel.Services
                             {
                                 double wallMs = (nowMs - prev.TickMs) * Math.Max(1, Environment.ProcessorCount);
                                 double cpuPct = (cpuNow - prev.Cpu).TotalMilliseconds / wallMs * 100.0;
-                                if (cpuPct > 1.5) thisWorking = true;
+                                // Raised from 1.5% to 4.5% so idle TUI/Electron/Node repaints never false-trigger
+                                if (cpuPct > 4.5) thisWorking = true;
                             }
                             _agentCpuCache[p.Id] = (cpuNow, nowMs);
 
@@ -2646,7 +2788,10 @@ namespace OpenPixel.Services
                     if (chosenPid > 0)
                     {
                         activeLabels.Add(label);
-                        bool skipOverwrite = label.Equals("Free Buff", StringComparison.OrdinalIgnoreCase) && freeBuffFileActive;
+                        // Never overwrite agents tracked via real JSONL transcripts (Antigravity, Claude Code, Codex, Gemini CLI)
+                        // or active Free Buff status files with the noisy process-CPU heuristic.
+                        bool trackedByTranscript = _transcriptTrackers.TryGetValue(label, out var trk) && trk.BaselineSet;
+                        bool skipOverwrite = trackedByTranscript || (label.Equals("Free Buff", StringComparison.OrdinalIgnoreCase) && freeBuffFileActive);
                         if (!skipOverwrite)
                         {
                             lock (state.SyncRoot)
@@ -2669,6 +2814,18 @@ namespace OpenPixel.Services
                         }
                         else
                         {
+                            if (!_processNotifyLatches.TryGetValue(label, out var latch))
+                            {
+                                latch = new ProcessNotifyLatch();
+                                _processNotifyLatches[label] = latch;
+                            }
+                            uint curInputTick = GetLastUserInputTick();
+                            // Re-arm ONLY after the user actually interacts with this agent's window
+                            if (latch.Disarmed && labelIsForeground && curInputTick != 0 && curInputTick != latch.LastInputTickAtNotify)
+                            {
+                                latch.Disarmed = false;
+                            }
+
                             bool wasWorking = false;
                             bool priorNeedsInput = false;
                             lock (state.SyncRoot)
@@ -2678,17 +2835,23 @@ namespace OpenPixel.Services
                                 priorNeedsInput = prevAg != null && prevAg.NeedsInput;
                             }
                             // Only a sustained turn counts as "finished". A freshly opened
-                            // CLI at an empty prompt has no work behind it, so it never
-                            // raises a "needs your input" notification.
+                            // CLI at an empty prompt or an idle chat window has no work behind it.
                             bool realWorkDone = busyForLabelMs >= AgentMeaningfulWorkMs;
-                            bool finishedNow = wasWorking && !processWorking && realWorkDone &&
+                            bool finishedNow = !latch.Disarmed && wasWorking && !processWorking && realWorkDone &&
                                                !string.IsNullOrWhiteSpace(chosenStep) &&
                                                !chosenStep.Equals("Session open (idle)", StringComparison.OrdinalIgnoreCase);
                             bool needsInputNow = !processWorking && (finishedNow || priorNeedsInput);
+                            bool suppressBecauseDisarmed = latch.Disarmed || !finishedNow;
+                            if (finishedNow)
+                            {
+                                latch.Disarmed = true;
+                                latch.LastInputTickAtNotify = curInputTick;
+                            }
                             UpsertAgentSessionInternal(state, label, chosenStep,
                                 processWorking ? "Working" : (needsInputNow ? "Needs input" : "Idle"),
                                 -1, false, needsInputNow,
-                                source: "process", processId: chosenPid, filePath: "", workspace: "Local PC");
+                                source: "process", processId: chosenPid, filePath: "", workspace: "Local PC",
+                                suppressNotify: suppressBecauseDisarmed);
                         }
                     }
                 }
@@ -3730,12 +3893,16 @@ namespace OpenPixel.Services
 
                 // Live mic detection: prefer real CoreAudio active capture session first (exact PID capturing audio),
                 // then most-recently-started Windows CapabilityAccessManager microphone entry.
-                // Holds for 4.5s post-speech so the voice pill keeps a continuous timer and never flickers mid-pause.
+                // Discord is intentionally bypassed at the closed notch so voice calls do not permanently
+                // hijack the pill with "Discord".
                 string coreCaptureApp = CoreAudioInterop.TryGetActiveCaptureAppName(state);
                 string resolvedMicApp = !string.IsNullOrEmpty(coreCaptureApp)
                     ? coreCaptureApp
                     : FormatFriendlyAppName(micApp);
-                bool liveMicNow = !string.IsNullOrEmpty(resolvedMicApp) || (!state.GlobalMicMuted && micPeak > 0.022f);
+                bool discordBypassed = IsDiscordMicApp(coreCaptureApp) || IsDiscordMicApp(micApp) || IsDiscordMicApp(resolvedMicApp);
+                bool liveMicNow = !discordBypassed &&
+                                  (!string.IsNullOrEmpty(resolvedMicApp) ||
+                                   (!state.GlobalMicMuted && !state.Discord.InVoice && micPeak > 0.022f));
                 if (liveMicNow)
                 {
                     _lastMicActiveMs = nowMs;
@@ -3745,7 +3912,7 @@ namespace OpenPixel.Services
                     state.Sensors.MicActive = true;
                     state.Sensors.MicAppName = !string.IsNullOrEmpty(_lastMicAppName) ? _lastMicAppName : "Microphone";
                 }
-                else if (_lastMicActiveMs > 0 && (nowMs - _lastMicActiveMs) < 4500)
+                else if (!discordBypassed && _lastMicActiveMs > 0 && (nowMs - _lastMicActiveMs) < 4500 && !IsDiscordMicApp(_lastMicAppName))
                 {
                     // 4.5 second grace hold after talking/recording pauses
                     state.Sensors.MicActive = true;
@@ -3784,6 +3951,12 @@ namespace OpenPixel.Services
                     state.ToastExpireMs = nowMs + (long)(state.Settings.NoticeDurationSec * 1000.0f);
                 }
             }
+        }
+
+        public static bool IsDiscordMicApp(string appName)
+        {
+            if (string.IsNullOrWhiteSpace(appName)) return false;
+            return appName.Contains("discord", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void CheckLockKey(GlobalAppState state, int vk, ref short prevState, string keyName)

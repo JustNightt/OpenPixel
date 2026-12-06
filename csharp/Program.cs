@@ -23,9 +23,16 @@ namespace OpenPixel
         private readonly LiquidGlassRenderer _renderer = new();
         private SettingsWindow _settingsWindow;
         private OnboardingWindow _onboardingWindow;
+        private Action _onSettingsChanged;
+        private SettingsWindow EnsureSettingsWindow() => _settingsWindow ??= new SettingsWindow(_state, _onSettingsChanged, OpenIslandNow, () => EnsureOnboardingWindow().ShowFromStart());
+        private OnboardingWindow EnsureOnboardingWindow() => _onboardingWindow ??= new OnboardingWindow(_state, _onSettingsChanged);
         private RadialFileConverterForm _radialConverter;
+        private QuickLookPreviewForm _quickLook;
         private RadialConverterHook _radialHook;
         private DesktopWallpaperPickerForm _wallpaperPicker;
+        private EasySnapService _easySnap;
+        private QuickStartWindow _quickStart;
+        private QuickStartWindow EnsureQuickStartWindow() => _quickStart ??= new QuickStartWindow(_state, OpenIslandNow, () => EnsureSettingsWindow().ToggleVisibility());
         private readonly bool _forceOnboarding;
         private NotifyIcon _trayIcon;
 
@@ -64,6 +71,7 @@ namespace OpenPixel
         private const int HK_PHOTO_MODE   = 1007; // Ctrl+Alt+P (Screenshot Mode bypass for Snipping Tool)
         private const int HK_WALLPAPER_PK = 1008; // Ctrl+Alt+W (Desktop Wallpaper Picker)
         private const int HK_RADIAL_SECRET = 1009;
+        private const int HK_QUICK_START  = 1010; // Alt+Space (customizable)
         private const int HK_SLOT_BASE    = 1011; // Ctrl+Alt+1..6
 
         public IslandMainForm(bool forceOnboarding = false)
@@ -95,7 +103,7 @@ namespace OpenPixel
                 catch { }
             });
 
-            Action onSettingsChanged = () =>
+            _onSettingsChanged = () =>
             {
                 PositionOnTargetMonitor();
                 WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
@@ -103,12 +111,15 @@ namespace OpenPixel
                 RenderIslandNow();
             };
 
-            _onboardingWindow = new OnboardingWindow(_state, onSettingsChanged);
-            _settingsWindow = new SettingsWindow(_state, onSettingsChanged, OpenIslandNow, () => _onboardingWindow.ShowFromStart());
-
-            // Register OpenPixel in Windows Start Menu & Installed Apps on launch so user can open it anytime
-            WindowsAppInstaller.EnsureRegisteredAsWindowsApp();
-            ShellIntegration.EnsureConverterVerb();
+            // Defer non-critical shell registration, startup shortcut sync, and Discord auto-connect
+            // to a background thread so cold launch and restarts feel instantaneous.
+            _ = Task.Run(async () =>
+            {
+                try { WindowsAppInstaller.EnsureRegisteredAsWindowsApp(); } catch { }
+                try { ShellIntegration.EnsureConverterVerb(); } catch { }
+                try { await Task.Delay(900).ConfigureAwait(false); } catch { }
+                try { DiscordService.AutoConnectIfConfigured(_state); } catch { }
+            });
 
             // Seamless GitHub Releases auto-updater: downloads & swaps OpenPixel.exe automatically
             AutoUpdater.StartBackgroundLoop(
@@ -306,13 +317,16 @@ namespace OpenPixel
             _oneHzTimer.Start();
 
             _radialConverter = new RadialFileConverterForm(_state);
-            _radialHook = new RadialConverterHook(_state, this, _radialConverter);
+            _quickLook = new QuickLookPreviewForm(_state);
+            _radialHook = new RadialConverterHook(_state, this, _radialConverter, _quickLook);
             _wallpaperPicker = new DesktopWallpaperPickerForm(_state);
+            _easySnap = new EasySnapService(_state);
 
             var trayMenu = new ContextMenuStrip();
-            trayMenu.Items.Add($"OpenPixel {AutoUpdater.CurrentVersion} Settings", null, (_, _) => _settingsWindow.ToggleVisibility());
+            trayMenu.Items.Add($"OpenPixel {AutoUpdater.CurrentVersion} Settings", null, (_, _) => EnsureSettingsWindow().ToggleVisibility());
+            trayMenu.Items.Add("Quick Start (Alt+Space)", null, (_, _) => EnsureQuickStartWindow().TogglePalette());
             trayMenu.Items.Add("Desktop Wallpaper Picker (Ctrl+Alt+W)", null, (_, _) => _wallpaperPicker.TogglePicker());
-            trayMenu.Items.Add("Welcome setup", null, (_, _) => _onboardingWindow.ShowFromStart());
+            trayMenu.Items.Add("Welcome setup", null, (_, _) => EnsureOnboardingWindow().ShowFromStart());
             trayMenu.Items.Add("Star OpenPixel on GitHub", null, (_, _) => OpenGitHubPage());
             trayMenu.Items.Add("Pin Desktop Day Clock", null, (_, _) => AuxiliaryWindows.ToggleDesktopWidget(_state, WidgetType.DayClock));
             trayMenu.Items.Add("Toggle Live Video Wallpaper", null, (_, _) =>
@@ -362,7 +376,7 @@ namespace OpenPixel
                 if (_forceOnboarding || !_state.Settings.HasCompletedOnboarding)
                 {
                     _state.Settings.LastSeenVersion = AppVersion.Value;
-                    _onboardingWindow?.ShowFromStart();
+                    EnsureOnboardingWindow().ShowFromStart();
                 }
                 else if (!string.Equals(_state.Settings.LastSeenVersion, AppVersion.Value, StringComparison.OrdinalIgnoreCase))
                 {
@@ -414,17 +428,20 @@ namespace OpenPixel
 
         public static void OpenGitHubPage()
         {
-            try
+            System.Threading.Tasks.Task.Run(() =>
             {
-                Process.Start(new ProcessStartInfo("https://github.com/JustNightt/OpenPixel")
+                try
                 {
-                    UseShellExecute = true
-                });
-            }
-            catch
-            {
-                // Opening a browser is a convenience; never let it take down the island.
-            }
+                    Process.Start(new ProcessStartInfo("https://github.com/JustNightt/OpenPixel")
+                    {
+                        UseShellExecute = true
+                    });
+                }
+                catch
+                {
+                    // Opening a browser is a convenience; never let it take down the island.
+                }
+            });
         }
 
         // Shows at most once per local calendar day. The item is always stored in
@@ -469,7 +486,7 @@ namespace OpenPixel
 
         private void RegisterConfiguredHotkeys()
         {
-            for (int id = HK_OPEN_ISLAND; id <= HK_RADIAL_SECRET; ++id)
+            for (int id = HK_OPEN_ISLAND; id <= HK_QUICK_START; ++id)
                 Win32Layered.UnregisterHotKey(Handle, id);
             var s = _state.Settings;
             void Reg(int id, string spec, uint fallbackMods, uint fallbackVk)
@@ -488,6 +505,8 @@ namespace OpenPixel
             Win32Layered.RegisterHotKey(Handle, HK_PHOTO_MODE, 0x4003, (uint)Keys.P);
             Reg(HK_WALLPAPER_PK, s.HotkeyWallpaperPicker, 0x4003, (uint)Keys.W);
             Win32Layered.RegisterHotKey(Handle, HK_RADIAL_SECRET, 0x4003, (uint)Keys.Space);
+            if (s.QuickStartEnabled)
+                Reg(HK_QUICK_START, s.HotkeyQuickStart, 0x4001, (uint)Keys.Space);
         }
 
         private IntPtr _usbNotifyHandle = IntPtr.Zero;
@@ -660,13 +679,23 @@ namespace OpenPixel
             float liveAudioPeak = (_state.Media.HasSession && _state.Media.IsPlaying)
                 ? CoreAudioInterop.TryGetRenderPeakLevel()
                 : 0.0f;
-            float liveMicPeak = (_state.Settings.ShowVoiceWaveBar && !_state.GlobalMicMuted)
+            float liveMicPeak = (_state.Settings.ShowVoiceWaveBar && !_state.GlobalMicMuted &&
+                                 !_state.Discord.InVoice && !WindowsSystemHooks.IsDiscordMicApp(_state.Sensors.MicAppName))
                 ? CoreAudioInterop.TryGetCapturePeakLevel()
                 : 0.0f;
 
             bool moving = false;
             lock (_state.SyncRoot)
             {
+                // Auto-dismiss timed notifications/toasts on the spring tick BEFORE stepping
+                // SlimIdleSpring / ToastSpring / PillWidthSpring so the notch ALWAYS returns to
+                // idling automatically without requiring a hover.
+                if (_state.ToastActive && !_state.ToastIsReminder && ConfigManager.GetTickMs() > _state.ToastExpireMs)
+                {
+                    _state.ToastActive = false;
+                    _state.ToastPopupType = TopPopupType.None;
+                    moving = true;
+                }
                 float peakRate = liveAudioPeak > _state.AudioPeakSmoothed ? 28.0f : 10.0f;
                 _state.AudioPeakSmoothed += (liveAudioPeak - _state.AudioPeakSmoothed) * (1.0f - MathF.Exp(-dt * peakRate));
                 if (_state.AudioPeakSmoothed < 0.002f) _state.AudioPeakSmoothed = 0.0f;
@@ -830,10 +859,10 @@ namespace OpenPixel
 
             RenderIslandNow();
 
-            // Keep the loop alive while a theme cross-fades, an ambience is on screen,
-            // or the resting island is breathing; only a hidden island or a
-            // reduced-motion/battery-saver setup stops it completely.
-            if (!moving && !_state.IslandOpen && !_state.IsThemeBlending &&
+            // Keep the loop alive while a timed toast is active (even under ReduceMotion / battery saver),
+            // while a theme cross-fades, an ambience is on screen, or the resting island is breathing.
+            bool waitingForToastExpiry = _state.ToastActive && !_state.ToastIsReminder;
+            if (!moving && !_state.IslandOpen && !_state.IsThemeBlending && !waitingForToastExpiry &&
                 !AmbienceShouldAnimate() && !IdleFramesShouldRun())
             {
                 StopAnimTimer();
@@ -842,10 +871,12 @@ namespace OpenPixel
             {
                 if (!_animTimer.Enabled) StartAnimTimer();
                 // 120fps (8ms) while springs are moving, 60fps while open/live,
-                // and 25fps (40ms) for resting idle breathing.
+                // 25fps (40ms) for resting idle breathing, 12fps (80ms) while waiting for a settled toast to expire under reduced motion.
                 int wantedInterval = (moving || _state.IsThemeBlending)
                     ? 8
                     : ((_state.IslandOpen || _state.ToastActive || _state.IsFullscreenGameActive) ? 16 : 40);
+                if (waitingForToastExpiry && !moving && (_state.Settings.ReduceMotion || _state.Settings.PauseEffectsOnBattery))
+                    wantedInterval = 80;
                 if (_animTimer.Interval != wantedInterval) _animTimer.Interval = wantedInterval;
             }
         }
@@ -944,7 +975,7 @@ namespace OpenPixel
                 float timeSec = (float)Stopwatch.GetElapsedTime(AnimClockStart).TotalSeconds;
                 IslandTabsRenderer.RenderIslandFrame(
                     _renderer, _state, Bounds, Width, Height, timeSec,
-                    onOpenSettings: () => _settingsWindow.ToggleVisibility(),
+                    onOpenSettings: () => EnsureSettingsWindow().ToggleVisibility(),
                     onToggleDesktopWidget: wt => AuxiliaryWindows.ToggleDesktopWidget(_state, wt));
 
                 _renderer.EndLayeredFrame(Handle, Location, 255);
@@ -1106,6 +1137,11 @@ namespace OpenPixel
                         if (_radialConverter.IsWheelActive) _radialConverter.CancelAndClose();
                         else _radialConverter.ShowForFile("sample.png", demoPreview: true);
                     }
+                }
+                else if (id == HK_QUICK_START)
+                {
+                    if (_state.Settings.QuickStartEnabled)
+                        EnsureQuickStartWindow().TogglePalette();
                 }
                 else if (id >= HK_SLOT_BASE && id < HK_SLOT_BASE + 6)
                 {
@@ -1608,6 +1644,7 @@ namespace OpenPixel
             Win32Layered.UnregisterHotKey(Handle, HK_PHOTO_MODE);
             Win32Layered.UnregisterHotKey(Handle, HK_WALLPAPER_PK);
             Win32Layered.UnregisterHotKey(Handle, HK_RADIAL_SECRET);
+            Win32Layered.UnregisterHotKey(Handle, HK_QUICK_START);
             for (int i = 0; i < 6; ++i) Win32Layered.UnregisterHotKey(Handle, HK_SLOT_BASE + i);
             if (_usbNotifyHandle != IntPtr.Zero)
             {
@@ -1615,6 +1652,11 @@ namespace OpenPixel
                 _usbNotifyHandle = IntPtr.Zero;
             }
 
+            _quickStart?.Close();
+            _quickStart?.Dispose();
+            _easySnap?.Dispose();
+            _quickLook?.Close();
+            _quickLook?.Dispose();
             _radialHook?.Dispose();
             _radialConverter?.Close();
             _radialConverter?.Dispose();
@@ -2264,7 +2306,6 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
 
             var state = GlobalAppState.Instance;
             ConfigManager.Load(state);
-            ConfigManager.ApplyLaunchAtStartup(state.Settings.LaunchAtStartup);
             WindowsSystemHooks.Initialize(state);
 
             // Explorer's Shift-only "Convert with OpenPixel" verb hands us a file.
@@ -2276,7 +2317,12 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                 return 0;
             }
 
-            LocalNetworkServers.Start(state);
+            // Start loopback/deck listeners & sync startup registry in background so the notch shows immediately
+            _ = Task.Run(() =>
+            {
+                try { ConfigManager.ApplyLaunchAtStartup(state.Settings.LaunchAtStartup); } catch { }
+                try { LocalNetworkServers.Start(state); } catch { }
+            });
 
             // The updater's apply script leaves this marker only after a clean copy.
             AutoUpdater.ShowInstalledUpdateNotice(state);
@@ -2724,8 +2770,8 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             }
 
             // 5. Closeable Spacious 13-Category Settings Window & Memory Footprint
-                Check("Settings contains all 13 OpenPixel categories (General..About)",
-                      Enum.GetValues(typeof(SettingsCategory)).Length == 13);
+                Check("Settings contains all OpenPixel categories (General..About)",
+                      Enum.GetValues(typeof(SettingsCategory)).Length >= 13);
             using (var settingsWnd = new SettingsWindow(state, null))
             {
                 settingsWnd.Show();

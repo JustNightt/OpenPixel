@@ -441,7 +441,14 @@ public final class MainActivity extends Activity {
         topPill.setOrientation(LinearLayout.HORIZONTAL);
         topPill.setGravity(Gravity.CENTER_VERTICAL);
         topPill.setPadding(Math.round(dp(14)), Math.round(dp(7)), Math.round(dp(15)), Math.round(dp(7)));
-        topPill.setOnClickListener(v -> startActivityForResult(new Intent(this, QrPairingActivity.class), REQ_PAIR));
+        topPill.setOnClickListener(v -> {
+            if (store.isPaired()) {
+                switchTab(4);
+                Toast.makeText(this, "Already paired with " + store.getPcName() + ". Use Forget PC to pair a different PC.", Toast.LENGTH_SHORT).show();
+            } else {
+                startActivityForResult(new Intent(this, QrPairingActivity.class), REQ_PAIR);
+            }
+        });
 
         topStatusDot = new View(this);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(Math.round(dp(7)), Math.round(dp(7)));
@@ -2051,6 +2058,17 @@ public final class MainActivity extends Activity {
         });
         prefCard.addView(makeLiquidToggleRow("Reflect playing music color", swSyncMusicColor));
 
+        LiquidToggleView swPhoneNotif = new LiquidToggleView(this);
+        swPhoneNotif.setChecked(store.isPhoneNotifMirrorEnabled());
+        swPhoneNotif.setOnCheckedChangeListener(on -> store.setPhoneNotifMirrorEnabled(on));
+        prefCard.addView(makeLiquidToggleRow("Mirror phone notifications to PC notch", swPhoneNotif));
+        TextView tvNotifNote = new TextView(this);
+        tvNotifNote.setText("Verification codes always appear on your PC notch even when phone notification mirroring is off.");
+        Type.caption(tvNotifNote);
+        tvNotifNote.setTextColor(mutedInk());
+        tvNotifNote.setPadding(0, 0, 0, Math.round(dp(6)));
+        prefCard.addView(tvNotifNote);
+
         tvPairedSummary = new TextView(this);
         tvPairedSummary.setTextSize(12f);
         tvPairedSummary.setPadding(0, Math.round(dp(10)), 0, Math.round(dp(8)));
@@ -2085,9 +2103,32 @@ public final class MainActivity extends Activity {
         btnOtpEnable.setPadding(Math.round(dp(14)), Math.round(dp(10)), Math.round(dp(14)), Math.round(dp(10)));
         Type.style(btnOtpEnable, 12.5f, Type.SEMIBOLD, 0f);
         btnOtpEnable.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-            } catch (Exception ignored) { }
+            if (!OtpNotificationListenerService.isEnabled(this)) {
+                new AlertDialog.Builder(this)
+                        .setTitle("Enable Notification Access")
+                        .setMessage("Android 13+ marks Notification Access as a 'Restricted setting' for apps installed outside Google Play.\n\n"
+                                + "To enable it in 2 quick steps:\n"
+                                + "1. Tap 'Open App Info' below -> tap the ⋮ menu (top-right) -> tap 'Allow restricted settings'.\n"
+                                + "2. Come back and tap 'Notification Access' to switch OpenPixel Deck ON.")
+                        .setPositiveButton("1. Open App Info", (d, w) -> {
+                            try {
+                                Intent appInfo = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.fromParts("package", getPackageName(), null));
+                                startActivity(appInfo);
+                            } catch (Exception ignored) { }
+                        })
+                        .setNeutralButton("2. Notification Access", (d, w) -> {
+                            try {
+                                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                            } catch (Exception ignored) { }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            } else {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                } catch (Exception ignored) { }
+            }
             if (checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) {
                 try {
                     requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS}, REQ_SMS);

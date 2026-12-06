@@ -158,7 +158,8 @@ namespace OpenPixel.Core
         FlipClock = 15,
         NetSpeed = 16,
         Countdown = 17,
-        DailyQuote = 18
+        DailyQuote = 18,
+        OnlineFriends = 19
     }
 
     public enum TopPopupType
@@ -580,6 +581,7 @@ namespace OpenPixel.Core
         public string KeyFingerprint { get; set; } = "";
         public string AuthToken { get; set; } = "";
         public long PairedAtMs { get; set; }
+        [JsonIgnore] public long LastSeenMs { get; set; } = 0;
     }
 
     public sealed class HardwareTelemetry

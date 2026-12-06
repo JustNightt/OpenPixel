@@ -85,9 +85,10 @@ namespace OpenPixel.UI
 
         private bool _draggingTitlebar = false;
         private int _dragOffX, _dragOffY;
+        private long _lastDiscordJoinMs = 0;
 
         private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 350 };
-        private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 10 };
+        private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 16 };
         private long _lastAnimMs;
         private bool _savePending = false;
         private bool _rendering = false;
@@ -174,6 +175,7 @@ namespace OpenPixel.UI
             _onOpenIslandPreview = onOpenIslandPreview;
             _onOpenOnboarding = onOpenOnboarding;
             Text = $"OpenPixel {AutoUpdater.CurrentVersion} Settings";
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             try { Icon = BrandLogo.WindowIcon() ?? System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? ""); } catch { }
@@ -191,11 +193,52 @@ namespace OpenPixel.UI
                 dpi = Math.Clamp(probe.DpiX / 96.0f, 1.0f, 2.5f);
             }
             catch { }
-            _uiScale = Math.Min(UiScaleBase * dpi, 4.0f);
+            ApplyDpiLayout(dpi, work, center: true);
+        }
 
-            int w = Math.Min(Math.Max((int)(1000 * dpi), 720), (int)(work.Width * 0.94f));
-            int h = Math.Min(Math.Max((int)(740 * dpi), 540), (int)(work.Height * 0.92f));
-            Bounds = new Rectangle(work.Left + (work.Width - w) / 2, work.Top + (work.Height - h) / 2, w, h);
+        private void ApplyDpiLayout(float dpi, Rectangle work, bool center)
+        {
+            dpi = Math.Clamp(dpi, 1.0f, 2.5f);
+            _uiScale = Math.Min(UiScaleBase * dpi, 4.0f);
+            int maxW = Math.Max(640, (int)(work.Width * 0.94f));
+            int maxH = Math.Max(480, (int)(work.Height * 0.92f));
+            int w = Math.Min(Math.Max((int)(1000 * dpi), 720), maxW);
+            int h = Math.Min(Math.Max((int)(740 * dpi), 540), maxH);
+            int x = center ? work.Left + (work.Width - w) / 2 : Math.Clamp(Left, work.Left, Math.Max(work.Left, work.Right - w));
+            int y = center ? work.Top + (work.Height - h) / 2 : Math.Clamp(Top, work.Top, Math.Max(work.Top, work.Bottom - h));
+            Bounds = new Rectangle(x, y, w, h);
+            _normalBounds = Bounds;
+            _bgCacheBounds = Rectangle.Empty;
+        }
+
+        private bool _handlingDpi = false;
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            if (_handlingDpi || IsDisposed) return;
+            _handlingDpi = true;
+            try
+            {
+                float newDpi = Math.Clamp(e.DeviceDpiNew / 96.0f, 1.0f, 2.5f);
+                Rectangle work = Screen.FromPoint(new Point(
+                    e.SuggestedRectangle.Left + e.SuggestedRectangle.Width / 2,
+                    e.SuggestedRectangle.Top + e.SuggestedRectangle.Height / 2)).WorkingArea;
+                _uiScale = Math.Min(UiScaleBase * newDpi, 4.0f);
+                int maxW = Math.Max(720, (int)(work.Width * 0.94f));
+                int maxH = Math.Max(540, (int)(work.Height * 0.92f));
+                int w = Math.Min(Math.Max((int)(1000 * newDpi), 720), maxW);
+                int h = Math.Min(Math.Max((int)(740 * newDpi), 540), maxH);
+                // Keep SuggestedRectangle position so we never bounce back across a monitor edge (no DPI ping-pong)
+                Size = new Size(w, h);
+                _normalBounds = Bounds;
+                _bgCacheBounds = Rectangle.Empty;
+                _bgCacheBitmap?.Dispose();
+                _bgCacheBitmap = null;
+                _renderer.ClearActiveDrag();
+                RequestRender();
+            }
+            finally { _handlingDpi = false; }
         }
 
         protected override CreateParams CreateParams
@@ -209,53 +252,88 @@ namespace OpenPixel.UI
         }
 
         private bool _swallowing = false;
-        private float _swallowProgress = 0.0f;
         private Rectangle _normalBounds = Rectangle.Empty;
 
         public void DismissWithSwallow()
         {
             FlushPendingSave();
             _langDropdownOpen = false;
-            if (!Visible) return;
-            if (_state.Settings.ReduceMotion)
+            _swallowing = false;
+            _draggingTitlebar = false;
+            _draggingWheel = false;
+            _draggingValBar = false;
+            _renderer.ClearActiveDrag();
+            if (Capture) Capture = false;
+            _animTimer.Stop();
+            if (Visible)
             {
+                if (Width >= 720 && Height >= 540) _normalBounds = Bounds;
                 Hide();
-                return;
-            }
-            if (!_swallowing)
-            {
-                _normalBounds = Bounds;
-                _swallowing = true;
-                _swallowProgress = 0.0f;
-                _lastAnimMs = Environment.TickCount64;
-                if (!_animTimer.Enabled) _animTimer.Start();
             }
         }
 
         public void ToggleVisibility()
         {
-            if (Visible && !_swallowing) DismissWithSwallow();
+            if (Visible)
+            {
+                DismissWithSwallow();
+                return;
+            }
+            _swallowing = false;
+            _draggingTitlebar = false;
+            _draggingWheel = false;
+            _draggingValBar = false;
+            _renderer.ClearActiveDrag();
+            if (Capture) Capture = false;
+
+            Screen targetScr = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
+            Rectangle work = targetScr.WorkingArea;
+            if (!_normalBounds.IsEmpty && _normalBounds.Width >= 720 && _normalBounds.Height >= 540 &&
+                Screen.FromRectangle(_normalBounds).DeviceName == targetScr.DeviceName)
+            {
+                int nx = Math.Clamp(_normalBounds.Left, work.Left, Math.Max(work.Left, work.Right - _normalBounds.Width));
+                int ny = Math.Clamp(_normalBounds.Top, work.Top, Math.Max(work.Top, work.Bottom - _normalBounds.Height));
+                Bounds = new Rectangle(nx, ny, _normalBounds.Width, _normalBounds.Height);
+            }
             else
             {
-                _swallowing = false;
-                _swallowProgress = 0.0f;
-                if (!_normalBounds.IsEmpty) Bounds = _normalBounds;
-                _windowReveal = _state.Settings.ReduceMotion ? 1.0f : 0.0f;
-                _lastAnimMs = 0;
-                Show();
-                Activate();
-                RenderNow();
+                float dpi = 1.0f;
+                try
+                {
+                    if (IsHandleCreated && DeviceDpi > 0 && Screen.FromControl(this)?.DeviceName == targetScr.DeviceName)
+                        dpi = Math.Clamp(DeviceDpi / 96.0f, 1.0f, 2.5f);
+                    else
+                    {
+                        using var probe = Graphics.FromHwnd(IntPtr.Zero);
+                        dpi = Math.Clamp(probe.DpiX / 96.0f, 1.0f, 2.5f);
+                    }
+                }
+                catch { }
+                ApplyDpiLayout(dpi, work, center: true);
             }
+            _bgCacheBounds = Rectangle.Empty;
+            _windowReveal = 1.0f;
+            _lastAnimMs = 0;
+            Show();
+            BringToFront();
+            Activate();
+            RenderNow();
         }
 
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (_searchFocused)
-            {
-                _searchFocused = false;
-                RequestRender();
-            }
+            bool needRepaint = _searchFocused || _langDropdownOpen;
+            _searchFocused = false;
+            _langDropdownOpen = false;
+            _draggingTitlebar = false;
+            _draggingWheel = false;
+            _draggingValBar = false;
+            _renderer.ClearActiveDrag();
+            if (Capture) Capture = false;
+            _mouseX = -1000.0f;
+            _mouseY = -1000.0f;
+            if (needRepaint) RequestRender();
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -296,6 +374,7 @@ namespace OpenPixel.UI
             3 => _state.Settings.HotkeyHideIsland,
             4 => _state.Settings.HotkeyScreenshot,
             5 => _state.Settings.HotkeyColorPicker,
+            6 => string.IsNullOrWhiteSpace(_state.Settings.HotkeyQuickStart) ? "Alt+Space" : _state.Settings.HotkeyQuickStart,
             _ => "Ctrl+Alt+N"
         };
 
@@ -309,6 +388,7 @@ namespace OpenPixel.UI
                 case 3: _state.Settings.HotkeyHideIsland = val; break;
                 case 4: _state.Settings.HotkeyScreenshot = val; break;
                 case 5: _state.Settings.HotkeyColorPicker = val; break;
+                case 6: _state.Settings.HotkeyQuickStart = val; break;
             }
             NotifyChanged();
             IslandMainForm.ReRegisterGlobalHotkeys();
@@ -512,34 +592,6 @@ namespace OpenPixel.UI
             float dt = _lastAnimMs > 0 ? Math.Clamp((now - _lastAnimMs) / 1000.0f, 0.001f, 0.08f) : 0.016f;
             _lastAnimMs = now;
 
-            if (_swallowing)
-            {
-                _swallowProgress = Math.Min(1.0f, _swallowProgress + dt * 4.8f);
-                float t = _swallowProgress * _swallowProgress * (3.0f - 2.0f * _swallowProgress);
-                Rectangle scr = Screen.FromControl(this).Bounds;
-                int targetW = 190;
-                int targetH = 38;
-                int targetX = scr.Left + (scr.Width - targetW) / 2;
-                int targetY = scr.Top;
-                int nx = (int)MathF.Round(_normalBounds.X + (targetX - _normalBounds.X) * t);
-                int ny = (int)MathF.Round(_normalBounds.Y + (targetY - _normalBounds.Y) * t);
-                int nw = Math.Max(140, (int)MathF.Round(_normalBounds.Width + (targetW - _normalBounds.Width) * t));
-                int nh = Math.Max(34, (int)MathF.Round(_normalBounds.Height + (targetH - _normalBounds.Height) * t));
-                Bounds = new Rectangle(nx, ny, nw, nh);
-                _windowReveal = Math.Clamp(1.0f - t, 0.0f, 1.0f);
-                if (_swallowProgress >= 1.0f)
-                {
-                    _swallowing = false;
-                    _swallowProgress = 0.0f;
-                    _windowReveal = 1.0f;
-                    Hide();
-                    Bounds = _normalBounds;
-                    return;
-                }
-                RenderNow();
-                return;
-            }
-
             bool moved = false;
 
             float nav = Approach(_navY, _navTargetY, dt, 15.0f);
@@ -599,6 +651,8 @@ namespace OpenPixel.UI
             }
 
             if (moved) RenderNow();
+            else if (_state.ActiveSettingsCat != SettingsCategory.Appearance && !_searchFocused)
+                _animTimer.Stop();
         }
 
         private float GetToggle(string key, bool value)
@@ -727,7 +781,10 @@ namespace OpenPixel.UI
                     var prevState = _renderer.G.Save();
                     _renderer.G.ResetTransform();
                     _renderer.G.CompositingMode = CompositingMode.SourceCopy;
-                    _renderer.G.DrawImageUnscaled(_bgCacheBitmap, 0, 0);
+                    _renderer.G.DrawImage(_bgCacheBitmap,
+                        new Rectangle(0, 0, Width, Height),
+                        new Rectangle(0, 0, _bgCacheBitmap.Width, _bgCacheBitmap.Height),
+                        GraphicsUnit.Pixel);
                     _renderer.G.Restore(prevState);
                 }
                 else
@@ -736,7 +793,7 @@ namespace OpenPixel.UI
                     if (useBlurBg)
                     {
                         using var gp = CreateRoundedPath(frame, 12);
-                        Region prevC = _renderer.G.Clip;
+                        var blurClipState = _renderer.G.Save();
                         _renderer.G.SetClip(gp, CombineMode.Replace);
                         Color blurTint = s.Theme == SurfaceTheme.CandyGlass
                             ? Color.FromArgb(165, 36, 12, 32)
@@ -744,7 +801,7 @@ namespace OpenPixel.UI
                         drewSettingsBlur = _renderer.RenderBlurBackdrop(
                             Bounds, 0, 0, LW, LH,
                             effectiveBlur, blurTint);
-                        _renderer.G.Clip = prevC;
+                        _renderer.G.Restore(blurClipState);
                     }
                     if (!drewSettingsBlur)
                     {
@@ -847,7 +904,7 @@ namespace OpenPixel.UI
                 }
 
                 float navTop = 94.0f;
-                float navStep = Math.Clamp((LH - navTop - 16.0f) / Math.Max(1, _visibleCats.Count), 26.0f, 34.0f);
+                float navStep = Math.Clamp((LH - navTop - 56.0f) / Math.Max(1, _visibleCats.Count), 22.0f, 32.0f);
                 float navH = navStep - 3.0f;
 
                 // Slide the highlight pill to the active row
@@ -901,6 +958,44 @@ namespace OpenPixel.UI
                 if (_visibleCats.Count == 0)
                 {
                     _renderer.DrawTextStr("No matches", new RectangleF(20, navTop, RailWidth - 32, 24), 10.5f, false, Color.FromArgb(255, 120, 120, 126));
+                }
+
+                // Bottom-left Discord "Join" pill button (cleanly spaced below About)
+                {
+                    float pillW = 92.0f;
+                    float pillH = 26.0f;
+                    var joinPill = new RectangleF((RailWidth - pillW) * 0.5f, LH - pillH - 10.0f, pillW, pillH);
+                    float jHov = GetHover("set-join-discord", _renderer.IsHovered(joinPill, _mouseX, _mouseY));
+                    Color dcBg = Color.FromArgb(Math.Clamp((int)(225 + 30 * jHov), 0, 255), 88, 101, 242);
+                    _renderer.FillRoundedRect(joinPill, pillH * 0.5f, dcBg);
+                    _renderer.DrawRoundedRect(joinPill, pillH * 0.5f, Color.FromArgb(Math.Clamp((int)(70 + 80 * jHov), 0, 255), 255, 255, 255), 1.0f);
+                    _renderer.DrawLucideIcon("discord", joinPill.X + 24.0f, joinPill.Y + pillH * 0.5f, 13.5f, Color.White, 1.6f);
+                    _renderer.DrawTextStr("Join", new RectangleF(joinPill.X + 35.0f, joinPill.Y, pillW - 44.0f, pillH),
+                        10.6f, true, Color.White, hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion("set-join-discord", joinPill, () =>
+                    {
+                        long nowMs = Environment.TickCount64;
+                        if (nowMs - _lastDiscordJoinMs < 1200) return;
+                        _lastDiscordJoinMs = nowMs;
+                        _draggingTitlebar = false;
+                        _draggingWheel = false;
+                        _draggingValBar = false;
+                        _renderer.ClearActiveDrag();
+                        if (Capture) Capture = false;
+                        // Offload ShellExecuteEx off the WinForms STA UI thread so opening the
+                        // browser/Discord never blocks, re-enters message loops, or freezes Settings.
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try
+                            {
+                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://discord.gg/wtTcA6WaaK")
+                                {
+                                    UseShellExecute = true
+                                });
+                            }
+                            catch { }
+                        });
+                    });
                 }
 
                 // Subtle vertical border between left rail and content
@@ -1396,6 +1491,104 @@ namespace OpenPixel.UI
                             "If a black box shows around the island, or it flickers, your graphics card's driver is the likely cause: the processor draws OpenPixel instead. It uses a little more of the processor. Takes effect the next time OpenPixel starts (quit it from the tray and open it again).",
                             paneX, ref py, paneW, s.DrawWithProcessor, "cpu", contentTheme, 96.0f, true,
                             () => { s.DrawWithProcessor = !s.DrawWithProcessor; NotifyChanged(); });
+
+                        py += 8.0f;
+                        Section("EASY SNAP (WINDOW ZONES)", paneX, ref py, contentTheme);
+                        FlatToggleRow(
+                            "Enable Easy Snap",
+                            "Drag any window or pulled-out browser tab and hold your shortcut key (default: Shift) to show snap zones and drop it into place. Customize layouts independently per monitor.",
+                            paneX, ref py, paneW, s.EasySnapEnabled, "easysnap-en", contentTheme, 74.0f, true,
+                            () => { s.EasySnapEnabled = !s.EasySnapEnabled; NotifyChanged(); });
+
+                        // Shortcut selector row
+                        {
+                            _renderer.DrawTextStr("Hold shortcut while dragging", new RectangleF(paneX, py + 4, paneW, 18), 10.6f, true, contentTheme.TextPrimary);
+                            py += 26.0f;
+                            EasySnapShortcut[] shortcuts = { EasySnapShortcut.Shift, EasySnapShortcut.Ctrl, EasySnapShortcut.Alt, EasySnapShortcut.RightClick, EasySnapShortcut.Always };
+                            float gap = 8.0f;
+                            float bw = (paneW - gap * (shortcuts.Length - 1)) / shortcuts.Length;
+                            for (int i = 0; i < shortcuts.Length; ++i)
+                            {
+                                var br = new RectangleF(paneX + i * (bw + gap), py, bw, 30.0f);
+                                bool act = s.EasySnapShortcut == shortcuts[i];
+                                _renderer.FillRoundedRect(br, 15.0f, act ? Color.FromArgb(255, 237, 237, 237) : Color.FromArgb(255, 20, 20, 24));
+                                _renderer.DrawRoundedRect(br, 15.0f, act ? Color.FromArgb(255, 237, 237, 237) : Color.FromArgb(255, 44, 44, 48), 1.0f);
+                                _renderer.DrawTextStr(EasySnapService.ShortcutDisplayName(shortcuts[i]), br, 9.4f, act,
+                                    act ? Color.FromArgb(255, 16, 16, 18) : contentTheme.TextPrimary, hAlign: StringAlignment.Center);
+                                EasySnapShortcut capSc = shortcuts[i];
+                                if (ControlVisible(br))
+                                    _renderer.AddHitRegion($"es-sc-{i}", br, () => { s.EasySnapShortcut = capSc; NotifyChanged(); });
+                            }
+                            py += 44.0f;
+                        }
+
+                        // Per-monitor layout customization
+                        {
+                            Screen[] screens = Screen.AllScreens;
+                            if (screens.Length == 0) screens = new[] { Screen.PrimaryScreen };
+                            _state.EasySnapSelectedMonitorIdx = Math.Clamp(_state.EasySnapSelectedMonitorIdx, 0, screens.Length - 1);
+                            Screen selScr = screens[_state.EasySnapSelectedMonitorIdx];
+                            var mCfg = EasySnapService.GetOrCreateMonitorConfig(s, selScr.DeviceName);
+
+                            _renderer.DrawTextStr("Per-monitor layout", new RectangleF(paneX, py, paneW, 18), 10.6f, true, contentTheme.TextPrimary);
+                            py += 24.0f;
+
+                            float mx = paneX;
+                            for (int m = 0; m < screens.Length; ++m)
+                            {
+                                string mLabel = $"Monitor {m + 1} ({screens[m].Bounds.Width}×{screens[m].Bounds.Height})";
+                                float mw = Math.Min(180.0f, Math.Max(120.0f, mLabel.Length * 6.4f + 20.0f));
+                                var mr = new RectangleF(mx, py, mw, 28.0f);
+                                bool act = m == _state.EasySnapSelectedMonitorIdx;
+                                _renderer.FillRoundedRect(mr, 14.0f, act ? contentTheme.Accent : Color.FromArgb(255, 20, 20, 24));
+                                _renderer.DrawTextStr(mLabel, mr, 9.0f, act, act ? ThemeSpec.AdaptiveInkForBackground(contentTheme.Accent) : contentTheme.TextPrimary, hAlign: StringAlignment.Center);
+                                int capM = m;
+                                if (ControlVisible(mr))
+                                    _renderer.AddHitRegion($"es-mon-{m}", mr, () => { _state.EasySnapSelectedMonitorIdx = capM; EasySnapService.PreviewMonitorLayout(_state, screens[capM]); RenderNow(); });
+                                mx += mw + 8.0f;
+                                if (mx + 120.0f > paneX + paneW) { mx = paneX; py += 34.0f; }
+                            }
+                            py += 38.0f;
+
+                            FlatToggleRow(
+                                $"Enable snapping on Monitor {_state.EasySnapSelectedMonitorIdx + 1}",
+                                "Turn off to disable snap zones on this specific monitor only.",
+                                paneX, ref py, paneW, mCfg.Enabled, "es-mon-en", contentTheme, 56.0f, true,
+                                () => { mCfg.Enabled = !mCfg.Enabled; NotifyChanged(); });
+
+                            EasySnapLayoutPreset[] presets =
+                            {
+                                EasySnapLayoutPreset.PriorityGrid, EasySnapLayoutPreset.Columns2,
+                                EasySnapLayoutPreset.Columns3, EasySnapLayoutPreset.Grid2x2,
+                                EasySnapLayoutPreset.Rows2, EasySnapLayoutPreset.LeftMainRightStack,
+                                EasySnapLayoutPreset.RightMainLeftStack, EasySnapLayoutPreset.FocusCenter
+                            };
+                            float pGap = 8.0f;
+                            float pw = (paneW - pGap * 3.0f) / 4.0f;
+                            for (int i = 0; i < presets.Length; ++i)
+                            {
+                                int col = i % 4, row = i / 4;
+                                var pr = new RectangleF(paneX + col * (pw + pGap), py + row * 38.0f, pw, 32.0f);
+                                bool act = mCfg.Layout == presets[i];
+                                _renderer.FillRoundedRect(pr, 10.0f, act ? Color.FromArgb(255, 237, 237, 237) : Color.FromArgb(255, 20, 20, 24));
+                                _renderer.DrawRoundedRect(pr, 10.0f, act ? Color.FromArgb(255, 237, 237, 237) : Color.FromArgb(255, 44, 44, 48), 1.0f);
+                                _renderer.DrawTextStr(EasySnapService.PresetDisplayName(presets[i]), pr, 9.2f, act,
+                                    act ? Color.FromArgb(255, 16, 16, 18) : contentTheme.TextPrimary, hAlign: StringAlignment.Center);
+                                EasySnapLayoutPreset capP = presets[i];
+                                if (ControlVisible(pr))
+                                    _renderer.AddHitRegion($"es-preset-{i}", pr, () =>
+                                    {
+                                        mCfg.Layout = capP;
+                                        NotifyChanged();
+                                        EasySnapService.PreviewMonitorLayout(_state, selScr);
+                                    });
+                            }
+                            py += 86.0f;
+
+                            Slider("Zone spacing", $"{mCfg.GapPx} px", paneX, ref py, paneW,
+                                mCfg.GapPx / 24.0f, "es-gap", contentTheme,
+                                n => { mCfg.GapPx = Math.Clamp((int)MathF.Round(n * 24.0f), 0, 24); NotifyChanged(); });
+                        }
                         break;
                     }
 
@@ -2075,6 +2268,18 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Keys:
                     {
+                        Section("QUICK START (RAYCAST-STYLE LAUNCHER)", paneX, ref py, contentTheme);
+                        FlatToggleRow(
+                            "Enable Quick Start",
+                            "Rust-accelerated instant app launcher, calculator, unit converter, clipboard search, and window commands following your OpenPixel theme. Default shortcut: Alt + Space.",
+                            paneX, ref py, paneW, s.QuickStartEnabled, "qs-enable", contentTheme, 74.0f, true,
+                            () =>
+                            {
+                                s.QuickStartEnabled = !s.QuickStartEnabled;
+                                NotifyChanged();
+                                IslandMainForm.ReRegisterGlobalHotkeys();
+                            });
+
                         Section("GLOBAL SHORTCUTS (CLICK ANY ROW TO EDIT)", paneX, ref py, contentTheme);
                         string[] labels =
                         {
@@ -2083,7 +2288,8 @@ namespace OpenPixel.UI
                             "Mute microphone",
                             "Hide / show island",
                             "Screenshot",
-                            "Screen color picker"
+                            "Screen color picker",
+                            "Quick Start launcher"
                         };
                         float keysH = CardHeight(20.0f, labels.Length * 42.0f + 38.0f);
                         Card(py, keysH, paneX, paneW, cardBg2, hairline);
@@ -2254,14 +2460,14 @@ namespace OpenPixel.UI
             // Subtle specular glass sheen reflecting live blur/hover
             if (theme.IsGlass || settings.Theme == SurfaceTheme.Acrylic)
             {
-                Region prevClip = _renderer.G.Clip;
+                var sheenState = _renderer.G.Save();
                 _renderer.G.SetClip(path, CombineMode.Intersect);
                 using var sheen = new LinearGradientBrush(
                     new RectangleF(hudX, hudY, hudW, Math.Max(4f, hudH * 0.5f)),
-                    Color.FromArgb((int)(28 + 18 * hudHover), 255, 255, 255),
+                    Color.FromArgb(Math.Clamp((int)(28 + 18 * hudHover), 0, 255), 255, 255, 255),
                     Color.FromArgb(0, 255, 255, 255), 90.0f);
                 _renderer.G.FillRectangle(sheen, hudX, hudY, hudW, hudH * 0.5f);
-                _renderer.G.Clip = prevClip;
+                _renderer.G.Restore(sheenState);
             }
             using (var edge = new Pen(Mix(theme.Edge, theme.Accent, hudHover * 0.35f), 1.1f)) _renderer.G.DrawPath(edge, path);
 
@@ -2626,6 +2832,7 @@ namespace OpenPixel.UI
                 ("netspeed",    "Net speed",     "Live download and upload bandwidth with sparkline.", WidgetType.NetSpeed),
                 ("countdown",   "Countdown",     "Live countdown to your next reminder or milestone.", WidgetType.Countdown),
                 ("quote",       "Daily quote",   "Minimal aesthetic quote card — click to cycle.", WidgetType.DailyQuote),
+                ("friends",     "Online friends","Live online friends across Discord, Xbox, and Steam.", WidgetType.OnlineFriends),
                 ("calendar",   "Today",        "The date and current week.",                       WidgetType.Calendar),
                 ("focus",      "Focus timer",  "A Pomodoro timer you start on the island.",        WidgetType.FocusTimer),
                 ("weather",    "Weather",      "Now, and today's high and low.",                   WidgetType.MinimalWeather),
@@ -2836,7 +3043,7 @@ namespace OpenPixel.UI
             // dark ink on a dark card. Preview against the dark widget palette.
             if (theme.IsLight) theme = ThemeSpec.Get(SurfaceTheme.Black);
             bool prevSuppress = _renderer.SuppressHitRegions;
-            Region prevClip = _renderer.G.Clip;
+            var widgetClipState = _renderer.G.Save();
             try
             {
                 _renderer.SuppressHitRegions = true;
@@ -2846,7 +3053,7 @@ namespace OpenPixel.UI
             }
             finally
             {
-                _renderer.G.Clip = prevClip;
+                _renderer.G.Restore(widgetClipState);
                 _renderer.SuppressHitRegions = prevSuppress;
             }
         }

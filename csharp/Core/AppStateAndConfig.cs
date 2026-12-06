@@ -221,6 +221,14 @@ namespace OpenPixel.Core
         public string AiModel { get; set; } = "openai";
         public int AiMaxTokens { get; set; } = 700;
         public string DiscordClientId { get; set; } = "";
+        public bool DiscordAutoConnect { get; set; } = true;
+        public string SteamId64 { get; set; } = "";
+        public bool EasySnapEnabled { get; set; } = true;
+        public EasySnapShortcut EasySnapShortcut { get; set; } = EasySnapShortcut.Shift;
+        public Dictionary<string, EasySnapMonitorConfig> EasySnapMonitors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool QuickStartEnabled { get; set; } = true;
+        public string HotkeyQuickStart { get; set; } = "Alt+Space";
+        public bool QuickLookEnabled { get; set; } = true;
         public string FileConversionOutputFolder { get; set; } = "";
         public int FileConversionQuality { get; set; } = 90;
         public int FileConversionMaxDimension { get; set; } = 0;
@@ -433,6 +441,8 @@ namespace OpenPixel.Core
         public bool ShowCalendarInIsland = false; // Newly shipped Calendar in the island view!
         public bool ShowControlsMixer = false;
         public int ControlsMixerScroll = 0;
+        public bool ShowControlsEasySnap = false;
+        public int EasySnapSelectedMonitorIdx = 0;
         public readonly List<AppAudioSession> AppAudioSessions = new();
         public long LastAppAudioScanMs = 0;
         public bool ShowDeckInIsland = false;     // Dedicated PC Deck view in the island!
@@ -560,6 +570,7 @@ namespace OpenPixel.Core
         public readonly List<string> WallpaperFiles = new();
         public readonly GitHubSnapshot GitHub = new();
         public readonly DiscordSnapshot Discord = new();
+        public readonly OnlineFriendsSnapshot OnlineFriends = new();
         public readonly AiUsageSnapshot AiUsage = new();
         public readonly ConversionSnapshot Conversion = new();
         public bool TerminalBusy = false;

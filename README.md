@@ -13,11 +13,12 @@
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" />
   <img alt="Rust Native" src="https://img.shields.io/badge/Rust-Native%20Engine-DEA584?logo=rust&logoColor=black" />
   <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
+  <a href="https://discord.gg/wtTcA6WaaK"><img alt="Join Discord" src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" /></a>
   <a href="https://github.com/JustNightt/OpenPixel"><img alt="Star on GitHub" src="https://img.shields.io/badge/Star%20on%20GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
 </p>
 
 <p align="center">
-  Windows app <code>v0.5.142</code> &nbsp;·&nbsp; Android deck <code>v0.5.138</code>
+  Windows app <code>v0.5.146</code> &nbsp;·&nbsp; Android deck <code>v0.5.146</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
 </p>
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in **C# / .NET 10 + Rust** (`openpixel_native` + `PublishReadyToRun`) for ultra-fast cold boot times, crisp high-framerate animations, and lower CPU usage, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
@@ -27,15 +28,46 @@
 ## Contents
 
 - [Showcase](#showcase)
+- [New Features (Quick Start, Quick Look & Easy Snap)](#quick-start-quick-look--easy-snap)
 - [Highlights](#highlights)
 - [Windows Desktop Features](#windows-desktop-features)
 - [Android Companion App](#android-companion-app)
 - [Installation](#installation)
+- [Community & Contributing](#community--contributing)
 - [Support the Project](#support-the-project)
 
 ---
 
 ## Showcase
+
+### Quick Start, Quick Look & Easy Snap
+
+#### Quick Start — Raycast-Style Rust Command Palette (`Alt + Space`)
+
+<p align="center">
+  <img src="Images/showcase-quick-start.jpg" alt="OpenPixel Quick Start Command Palette" width="100%" />
+</p>
+<p align="center">
+  <sub>Press <code>Alt + Space</code> (customizable in Settings → Keys) to launch apps, run OpenPixel commands, calculate math &amp; units, and search instantly — powered by Rust fuzzy ranking and matched to your active theme.</sub>
+</p>
+
+#### Quick Look — macOS-Style Instant File Preview (`Space`)
+
+<p align="center">
+  <img src="Images/showcase-quick-look.jpg" alt="OpenPixel Quick Look Instant File Preview" width="100%" />
+</p>
+<p align="center">
+  <sub>Select any supported image, video (MP4, MKV, MOV, WebM, AVI, WMV, and more), code/text file, audio file, or PDF in File Explorer and press <code>Space</code> for an instant macOS-style preview. Click anywhere outside the box or hit <code>Space</code> / <code>Esc</code> to close immediately.</sub>
+</p>
+
+#### Easy Snap — Per-Monitor Window Snapping Zones (`Shift` + Drag)
+
+<p align="center">
+  <img src="Images/showcase-easy-snap.jpg" alt="OpenPixel Easy Snap Per-Monitor Window Zones" width="100%" />
+</p>
+<p align="center">
+  <sub>Drag any window or pulled-out browser tab and hold <code>Shift</code> (or your custom shortcut) to snap into customizable per-monitor layouts (Priority Grid, 2/3 Columns, 2×2 Grid, Focus Center, and more) computed in Rust.</sub>
+</p>
 
 ### Dynamic Notch, Live Synced Lyrics & Fullscreen Lyrics Mode
 
@@ -116,12 +148,16 @@
 
 ## Windows Desktop Features
 
-- **Adaptive Liquid Glass & 11 Surface Themes**: `LiquidGlass`, `CandyGlass`, `Acrylic`, `Black`, `PureBlack`, `Graphite`, `PureWhite`, `Rose`, `Lavender`, `Peach`, and `Sakura`, with curved-bezel optical refraction and Apple-style real-time backdrop luminance adaptation so text stays razor-sharp over both dark wallpapers and bright white windows.
+- **Quick Start Command Palette (`Alt + Space`)**: Raycast-inspired floating command palette powered by Rust app scanning, fuzzy ranking, and expression/unit evaluation (`op_qs_*`) — follows your active OpenPixel theme with a customizable hotkey in **Settings → Keys**.
+- **macOS-Style Quick Look (`Space`)**: Press `Space` over supported images, videos (`mp4`, `mkv`, `mov`, `webm`, `avi`, `wmv`, `m4v`, `flv`, `m2ts`, `mpg`, `3gp`, etc.), text/code, audio, or PDFs in File Explorer (automatically skipping `.iso`, `.apk`, `.exe`, `.zip`) for an instant preview with hardware-accelerated Media Foundation video playback and instant click-outside dismissal.
+- **Easy Snap Per-Monitor Window Zones (`Shift` + Drag)**: PowerToys FancyZones-style window snapping for both normal windows and pulled-out browser tabs, with independent layouts and spacing per monitor and a customizable activation shortcut (`Shift`, `Ctrl`, `Alt`, `Right-Click`, or `Always`).
+- **Online Friends Widget & Upgraded Discord RPC**: Persistent Discord OAuth2/IPC connection with voice channel quick-join, speaking rings, call timer, PTT, and volume controls, plus a new **Online Friends** desktop widget showing live friends across **Discord**, **Xbox**, and **Steam**.
+- **Adaptive Liquid Glass & 11 Surface Themes**: `LiquidGlass`, `CandyGlass`, `Acrylic`, `Black`, `PureBlack`, `Graphite`, `PureWhite`, `Rose`, `Lavender`, `Peach`, and `Sakura`, including real Liquid Glass blur on the slimmer idling notch strip, locked closed-notch sizing across animations, and accurate file-type names in the File Shelf.
 - **Customizable & Reorderable Notch Modules**: Toggle and reorder any module in **Settings → Island**, with automatic fullscreen hiding and a sleek idle strip over active apps.
 - **Dynamic Notch & Media Controls**: Real Windows SMTC integration, transparent media app badges, blurred album-color resting wash, 6-strip distorted hover backdrop, Spotify/YouTube `↻ Loop`, single-step cover transitions, and synced LRCLIB lyrics.
 - **Expanded Terminal & Full-Year GitHub Graph**: Dynamic wide notch expansion for inline PowerShell/CMD sessions and a full 53-week GitHub contribution graph with a `‹ YYYY ›` year switcher.
 - **Local AI Assistant & Token Monitor**: Auto-detects installed local AI tools (`Claude`, `ChatGPT/Codex`, `Gemini`, `Freebuff`, `Ollama`), runs CLIs headlessly in the notch (or connects via Credential Manager API keys), and tracks local token usage across models with a scrollable breakdown.
-- **GTA-Style Radial File Converter**: Hold `Alt+Q` (customizable) over any selected file in Windows File Explorer to summon a theme-matched radial conversion wheel supporting Images (`.png`, `.jpg`, `.jpeg`, `.ico`, `.webp`, `.bmp`), Videos (`.mp4`, `.mkv`, `.webm`, `.mov`, `.gif`, `.mp3`), Audio (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`), Data/Text (`.json`, `.txt`, `.md`, `.csv`, `.tsv`, `.xml`, `.yaml`, `.html`), PDFs, and `.zip` extraction.
+- **GTA-Style Radial File Converter (Rust Liquid Glass)**: Hold `Alt+Q` (customizable) over any selected file in Windows File Explorer to summon a theme-matched radial conversion wheel with Rust-accelerated Liquid Glass backdrop blur, specular rims, and spring hit-testing, supporting Images (`.png`, `.jpg`, `.jpeg`, `.ico`, `.webp`, `.bmp`), Videos (`.mp4`, `.mkv`, `.webm`, `.mov`, `.gif`, `.mp3`), Audio (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`), Data/Text (`.json`, `.txt`, `.md`, `.csv`, `.tsv`, `.xml`, `.yaml`, `.html`), PDFs, and `.zip` extraction.
 - **Interactive Desktop Wallpaper Picker**: Press `Ctrl+Alt+W` (customizable) for a transparent Matuwall-inspired floating thumbnail carousel directly over your desktop with arrow/wheel browsing, `Apply`, `Random`, and `Fit` controls.
 - **Optical Liquid Glass Desktop Widgets**: Pin **World Clock**, **Focus Timer**, **System Stats**, **Weather**, **Today**, **To-Do**, **Photos**, **Batteries**, and **Custom Date** (`Anurati` + `Quicksand`) with resize handles, direct wallpaper sampling, and `+` snap guides.
 - **macOS-Style Custom Bottom Taskbar**: Matches your active notch theme with Gaussian dock magnification, whole-dock hover lift, clean UWP/system app icons without shortcut arrows, automatic native taskbar hiding, and a detached watchdog that restores your original Windows taskbar if OpenPixel is ended in Task Manager.
@@ -136,27 +172,35 @@
 - **Private Wi-Fi QR Pairing**: Scan the QR code shown in OpenPixel on the same Private Wi-Fi network with interactive PC approval, SHA-256 TLS certificate pinning, and Android KeyStore AES-GCM token storage.
 - **Frosted Deck UI**: Embedded Geist typography, song-color gradient backdrop, floating frosted bottom pill bar across **Now**, **Pad**, **Apps**, **Modes**, and **PC**.
 - **Wireless Trackpad & Keyboard (`Pad`)**: Low-latency UDP trackpad with radial cyan dot-matrix touch indicator, `Left` / `Right` / Keyboard bar, and floating text input.
-- **Modes (`Game`, `Present`, `Movie`, `Work`) & PC Power**: 1-tap shortcuts, slideshow clicker with live timer, live CPU/GPU/RAM telemetry, Lock/Sleep/Restart/Shut down, and Wake-on-LAN.
+- **Phone Notification Mirroring & Auto Verification Codes**: Automatically mirrors your phone's notifications to the Windows notch, and relays SMS/app verification codes (OTPs) straight to the notch popup with a dedicated animation—even if general notification mirroring is turned off.
+- **Live Presence Heartbeat & Guided Setup**: Phone Deck only displays actively connected phones, blocks duplicate pairing while already paired, uses the official OpenPixel launcher icon, and includes a guided Android 13+ notification-access setup helper.
 
 ---
 
 ## Installation
 
-### Windows (`OpenPixel-Setup-v0.5.138.exe`)
+### Windows (`openpixel.exe`)
 
-1. Download **`OpenPixel-Setup-v0.5.138.exe`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) and run it. The single setup file contains the self-contained **.NET 10** runtime and every dependency—no separate runtime or DLLs are needed.
-2. OpenPixel installs per-user, creates your **Start Menu** shortcuts and **Windows Installed Apps** entry, then opens. Future releases install automatically in the background.
+1. Download **`openpixel.exe`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) and run it. The single self-contained executable bundles the **.NET 10** runtime, SkiaSharp, WebView2 loader, and Rust `openpixel_native` engine—no separate runtime or loose DLLs are needed.
+2. OpenPixel installs per-user, creates your **Start Menu** shortcuts and **Windows Installed Apps** entry, then opens. Future releases update automatically in the background.
 
 ### Android (`main.apk`)
 
 1. Download and install **`main.apk`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) (Android 9.0+ / API 28+).
-2. Open **PC Deck** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network. Future releases update in place through the app.
+2. Open **Phone → Show QR** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network. Future releases update in place through the app.
+
+---
+
+## Community & Contributing
+
+- **Join the OpenPixel Discord:** [https://discord.gg/wtTcA6WaaK](https://discord.gg/wtTcA6WaaK) — get support, share themes/setups, report bugs, and suggest features (also linked directly inside OpenPixel Settings).
+- **Want to contribute?** Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Unsolicited pull requests are not merged—message **`justnightt`** on Discord or email **[aawab2755@gmail.com](mailto:aawab2755@gmail.com)** before opening a PR to ask for a merge.
 
 ---
 
 ## Support the Project
 
-OpenPixel is free and local-first: no accounts, no cloud servers and no feature gates. If it is useful to you, you can [star OpenPixel on GitHub](https://github.com/JustNightt/OpenPixel). Starring is optional and never unlocks or locks anything.
+OpenPixel is free and local-first: no accounts, no cloud servers and no feature gates. If it is useful to you, you can [star OpenPixel on GitHub](https://github.com/JustNightt/OpenPixel) or [join our Discord](https://discord.gg/wtTcA6WaaK). Starring is optional and never unlocks or locks anything.
 
 The source is available for inspection and private personal use under the repository's [LICENSE](LICENSE). OpenPixel is **source-available, not open-source software**. Compiled DLLs, EXEs, APKs, and ZIPs are excluded from Git and distributed through Releases.
 

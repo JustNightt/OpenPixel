@@ -13,6 +13,12 @@ namespace OpenPixel.UI
     // Displays a white-backed QR code framed by 4 white corner brackets,
     // shelf & clipboard transfer instructions, and a full-width white Done pill.
     // ========================================================================
+    public enum PhoneQrMode
+    {
+        SendFiles = 0,
+        PairPc = 1
+    }
+
     public sealed class PhoneTransferQrWindow : Form
     {
         private static PhoneTransferQrWindow _active;
@@ -26,22 +32,33 @@ namespace OpenPixel.UI
         private float _mouseX = -1000.0f;
         private float _mouseY = -1000.0f;
         private string _lastHoverId = "";
-        private bool _showAppInstallQr = false; // Default: no-app direct file transfer QR
+        private PhoneQrMode _mode = PhoneQrMode.SendFiles;
+        private bool _showAppInstallQr = false;
 
-        public static void ShowFor(GlobalAppState state, Rectangle? islandScreenRect = null)
+        public static void ShowFor(
+            GlobalAppState state, Rectangle? islandScreenRect = null,
+            PhoneQrMode mode = PhoneQrMode.SendFiles, bool startOnAppDownload = false)
         {
             if (state == null) return;
             try
             {
                 if (_active != null && !_active.IsDisposed)
                 {
+                    _active._mode = mode;
+                    _active._showAppInstallQr = startOnAppDownload;
+                    _active.Text = mode == PhoneQrMode.PairPc ? "Link phone to this PC" : "Send to your phone";
                     _active.PositionNear(islandScreenRect);
                     if (!_active.Visible) _active.Show();
                     _active.Activate();
                     _active.RenderNow();
                     return;
                 }
-                _active = new PhoneTransferQrWindow(state);
+                _active = new PhoneTransferQrWindow(state)
+                {
+                    _mode = mode,
+                    _showAppInstallQr = startOnAppDownload
+                };
+                _active.Text = mode == PhoneQrMode.PairPc ? "Link phone to this PC" : "Send to your phone";
                 _active.PositionNear(islandScreenRect);
                 _active.Show();
                 _active.Activate();
@@ -174,8 +191,10 @@ namespace OpenPixel.UI
                 if (!drewGlass) _renderer.FillRoundedRect(card, 18.0f, bg);
                 _renderer.DrawRoundedRect(card, 18.0f, border, 1.0f);
 
-                // Header: "Send to your phone" + circular X close button
-                _renderer.DrawTextStr("Send to your phone", new RectangleF(20, 16, lw - 64, 24), 12.2f, true, textPrimary);
+                // Header: distinct title for "Link phone to this PC" vs "Send files to your phone"
+                bool isPairMode = _mode == PhoneQrMode.PairPc;
+                string headerTitle = isPairMode ? "Link your phone to this PC" : "Send files to your phone";
+                _renderer.DrawTextStr(headerTitle, new RectangleF(20, 16, lw - 64, 24), 12.2f, true, textPrimary);
                 var closeCircle = new RectangleF(lw - 42, 14, 26, 26);
                 bool closeHov = _renderer.IsHovered(closeCircle, _mouseX, _mouseY);
                 _renderer.FillCircle(closeCircle.X + 13, closeCircle.Y + 13, 13.0f,
@@ -188,18 +207,18 @@ namespace OpenPixel.UI
                 }
                 _renderer.AddHitRegion("qr-close", closeCircle, ClosePopover);
 
-                // Mode toggle: [ Files (No App) ] | [ Android App ]
+                // Mode toggle: Pair mode => [ Link PC ] | [ Android App ], Shelf mode => [ Send Files ] | [ Android App ]
                 var modeTrack = new RectangleF(20, 48, lw - 40, 28);
                 _renderer.FillRoundedRect(modeTrack, 14.0f, light ? Color.FromArgb(20, 12, 12, 14) : Color.FromArgb(24, 255, 255, 255));
                 float halfW = (modeTrack.Width - 4.0f) * 0.5f;
-                var filesTab = new RectangleF(modeTrack.X + 2.0f, modeTrack.Y + 2.0f, halfW, 24.0f);
-                var appTab = new RectangleF(filesTab.Right, modeTrack.Y + 2.0f, halfW, 24.0f);
+                var primaryTab = new RectangleF(modeTrack.X + 2.0f, modeTrack.Y + 2.0f, halfW, 24.0f);
+                var appTab = new RectangleF(primaryTab.Right, modeTrack.Y + 2.0f, halfW, 24.0f);
                 Color activePill = light ? Color.FromArgb(255, 20, 20, 24) : Color.FromArgb(255, 242, 242, 246);
                 Color activeInk = light ? Color.White : Color.FromArgb(255, 16, 16, 18);
-                _renderer.FillRoundedRect(_showAppInstallQr ? appTab : filesTab, 12.0f, activePill);
-                _renderer.DrawTextStr("Files (No App)", filesTab, 9.2f, !_showAppInstallQr, !_showAppInstallQr ? activeInk : textMuted, hAlign: StringAlignment.Center);
+                _renderer.FillRoundedRect(_showAppInstallQr ? appTab : primaryTab, 12.0f, activePill);
+                _renderer.DrawTextStr(isPairMode ? "Link PC" : "Send Files", primaryTab, 9.2f, !_showAppInstallQr, !_showAppInstallQr ? activeInk : textMuted, hAlign: StringAlignment.Center);
                 _renderer.DrawTextStr("Android App", appTab, 9.2f, _showAppInstallQr, _showAppInstallQr ? activeInk : textMuted, hAlign: StringAlignment.Center);
-                _renderer.AddHitRegion("qr-mode-files", filesTab, () => { _showAppInstallQr = false; RenderNow(); });
+                _renderer.AddHitRegion("qr-mode-files", primaryTab, () => { _showAppInstallQr = false; RenderNow(); });
                 _renderer.AddHitRegion("qr-mode-app", appTab, () => { _showAppInstallQr = true; RenderNow(); });
 
                 // White-backed QR card framed by 4 crisp corner brackets
@@ -209,8 +228,19 @@ namespace OpenPixel.UI
                 var qrCard = new RectangleF(qrCardX, qrCardY, qrCardSize, qrCardSize);
                 _renderer.FillRoundedRect(qrCard, 16.0f, Color.White);
 
-                string shelfUrl = LocalNetworkServers.BuildShelfShareUrl(_state);
-                string qrPayload = _showAppInstallQr ? LocalNetworkServers.AndroidAppDownloadUrl : shelfUrl;
+                string qrPayload;
+                if (_showAppInstallQr)
+                {
+                    qrPayload = LocalNetworkServers.AndroidAppDownloadUrl;
+                }
+                else if (isPairMode)
+                {
+                    qrPayload = LocalNetworkServers.BuildDeckPairingQrPayload(_state);
+                }
+                else
+                {
+                    qrPayload = LocalNetworkServers.BuildShelfShareUrl(_state);
+                }
                 _renderer.DrawQrCode(qrPayload,
                     qrCard.X + 14, qrCard.Y + 14, qrCardSize - 28, Color.Black, Color.White);
 
@@ -220,42 +250,71 @@ namespace OpenPixel.UI
 
                 // Bold headline + helper copy
                 float ty = qrCard.Bottom + 16.0f;
-                string headline = _showAppInstallQr
-                    ? "Scan with your phone's camera to install the OpenPixel app."
-                    : "Scan with your phone's camera to download PC files (no app needed).";
-                _renderer.DrawTextStr(headline, new RectangleF(20, ty, lw - 40, 36), 11.2f, true, textPrimary, noWrap: false);
-                ty += 38.0f;
-
-                if (!_showAppInstallQr)
+                if (isPairMode && !_showAppInstallQr)
                 {
-                    _renderer.DrawTextStr(shelfUrl, new RectangleF(20, ty, lw - 40, 16), 8.6f, false, textMuted, mono: true);
-                    ty += 20.0f;
+                    _renderer.DrawTextStr("Scan in OpenPixel Deck to link your phone to this Windows PC.",
+                        new RectangleF(20, ty, lw - 40, 36), 11.2f, true, textPrimary, noWrap: false);
+                    ty += 40.0f;
+                    string pCode = string.IsNullOrWhiteSpace(_state.ActivePairingCode) ? "------" : _state.ActivePairingCode;
+                    _renderer.DrawTextStr($"Pairing code:  {pCode}", new RectangleF(20, ty, lw - 40, 22), 12.0f, true, theme.Accent, mono: true);
+                    ty += 24.0f;
+                    _renderer.DrawTextStr($"PC endpoint: {_state.LocalPrivateIp}:{_state.Settings.PcDeckTlsPort}",
+                        new RectangleF(20, ty, lw - 40, 18), 9.0f, false, textMuted, mono: true);
+                    ty += 22.0f;
+                    _renderer.DrawTextStr("Keep both devices on the same Wi-Fi network. Once paired, your phone stays linked automatically.",
+                        new RectangleF(20, ty, lw - 40, 34), 9.0f, false, textMuted, noWrap: false);
+
+                    var refreshRect = new RectangleF(20, lh - 92, lw - 40, 32);
+                    bool refHov = _renderer.IsHovered(refreshRect, _mouseX, _mouseY);
+                    _renderer.FillRoundedRect(refreshRect, 16.0f,
+                        light ? Color.FromArgb(refHov ? 36 : 22, 12, 12, 14) : Color.FromArgb(refHov ? 46 : 28, 255, 255, 255));
+                    _renderer.DrawTextStr("Generate new pairing code", refreshRect, 10.0f, true, textPrimary, hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion("qr-refresh-code", refreshRect, () =>
+                    {
+                        LocalNetworkServers.GenerateTwoMinutePairingCode(_state);
+                        RenderNow();
+                    });
                 }
-
-                string shelfLine = _state.ShelfFiles.Count == 0
-                    ? "No files selected yet. Pick files below or drop them on the island."
-                    : $"{_state.ShelfFiles.Count} file{(_state.ShelfFiles.Count == 1 ? "" : "s")} ready on this PC for your phone to download.";
-                _renderer.DrawTextStr(shelfLine, new RectangleF(20, ty, lw - 40, 30), 9.2f, false, textMuted, noWrap: false);
-                ty += 32.0f;
-
-                string clipToggle = _state.SendToPhoneIncludeClipboard
-                    ? "Copied text is shared on the phone page too. Turn off"
-                    : "Copied text sharing is off. Turn on";
-                var clipToggleRect = new RectangleF(20, ty, lw - 40, 26);
-                _renderer.DrawTextStr(clipToggle, clipToggleRect, 9.0f, true, textPrimary, noWrap: false);
-                _renderer.AddHitRegion("qr-clip-toggle", clipToggleRect, () =>
+                else
                 {
-                    _state.SendToPhoneIncludeClipboard = !_state.SendToPhoneIncludeClipboard;
-                    RenderNow();
-                });
+                    string shelfUrl = LocalNetworkServers.BuildShelfShareUrl(_state);
+                    string headline = _showAppInstallQr
+                        ? "Scan with your phone's camera to install the OpenPixel Android app."
+                        : "Scan with your phone's camera to download PC files (no app needed).";
+                    _renderer.DrawTextStr(headline, new RectangleF(20, ty, lw - 40, 36), 11.2f, true, textPrimary, noWrap: false);
+                    ty += 38.0f;
 
-                // "+ Pick files from PC" button above Done
-                var pickRect = new RectangleF(20, lh - 92, lw - 40, 32);
-                bool pickHov = _renderer.IsHovered(pickRect, _mouseX, _mouseY);
-                _renderer.FillRoundedRect(pickRect, 16.0f,
-                    light ? Color.FromArgb(pickHov ? 36 : 22, 12, 12, 14) : Color.FromArgb(pickHov ? 46 : 28, 255, 255, 255));
-                _renderer.DrawTextStr("+ Pick files from PC", pickRect, 10.0f, true, textPrimary, hAlign: StringAlignment.Center);
-                _renderer.AddHitRegion("qr-pick-files", pickRect, PickFilesFromPc);
+                    if (!_showAppInstallQr)
+                    {
+                        _renderer.DrawTextStr(shelfUrl, new RectangleF(20, ty, lw - 40, 16), 8.6f, false, textMuted, mono: true);
+                        ty += 20.0f;
+                    }
+
+                    string shelfLine = _state.ShelfFiles.Count == 0
+                        ? "No files selected yet. Pick files below or drop them on the island."
+                        : $"{_state.ShelfFiles.Count} file{(_state.ShelfFiles.Count == 1 ? "" : "s")} ready on this PC for your phone to download.";
+                    _renderer.DrawTextStr(shelfLine, new RectangleF(20, ty, lw - 40, 30), 9.2f, false, textMuted, noWrap: false);
+                    ty += 32.0f;
+
+                    string clipToggle = _state.SendToPhoneIncludeClipboard
+                        ? "Copied text is shared on the phone page too. Turn off"
+                        : "Copied text sharing is off. Turn on";
+                    var clipToggleRect = new RectangleF(20, ty, lw - 40, 26);
+                    _renderer.DrawTextStr(clipToggle, clipToggleRect, 9.0f, true, textPrimary, noWrap: false);
+                    _renderer.AddHitRegion("qr-clip-toggle", clipToggleRect, () =>
+                    {
+                        _state.SendToPhoneIncludeClipboard = !_state.SendToPhoneIncludeClipboard;
+                        RenderNow();
+                    });
+
+                    // "+ Pick files from PC" button above Done
+                    var pickRect = new RectangleF(20, lh - 92, lw - 40, 32);
+                    bool pickHov = _renderer.IsHovered(pickRect, _mouseX, _mouseY);
+                    _renderer.FillRoundedRect(pickRect, 16.0f,
+                        light ? Color.FromArgb(pickHov ? 36 : 22, 12, 12, 14) : Color.FromArgb(pickHov ? 46 : 28, 255, 255, 255));
+                    _renderer.DrawTextStr("+ Pick files from PC", pickRect, 10.0f, true, textPrimary, hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion("qr-pick-files", pickRect, PickFilesFromPc);
+                }
 
                 // Full-width white pill "Done" button at bottom
                 var doneRect = new RectangleF(20, lh - 50, lw - 40, 34);

@@ -603,8 +603,8 @@ half4 main(float2 fragCoord) {
             float reuseWithoutCaptureMs = 0.0f,
             float minRefreshIntervalMs = 0.0f)
         {
-            if (targetGraphics == null || dipW <= 4.0f || dipH <= 3.0f) return false;
-            if (screenRect.Width <= 8 || screenRect.Height <= 3 || screenRect.Width > 4096 || screenRect.Height > 4096)
+            if (targetGraphics == null || dipW <= 4.0f || dipH <= 0.5f) return false;
+            if (screenRect.Width <= 8 || screenRect.Height <= 2 || screenRect.Width > 4096 || screenRect.Height > 4096)
                 return false;
 
             try

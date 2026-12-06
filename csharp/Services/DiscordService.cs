@@ -14,7 +14,8 @@ namespace OpenPixel.Services
 {
     // Discord's local RPC endpoint. The user supplies their own Discord
     // application (client ID + optional secret) and authorises this PC once;
-    // the resulting token is kept in Windows Credential Manager.
+    // the resulting access & refresh tokens are kept in Windows Credential Manager
+    // and OpenPixel stays permanently connected with silent auto-reconnect.
     public static class DiscordService
     {
         private static readonly object Gate = new();
@@ -28,12 +29,27 @@ namespace OpenPixel.Services
         private static bool _running;
         private static bool _authorizing;
         private static int _nonce;
+        private static string _subscribedChannelId = "";
 
         // Test seams: never set by the running app. They let the headless suite
         // exercise the real IPC frames against a private fake pipe.
         internal static string TokenOverrideForTest;
         internal static string PipeNameOverrideForTest;
         private static readonly Dictionary<string, string> GuildNames = new();
+
+        public static bool IsRunning => _running;
+
+        public static void AutoConnectIfConfigured(GlobalAppState state)
+        {
+            if (state == null || _running) return;
+            if (!state.Settings.DiscordAutoConnect) return;
+            if (string.IsNullOrWhiteSpace(state.Settings.DiscordClientId)) return;
+            // Only auto-connect silently if the user has already authorized at least once
+            string cached = TokenOverrideForTest ?? CredentialStore.Read(FeatureCredentialTargets.DiscordToken);
+            string refresh = CredentialStore.Read(FeatureCredentialTargets.DiscordRefreshToken);
+            if (string.IsNullOrWhiteSpace(cached) && string.IsNullOrWhiteSpace(refresh)) return;
+            ConnectInternal(state, userInitiated: false);
+        }
 
         public static void Connect(GlobalAppState state)
         {
@@ -49,10 +65,17 @@ namespace OpenPixel.Services
                 WindowsSystemHooks.RequestUiWake();
                 return;
             }
+            state.Settings.DiscordAutoConnect = true;
+            ConfigManager.SaveAtomic(state);
+            ConnectInternal(state, userInitiated: true);
+        }
 
+        private static void ConnectInternal(GlobalAppState state, bool userInitiated)
+        {
             _state = state;
             _running = true;
             _authorizing = false;
+            _subscribedChannelId = "";
             lock (state.SyncRoot)
             {
                 state.Discord.Connecting = true;
@@ -64,22 +87,20 @@ namespace OpenPixel.Services
             }
             WindowsSystemHooks.RequestUiWake();
             _cts = new CancellationTokenSource();
-            _ = Task.Run(() => RunAsync(state, _cts.Token));
+            _ = Task.Run(() => RunSupervisorAsync(state, userInitiated, _cts.Token));
         }
 
-        public static void Disconnect(GlobalAppState state)
+        public static void Disconnect(GlobalAppState state, bool disableAutoConnect = true)
         {
-            try { _cts?.Cancel(); } catch { }
-            try { SendClose(); } catch { }
-            try { _pipe?.Dispose(); } catch { }
-            _pipe = null;
-            _stream = null;
-            _running = false;
-            lock (Pending)
+            if (disableAutoConnect && state != null)
             {
-                foreach (var tcs in Pending.Values) tcs.TrySetException(new InvalidOperationException("Disconnected."));
-                Pending.Clear();
+                state.Settings.DiscordAutoConnect = false;
+                ConfigManager.SaveAtomic(state);
             }
+            try { _cts?.Cancel(); } catch { }
+            ClosePipeOnly();
+            _running = false;
+            _subscribedChannelId = "";
             if (state != null)
             {
                 lock (state.SyncRoot)
@@ -88,10 +109,29 @@ namespace OpenPixel.Services
                     state.Discord.Connected = false;
                     state.Discord.Authenticated = false;
                     state.Discord.InVoice = false;
+                    state.Discord.ChannelId = "";
+                    state.Discord.ChannelName = "";
+                    state.Discord.GuildId = "";
+                    state.Discord.GuildName = "";
+                    state.Discord.CallStartedMs = 0;
                     state.Discord.Members.Clear();
+                    state.Discord.VoiceChannels.Clear();
                     state.Discord.Error = "";
                 }
                 WindowsSystemHooks.RequestUiWake();
+            }
+        }
+
+        private static void ClosePipeOnly()
+        {
+            try { SendClose(); } catch { }
+            try { _pipe?.Dispose(); } catch { }
+            _pipe = null;
+            _stream = null;
+            lock (Pending)
+            {
+                foreach (var tcs in Pending.Values) tcs.TrySetException(new InvalidOperationException("Disconnected."));
+                Pending.Clear();
             }
         }
 
@@ -107,6 +147,85 @@ namespace OpenPixel.Services
             if (state == null) return;
             bool deaf = !state.Discord.SelfDeaf;
             _ = SetVoiceSettingsAsync(state, state.Discord.SelfMute, deaf);
+        }
+
+        public static void TogglePushToTalk(GlobalAppState state)
+        {
+            if (state == null) return;
+            bool nextPtt = !state.Discord.PushToTalk;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SET_VOICE_SETTINGS", new
+                    {
+                        mode = new { type = nextPtt ? "PUSH_TO_TALK" : "VOICE_ACTIVITY" }
+                    }, 6000).ConfigureAwait(false);
+                    lock (state.SyncRoot) state.Discord.PushToTalk = nextPtt;
+                    WindowsSystemHooks.RequestUiWake();
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void AdjustOutputVolume(GlobalAppState state, float delta)
+        {
+            if (state == null) return;
+            float next = Math.Clamp(state.Discord.OutputVolume + delta, 0.0f, 200.0f);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SET_VOICE_SETTINGS", new { output = new { volume = next } }, 6000).ConfigureAwait(false);
+                    lock (state.SyncRoot) state.Discord.OutputVolume = next;
+                    WindowsSystemHooks.RequestUiWake();
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void AdjustInputVolume(GlobalAppState state, float delta)
+        {
+            if (state == null) return;
+            float next = Math.Clamp(state.Discord.InputVolume + delta, 0.0f, 100.0f);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SET_VOICE_SETTINGS", new { input = new { volume = next } }, 6000).ConfigureAwait(false);
+                    lock (state.SyncRoot) state.Discord.InputVolume = next;
+                    WindowsSystemHooks.RequestUiWake();
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void LeaveVoiceChannel(GlobalAppState state)
+        {
+            if (state == null) return;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SELECT_VOICE_CHANNEL", new { channel_id = (string)null }, 8000).ConfigureAwait(false);
+                    await RefreshVoiceAsync(state).ConfigureAwait(false);
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void JoinVoiceChannel(GlobalAppState state, string channelId)
+        {
+            if (state == null || string.IsNullOrWhiteSpace(channelId)) return;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SELECT_VOICE_CHANNEL", new { channel_id = channelId, force = true }, 8000).ConfigureAwait(false);
+                    await RefreshVoiceAsync(state).ConfigureAwait(false);
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
         }
 
         private static async Task SetVoiceSettingsAsync(GlobalAppState state, bool mute, bool deaf)
@@ -127,30 +246,76 @@ namespace OpenPixel.Services
             }
         }
 
-        private static async Task RunAsync(GlobalAppState state, CancellationToken token)
+        // Permanent connection supervisor: stays connected for the entire lifetime of the session
+        // and silently reconnects if Discord restarts or launches later.
+        private static async Task RunSupervisorAsync(GlobalAppState state, bool userInitiated, CancellationToken token)
         {
+            bool allowPrompt = userInitiated;
+            bool isTestPipe = !string.IsNullOrWhiteSpace(PipeNameOverrideForTest);
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    bool connectedOnce = await RunSessionOnceAsync(state, allowPrompt, token).ConfigureAwait(false);
+                    allowPrompt = false; // Never pop up Discord authorization repeatedly in background retries
+
+                    if (token.IsCancellationRequested || isTestPipe || !state.Settings.DiscordAutoConnect)
+                        break;
+
+                    // Wait silently before reconnecting (e.g. if Discord desktop was closed or restarting)
+                    int delayMs = connectedOnce ? 5000 : 10000;
+                    try { await Task.Delay(delayMs, token).ConfigureAwait(false); }
+                    catch { break; }
+                }
+            }
+            finally
+            {
+                ClosePipeOnly();
+                _running = false;
+                if (state != null)
+                {
+                    lock (state.SyncRoot)
+                    {
+                        state.Discord.Connecting = false;
+                        state.Discord.Connected = false;
+                        state.Discord.Authenticated = false;
+                    }
+                }
+                WindowsSystemHooks.RequestUiWake();
+            }
+        }
+
+        private static async Task<bool> RunSessionOnceAsync(GlobalAppState state, bool allowInteractiveAuth, CancellationToken token)
+        {
+            bool reachedConnected = false;
+            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(token);
             try
             {
                 if (!await OpenPipeAsync().ConfigureAwait(false))
                 {
-                    SetError(state, "Discord desktop is not running (or local RPC is disabled).");
-                    return;
+                    if (allowInteractiveAuth)
+                        SetError(state, "Discord desktop is not running (or local RPC is disabled).");
+                    return false;
                 }
 
                 _ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _ = Task.Run(() => ReadLoopAsync(token));
+                Task readTask = Task.Run(() => ReadLoopAsync(sessionCts.Token));
+
                 await SendFrameAsync(0, new { v = 1, client_id = state.Settings.DiscordClientId }).ConfigureAwait(false);
                 Task<bool> readyTask = _ready.Task;
                 Task completed = await Task.WhenAny(readyTask, Task.Delay(8000, token)).ConfigureAwait(false);
                 if (completed != readyTask || !await readyTask.ConfigureAwait(false))
                     throw new InvalidOperationException("Discord did not answer. Is the desktop app signed in?");
 
-                await AuthenticateAsync(state).ConfigureAwait(false);
+                await AuthenticateAsync(state, allowInteractiveAuth).ConfigureAwait(false);
                 lock (state.SyncRoot) state.Discord.Authenticated = true;
 
-                await TryLoadGuildsAsync().ConfigureAwait(false);
+                await TryLoadGuildsAsync(state).ConfigureAwait(false);
                 await RefreshVoiceSettingsAsync(state).ConfigureAwait(false);
                 await RefreshVoiceAsync(state).ConfigureAwait(false);
+
+                // Subscribe to real-time voice channel switch events so updates are instant
+                try { await RequestAsync("SUBSCRIBE", null, 4000, evtName: "VOICE_CHANNEL_SELECT").ConfigureAwait(false); } catch { }
 
                 lock (state.SyncRoot)
                 {
@@ -159,29 +324,37 @@ namespace OpenPixel.Services
                     state.Discord.Error = "";
                     state.Discord.UpdatedMs = ConfigManager.GetTickMs();
                 }
+                reachedConnected = true;
                 WindowsSystemHooks.RequestUiWake();
-                _ = Task.Run(() => PollVoiceAsync(state, token));
+
+                // Stay alive until EITHER the pipe closes (readTask ends) OR cancellation is requested.
+                Task pollTask = PollVoiceAsync(state, sessionCts.Token);
+                await Task.WhenAny(readTask, pollTask).ConfigureAwait(false);
+                sessionCts.Cancel();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                if (!token.IsCancellationRequested) SetError(state, Friendly(ex));
+                if (!token.IsCancellationRequested && allowInteractiveAuth)
+                    SetError(state, Friendly(ex));
             }
             finally
             {
-                if (!token.IsCancellationRequested)
-                {
-                    try { _pipe?.Dispose(); } catch { }
-                    _pipe = null;
-                    _stream = null;
-                    _running = false;
-                }
+                sessionCts.Cancel();
+                ClosePipeOnly();
+                _subscribedChannelId = "";
                 if (state != null)
                 {
-                    lock (state.SyncRoot) state.Discord.Connecting = false;
+                    lock (state.SyncRoot)
+                    {
+                        state.Discord.Connecting = false;
+                        state.Discord.Connected = false;
+                        state.Discord.Authenticated = false;
+                    }
                 }
                 WindowsSystemHooks.RequestUiWake();
             }
+            return reachedConnected;
         }
 
         private static async Task<bool> OpenPipeAsync()
@@ -223,7 +396,7 @@ namespace OpenPixel.Services
             return false;
         }
 
-        private static async Task AuthenticateAsync(GlobalAppState state)
+        private static async Task AuthenticateAsync(GlobalAppState state, bool allowInteractiveAuth)
         {
             string cached = TokenOverrideForTest ?? CredentialStore.Read(FeatureCredentialTargets.DiscordToken);
             if (!string.IsNullOrWhiteSpace(cached))
@@ -235,9 +408,35 @@ namespace OpenPixel.Services
                 }
                 catch
                 {
-                    CredentialStore.Delete(FeatureCredentialTargets.DiscordToken);
+                    // Try refreshing via saved refresh_token before ever asking user to re-authorize
+                    string secretForRefresh = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret);
+                    string refreshToken = CredentialStore.Read(FeatureCredentialTargets.DiscordRefreshToken);
+                    if (!string.IsNullOrWhiteSpace(secretForRefresh) && !string.IsNullOrWhiteSpace(refreshToken))
+                    {
+                        var refreshed = await RefreshAccessTokenAsync(state.Settings.DiscordClientId, secretForRefresh, refreshToken).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(refreshed.AccessToken))
+                        {
+                            try
+                            {
+                                await RequestAsync("AUTHENTICATE", new { access_token = refreshed.AccessToken }, 12000).ConfigureAwait(false);
+                                if (TokenOverrideForTest == null)
+                                {
+                                    CredentialStore.Save(FeatureCredentialTargets.DiscordToken, refreshed.AccessToken);
+                                    if (!string.IsNullOrWhiteSpace(refreshed.RefreshToken))
+                                        CredentialStore.Save(FeatureCredentialTargets.DiscordRefreshToken, refreshed.RefreshToken);
+                                }
+                                return;
+                            }
+                            catch { }
+                        }
+                    }
+                    if (TokenOverrideForTest == null)
+                        CredentialStore.Delete(FeatureCredentialTargets.DiscordToken);
                 }
             }
+
+            if (!allowInteractiveAuth)
+                throw new InvalidOperationException("Discord session expired. Click Connect once to re-authorize.");
 
             _authorizing = true;
             SetStatus(state, "Approve OpenPixel in the Discord window…");
@@ -255,18 +454,27 @@ namespace OpenPixel.Services
             if (code.Length == 0) throw new InvalidOperationException("Discord authorization was cancelled.");
 
             string token = code;
+            string newRefresh = "";
             string secret = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret);
             if (!string.IsNullOrWhiteSpace(secret))
             {
-                string exchanged = await ExchangeCodeAsync(state.Settings.DiscordClientId, secret, code).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(exchanged)) token = exchanged;
+                var exchanged = await ExchangeCodeAsync(state.Settings.DiscordClientId, secret, code).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(exchanged.AccessToken))
+                {
+                    token = exchanged.AccessToken;
+                    newRefresh = exchanged.RefreshToken;
+                }
             }
             await RequestAsync("AUTHENTICATE", new { access_token = token }, 12000).ConfigureAwait(false);
             if (TokenOverrideForTest == null)
+            {
                 CredentialStore.Save(FeatureCredentialTargets.DiscordToken, token);
+                if (!string.IsNullOrWhiteSpace(newRefresh))
+                    CredentialStore.Save(FeatureCredentialTargets.DiscordRefreshToken, newRefresh);
+            }
         }
 
-        private static async Task<string> ExchangeCodeAsync(string clientId, string secret, string code)
+        private static async Task<(string AccessToken, string RefreshToken)> ExchangeCodeAsync(string clientId, string secret, string code)
         {
             try
             {
@@ -280,19 +488,43 @@ namespace OpenPixel.Services
                 });
                 using HttpResponseMessage response = await Http.PostAsync("https://discord.com/api/oauth2/token", content).ConfigureAwait(false);
                 string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) return "";
+                if (!response.IsSuccessStatusCode) return ("", "");
                 using JsonDocument doc = JsonDocument.Parse(body);
-                return doc.RootElement.TryGetProperty("access_token", out JsonElement token) ? token.GetString() ?? "" : "";
+                string at = doc.RootElement.TryGetProperty("access_token", out JsonElement token) ? token.GetString() ?? "" : "";
+                string rt = doc.RootElement.TryGetProperty("refresh_token", out JsonElement rtok) ? rtok.GetString() ?? "" : "";
+                return (at, rt);
             }
-            catch { return ""; }
+            catch { return ("", ""); }
+        }
+
+        private static async Task<(string AccessToken, string RefreshToken)> RefreshAccessTokenAsync(string clientId, string secret, string refreshToken)
+        {
+            try
+            {
+                using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["client_id"] = clientId,
+                    ["client_secret"] = secret,
+                    ["grant_type"] = "refresh_token",
+                    ["refresh_token"] = refreshToken
+                });
+                using HttpResponseMessage response = await Http.PostAsync("https://discord.com/api/oauth2/token", content).ConfigureAwait(false);
+                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) return ("", "");
+                using JsonDocument doc = JsonDocument.Parse(body);
+                string at = doc.RootElement.TryGetProperty("access_token", out JsonElement token) ? token.GetString() ?? "" : "";
+                string rt = doc.RootElement.TryGetProperty("refresh_token", out JsonElement rtok) ? rtok.GetString() ?? "" : "";
+                return (at, rt);
+            }
+            catch { return ("", ""); }
         }
 
         private static async Task PollVoiceAsync(GlobalAppState state, CancellationToken token)
         {
-            while (!token.IsCancellationRequested && _running)
+            while (!token.IsCancellationRequested && _stream != null)
             {
                 try { await Task.Delay(5000, token).ConfigureAwait(false); } catch { return; }
-                if (token.IsCancellationRequested || !_running) return;
+                if (token.IsCancellationRequested || _stream == null) return;
                 await RefreshVoiceAsync(state).ConfigureAwait(false);
                 await RefreshVoiceSettingsAsync(state).ConfigureAwait(false);
             }
@@ -306,27 +538,85 @@ namespace OpenPixel.Services
                 if (!root.TryGetProperty("data", out JsonElement data)) return;
                 bool mute = data.TryGetProperty("mute", out JsonElement m) && m.ValueKind == JsonValueKind.True;
                 bool deaf = data.TryGetProperty("deaf", out JsonElement d) && d.ValueKind == JsonValueKind.True;
+                bool ptt = data.TryGetProperty("mode", out JsonElement mode) &&
+                           mode.TryGetProperty("type", out JsonElement mt) &&
+                           string.Equals(mt.GetString(), "PUSH_TO_TALK", StringComparison.OrdinalIgnoreCase);
+                float outVol = state.Discord.OutputVolume;
+                if (data.TryGetProperty("output", out JsonElement outEl) &&
+                    outEl.TryGetProperty("volume", out JsonElement ov) && ov.TryGetSingle(out float ovf))
+                    outVol = ovf;
+                float inVol = state.Discord.InputVolume;
+                if (data.TryGetProperty("input", out JsonElement inEl) &&
+                    inEl.TryGetProperty("volume", out JsonElement iv) && iv.TryGetSingle(out float ivf))
+                    inVol = ivf;
+
                 lock (state.SyncRoot)
                 {
                     state.Discord.SelfMute = mute;
                     state.Discord.SelfDeaf = deaf;
+                    state.Discord.PushToTalk = ptt;
+                    state.Discord.OutputVolume = outVol;
+                    state.Discord.InputVolume = inVol;
                 }
                 WindowsSystemHooks.RequestUiWake();
             }
             catch { }
         }
 
-        private static async Task TryLoadGuildsAsync()
+        private static async Task TryLoadGuildsAsync(GlobalAppState state)
         {
             try
             {
                 JsonElement root = await RequestAsync("GET_GUILDS", null, 5000).ConfigureAwait(false);
-                if (!root.TryGetProperty("data", out JsonElement data) || data.ValueKind != JsonValueKind.Array) return;
+                if (!root.TryGetProperty("data", out JsonElement data)) return;
+                JsonElement guildsEl = data.ValueKind == JsonValueKind.Array
+                    ? data
+                    : (data.TryGetProperty("guilds", out JsonElement gArr) && gArr.ValueKind == JsonValueKind.Array ? gArr : default);
+                if (guildsEl.ValueKind != JsonValueKind.Array) return;
                 GuildNames.Clear();
-                foreach (JsonElement guild in data.EnumerateArray())
+                string firstGuildId = "";
+                foreach (JsonElement guild in guildsEl.EnumerateArray())
                 {
                     if (guild.TryGetProperty("id", out JsonElement id) && guild.TryGetProperty("name", out JsonElement name))
-                        GuildNames[id.GetString() ?? ""] = name.GetString() ?? "";
+                    {
+                        string gid = id.GetString() ?? "";
+                        GuildNames[gid] = name.GetString() ?? "";
+                        if (string.IsNullOrEmpty(firstGuildId)) firstGuildId = gid;
+                    }
+                }
+                if (!string.IsNullOrEmpty(firstGuildId))
+                    await TryLoadVoiceChannelsForGuildAsync(state, firstGuildId).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        private static async Task TryLoadVoiceChannelsForGuildAsync(GlobalAppState state, string guildId)
+        {
+            if (string.IsNullOrWhiteSpace(guildId)) return;
+            try
+            {
+                JsonElement root = await RequestAsync("GET_CHANNELS", new { guild_id = guildId }, 5000).ConfigureAwait(false);
+                if (!root.TryGetProperty("data", out JsonElement data)) return;
+                JsonElement chArr = data.ValueKind == JsonValueKind.Array
+                    ? data
+                    : (data.TryGetProperty("channels", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.Array ? cEl : default);
+                if (chArr.ValueKind != JsonValueKind.Array) return;
+                string gName = GuildNames.TryGetValue(guildId, out string gn) ? gn : "";
+                var list = new List<DiscordVoiceChannelInfo>();
+                foreach (JsonElement ch in chArr.EnumerateArray())
+                {
+                    int type = ch.TryGetProperty("type", out JsonElement t) && t.TryGetInt32(out int tv) ? tv : -1;
+                    if (type != 2) continue; // 2 = GUILD_VOICE
+                    string id = ch.TryGetProperty("id", out JsonElement cid) ? cid.GetString() ?? "" : "";
+                    string name = ch.TryGetProperty("name", out JsonElement cname) ? cname.GetString() ?? "" : "";
+                    if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name))
+                        list.Add(new DiscordVoiceChannelInfo { Id = id, Name = name, GuildId = guildId, GuildName = gName });
+                    if (list.Count >= 6) break;
+                }
+                lock (state.SyncRoot)
+                {
+                    state.Discord.VoiceChannels.Clear();
+                    state.Discord.VoiceChannels.AddRange(list);
                 }
             }
             catch { }
@@ -342,14 +632,19 @@ namespace OpenPixel.Services
                     lock (state.SyncRoot)
                     {
                         state.Discord.InVoice = false;
+                        state.Discord.ChannelId = "";
                         state.Discord.ChannelName = "";
+                        state.Discord.GuildId = "";
                         state.Discord.GuildName = "";
+                        state.Discord.CallStartedMs = 0;
                         state.Discord.Members.Clear();
                     }
+                    _subscribedChannelId = "";
                     WindowsSystemHooks.RequestUiWake();
                     return;
                 }
 
+                string channelId = data.TryGetProperty("id", out JsonElement idEl) ? idEl.GetString() ?? "" : "";
                 string channel = data.TryGetProperty("name", out JsonElement nameEl) ? nameEl.GetString() ?? "" : "Voice";
                 string guildId = data.TryGetProperty("guild_id", out JsonElement gid) ? gid.GetString() ?? "" : "";
                 string guildName = GuildNames.TryGetValue(guildId, out string gn) ? gn : "";
@@ -374,6 +669,7 @@ namespace OpenPixel.Services
                             display = nick.GetString();
                         members.Add(new DiscordMemberInfo
                         {
+                            Id = userId,
                             Name = display,
                             AvatarUrl = userId,
                             Muted = vs.TryGetProperty("mute", out JsonElement m) && m.ValueKind == JsonValueKind.True,
@@ -384,21 +680,127 @@ namespace OpenPixel.Services
                     }
                 }
 
+                bool switchedGuild = !string.IsNullOrEmpty(guildId) && guildId != state.Discord.GuildId;
                 lock (state.SyncRoot)
                 {
+                    bool wasInVoice = state.Discord.InVoice && state.Discord.ChannelId == channelId;
                     state.Discord.InVoice = true;
+                    state.Discord.ChannelId = channelId;
                     state.Discord.ChannelName = channel;
+                    state.Discord.GuildId = guildId;
                     state.Discord.GuildName = guildName;
+                    if (!wasInVoice || state.Discord.CallStartedMs <= 0)
+                        state.Discord.CallStartedMs = ConfigManager.GetTickMs();
                     state.Discord.Members.Clear();
                     state.Discord.Members.AddRange(members);
                     state.Discord.UpdatedMs = ConfigManager.GetTickMs();
                 }
+
+                if (!string.IsNullOrEmpty(channelId) && channelId != _subscribedChannelId)
+                {
+                    _subscribedChannelId = channelId;
+                    try
+                    {
+                        await RequestAsync("SUBSCRIBE", new { channel_id = channelId }, 3000, evtName: "SPEAKING_START").ConfigureAwait(false);
+                        await RequestAsync("SUBSCRIBE", new { channel_id = channelId }, 3000, evtName: "SPEAKING_STOP").ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+                if (switchedGuild)
+                    _ = TryLoadVoiceChannelsForGuildAsync(state, guildId);
+
                 WindowsSystemHooks.RequestUiWake();
             }
             catch (Exception ex)
             {
                 SetError(state, ex.Message);
             }
+        }
+
+        // Returns online Discord friends via RPC GET_RELATIONSHIPS (if available) plus active voice peers.
+        public static async Task<List<OnlineFriendInfo>> TryGetOnlineFriendsAsync(GlobalAppState state)
+        {
+            var result = new List<OnlineFriendInfo>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Live voice channel peers are always available when in a call
+            if (state != null)
+            {
+                lock (state.SyncRoot)
+                {
+                    if (state.Discord.Connected && state.Discord.InVoice)
+                    {
+                        foreach (var m in state.Discord.Members)
+                        {
+                            if (string.IsNullOrWhiteSpace(m.Name) || !seen.Add(m.Name)) continue;
+                            result.Add(new OnlineFriendInfo
+                            {
+                                Id = "dc-" + (string.IsNullOrEmpty(m.Id) ? m.Name : m.Id),
+                                Name = m.Name,
+                                Platform = FriendPlatform.Discord,
+                                Status = m.Speaking ? "Speaking" : "In Voice",
+                                Activity = string.IsNullOrWhiteSpace(state.Discord.ChannelName) ? "Voice channel" : "#" + state.Discord.ChannelName
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 2. Try RPC GET_RELATIONSHIPS when connected (returns online/idle/dnd friends if scope permits)
+            if (_stream != null && state != null && state.Discord.Connected)
+            {
+                try
+                {
+                    JsonElement root = await RequestAsync("GET_RELATIONSHIPS", null, 4000).ConfigureAwait(false);
+                    if (root.TryGetProperty("data", out JsonElement data) &&
+                        data.TryGetProperty("relationships", out JsonElement rels) &&
+                        rels.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement rel in rels.EnumerateArray())
+                        {
+                            int rType = rel.TryGetProperty("type", out JsonElement rt) && rt.TryGetInt32(out int rv) ? rv : 0;
+                            if (rType != 1) continue; // 1 = FRIEND
+                            string presenceStatus = "";
+                            string activityName = "";
+                            if (rel.TryGetProperty("presence", out JsonElement pres))
+                            {
+                                presenceStatus = pres.TryGetProperty("status", out JsonElement st) ? (st.GetString() ?? "") : "";
+                                if (pres.TryGetProperty("activity", out JsonElement act) && act.ValueKind == JsonValueKind.Object)
+                                    activityName = act.TryGetProperty("name", out JsonElement an) ? (an.GetString() ?? "") : "";
+                            }
+                            if (string.IsNullOrEmpty(presenceStatus) ||
+                                presenceStatus.Equals("offline", StringComparison.OrdinalIgnoreCase) ||
+                                presenceStatus.Equals("invisible", StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            string name = "";
+                            string uid = "";
+                            if (rel.TryGetProperty("user", out JsonElement user))
+                            {
+                                uid = user.TryGetProperty("id", out JsonElement idEl) ? (idEl.GetString() ?? "") : "";
+                                if (user.TryGetProperty("global_name", out JsonElement gn) && gn.ValueKind == JsonValueKind.String)
+                                    name = gn.GetString() ?? "";
+                                if (string.IsNullOrWhiteSpace(name) && user.TryGetProperty("username", out JsonElement un))
+                                    name = un.GetString() ?? "";
+                            }
+                            if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) continue;
+
+                            result.Add(new OnlineFriendInfo
+                            {
+                                Id = "dc-" + (string.IsNullOrEmpty(uid) ? name : uid),
+                                Name = name,
+                                Platform = FriendPlatform.Discord,
+                                Status = presenceStatus.Equals("idle", StringComparison.OrdinalIgnoreCase) ? "Away"
+                                       : presenceStatus.Equals("dnd", StringComparison.OrdinalIgnoreCase) ? "Busy"
+                                       : (string.IsNullOrEmpty(activityName) ? "Online" : "Playing"),
+                                Activity = activityName
+                            });
+                        }
+                    }
+                }
+                catch { }
+            }
+            return result;
         }
 
         private static async Task ReadLoopAsync(CancellationToken token)
@@ -458,21 +860,27 @@ namespace OpenPixel.Services
                     {
                         if (_state != null) _ = RefreshVoiceAsync(_state);
                     }
+                    else if ((eventName == "SPEAKING_START" || eventName == "SPEAKING_STOP") && _state != null)
+                    {
+                        if (root.TryGetProperty("data", out JsonElement sd) && sd.TryGetProperty("user_id", out JsonElement uidEl))
+                        {
+                            string uid = uidEl.GetString() ?? "";
+                            bool speaking = eventName == "SPEAKING_START";
+                            lock (_state.SyncRoot)
+                            {
+                                foreach (var m in _state.Discord.Members)
+                                {
+                                    if (m.Id == uid || m.AvatarUrl == uid) m.Speaking = speaking;
+                                }
+                            }
+                            WindowsSystemHooks.RequestUiWake();
+                        }
+                    }
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                if (_state != null && _running && !_authorizing)
-                {
-                    lock (_state.SyncRoot)
-                    {
-                        _state.Discord.Connected = false;
-                        _state.Discord.Authenticated = false;
-                    }
-                    SetError(_state, Friendly(ex));
-                }
-                _running = false;
                 _ready?.TrySetResult(false);
                 lock (Pending)
                 {
@@ -492,16 +900,26 @@ namespace OpenPixel.Services
             return "Discord request failed.";
         }
 
-        private static async Task<JsonElement> RequestAsync(string command, object args, int timeoutMs = 10000)
+        private static async Task<JsonElement> RequestAsync(string command, object args, int timeoutMs = 10000, string evtName = null)
         {
             if (_stream == null) throw new InvalidOperationException("Discord is not connected.");
             string nonce = Interlocked.Increment(ref _nonce).ToString();
             var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (Pending) Pending[nonce] = tcs;
 
-            object frame = args == null
-                ? new { cmd = command, nonce }
-                : new { cmd = command, args, nonce };
+            object frame;
+            if (!string.IsNullOrEmpty(evtName))
+            {
+                frame = args == null
+                    ? new { cmd = command, evt = evtName, nonce }
+                    : new { cmd = command, evt = evtName, args, nonce };
+            }
+            else
+            {
+                frame = args == null
+                    ? new { cmd = command, nonce }
+                    : new { cmd = command, args, nonce };
+            }
             await SendFrameAsync(1, frame).ConfigureAwait(false);
 
             Task done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
@@ -567,7 +985,7 @@ namespace OpenPixel.Services
 
         private static string Friendly(Exception ex)
         {
-            if (ex is IOException) return "Discord closed the connection. Reconnect to continue.";
+            if (ex is IOException) return "Discord closed the connection. Reconnecting automatically…";
             return ex.Message;
         }
     }

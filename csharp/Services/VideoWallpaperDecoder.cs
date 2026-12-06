@@ -1,9 +1,12 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace OpenPixel.Services
 {
@@ -74,12 +77,21 @@ namespace OpenPixel.Services
         private int _streamIndex = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
         private int _width;
         private int _height;
+        private int _srcStride;
+        private bool _bottomUpRgb;
+        private int _rotationDeg;
+        private long _frameSeq;
+
+        private static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
+        private static readonly Guid MF_MT_VIDEO_ROTATION = new("c380465d-2271-428c-9b83-ecea3b4a85c1");
+        private static readonly Guid MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS = new("a634a91c-822b-41b9-a494-4de4643612b0");
 
         public bool HasVideo => _hasVideo;
         public string Diagnostics { get; private set; } = "";
         public string LastError => _lastError;
-        public int FrameWidth => _width;
-        public int FrameHeight => _height;
+        public int FrameWidth => (_rotationDeg == 90 || _rotationDeg == 270) ? _height : _width;
+        public int FrameHeight => (_rotationDeg == 90 || _rotationDeg == 270) ? _width : _height;
+        public long FrameSequence => Interlocked.Read(ref _frameSeq);
         public bool IsPaused => _paused;
         public string CurrentPath => _path;
 
@@ -146,8 +158,8 @@ namespace OpenPixel.Services
                 if (_front == null || _width <= 0 || _height <= 0) return false;
                 try
                 {
-                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
                     if (matrix != null)
                     {
                         using var attributes = new ImageAttributes();
@@ -156,7 +168,7 @@ namespace OpenPixel.Services
                     }
                     else
                     {
-                        g.DrawImage(_front, destination);
+                        g.DrawImage(_front, destination, new Rectangle(0, 0, _front.Width, _front.Height), GraphicsUnit.Pixel);
                     }
                     return true;
                 }
@@ -217,14 +229,17 @@ namespace OpenPixel.Services
                 _lastError = "";
                 _resume.Wait();
 
-                long frameTicks = (long)(1000.0 / Math.Clamp(fps, 1.0, 120.0));
-                long nextDue = Environment.TickCount64;
+                double frameMs = 1000.0 / Math.Clamp(fps, 1.0, 120.0);
+                double freqMs = Stopwatch.Frequency / 1000.0;
+                long frameStep = (long)(frameMs * freqMs);
+                long nextDue = Stopwatch.GetTimestamp();
 
                 while (!_stop.IsSet)
                 {
                     if (_paused)
                     {
                         _resume.Wait(100);
+                        nextDue = Stopwatch.GetTimestamp();
                         continue;
                     }
 
@@ -255,14 +270,15 @@ namespace OpenPixel.Services
                             reader = null;
                             if (!Open(ref reader, out _, out _, out _)) break;
                         }
-                        nextDue = Environment.TickCount64;
+                        nextDue = Stopwatch.GetTimestamp();
                         continue;
                     }
 
-                    nextDue += frameTicks;
-                    long wait = nextDue - Environment.TickCount64;
-                    if (wait > 0) _stop.Wait((int)Math.Min(wait, 100));
-                    else if (wait < -250) nextDue = Environment.TickCount64;
+                    nextDue += frameStep;
+                    long nowTs = Stopwatch.GetTimestamp();
+                    double waitMs = (nextDue - nowTs) / freqMs;
+                    if (waitMs > 1.5) _stop.Wait((int)Math.Min(waitMs, 80.0));
+                    else if (waitMs < -200.0) nextDue = nowTs;
                 }
             }
             catch (Exception ex)
@@ -324,14 +340,19 @@ namespace OpenPixel.Services
             width = 0;
             height = 0;
             fps = 30.0;
+            _rotationDeg = 0;
+            _bottomUpRgb = false;
+            _srcStride = 0;
 
             MediaFoundationInterop.IMFAttributes attributes = null;
             try
             {
-                if (MediaFoundationInterop.MFCreateAttributes(out attributes, 2) >= 0 && attributes != null)
+                if (MediaFoundationInterop.MFCreateAttributes(out attributes, 3) >= 0 && attributes != null)
                 {
                     Guid videoProcessing = MfInteropGuid.SourceReaderEnableVideoProcessing;
                     attributes.SetUINT32(ref videoProcessing, 1);
+                    Guid hwTransforms = MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS;
+                    attributes.SetUINT32(ref hwTransforms, 1);
                 }
 
                 int hr = MFCreateSourceReaderFromURL(_path, attributes, out reader);
@@ -363,6 +384,11 @@ namespace OpenPixel.Services
                         if (nativeType.GetUINT64(ref nativeSize, out ulong nativePacked) >= 0)
                         {
                             Diagnostics += $"nativeSize={nativePacked >> 32}x{nativePacked & 0xFFFFFFFF};";
+                        }
+                        Guid rotKey = MF_MT_VIDEO_ROTATION;
+                        if (nativeType.GetUINT32(ref rotKey, out uint rotVal) >= 0)
+                        {
+                            _rotationDeg = (int)(rotVal % 360);
                         }
                     }
                     finally { Marshal.ReleaseComObject(nativeType); }
@@ -407,6 +433,8 @@ namespace OpenPixel.Services
                     {
                         Guid sizeKey = MF_MT_FRAME_SIZE;
                         Guid rateKey = MF_MT_FRAME_RATE;
+                        Guid strideKey = MF_MT_DEFAULT_STRIDE;
+                        Guid rotKey2 = MF_MT_VIDEO_ROTATION;
                         if (current.GetUINT64(ref sizeKey, out ulong packed) >= 0)
                         {
                             width = (int)(packed >> 32);
@@ -417,6 +445,26 @@ namespace OpenPixel.Services
                             uint num = (uint)(rate >> 32);
                             uint den = (uint)(rate & 0xFFFFFFFF);
                             if (den > 0 && num > 0) fps = (double)num / den;
+                        }
+                        _bottomUpRgb = false;
+                        _srcStride = width * 4;
+                        if (current.GetUINT32(ref strideKey, out uint rawStride) >= 0)
+                        {
+                            int signedStride = unchecked((int)rawStride);
+                            if (signedStride < 0)
+                            {
+                                _bottomUpRgb = true;
+                                _srcStride = -signedStride;
+                            }
+                            else if (signedStride > 0)
+                            {
+                                _bottomUpRgb = false;
+                                _srcStride = signedStride;
+                            }
+                        }
+                        if (_rotationDeg == 0 && current.GetUINT32(ref rotKey2, out uint rotVal2) >= 0)
+                        {
+                            _rotationDeg = (int)(rotVal2 % 360);
                         }
                     }
                     finally
@@ -452,9 +500,10 @@ namespace OpenPixel.Services
                 {
                     _front?.Dispose();
                     _back?.Dispose();
-                    _front = new Bitmap(width, height, PixelFormat.Format32bppRgb);
-                    _back = new Bitmap(width, height, PixelFormat.Format32bppRgb);
+                    _front = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                    _back = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
                 }
+                Interlocked.Exchange(ref _frameSeq, 0);
                 _streamIndex = streamIndex;
                 return true;
             }
@@ -517,25 +566,40 @@ namespace OpenPixel.Services
                 if (buffer.Lock(out source, out _, out uint currentLength) < 0 || source == IntPtr.Zero) return;
                 locked = true;
 
+                Bitmap target = _back;
+                int width = _width;
+                int height = _height;
+                if (target == null || width <= 0 || height <= 0) return;
+
+                // Ensure _back is at decoded (unrotated) dimensions before copying
+                if (target.Width != width || target.Height != height)
+                {
+                    target.Dispose();
+                    target = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                    _back = target;
+                }
+
+                // Decode & copy completely OUTSIDE _frameLock so the UI thread never stalls!
+                BitmapData data = target.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    if (_format == SourceFormat.Rgb32) CopyRgb32(source, currentLength, data, width, height, _srcStride, _bottomUpRgb);
+                    else CopyNv12(source, currentLength, data, width, height);
+                }
+                finally
+                {
+                    target.UnlockBits(data);
+                }
+
+                if (_rotationDeg == 90) target.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                else if (_rotationDeg == 180) target.RotateFlip(RotateFlipType.Rotate180FlipNone);
+                else if (_rotationDeg == 270) target.RotateFlip(RotateFlipType.Rotate270FlipNone);
+
                 lock (_frameLock)
                 {
                     if (_back == null || _front == null) return;
-                    int width = _width;
-                    int height = _height;
-                    if (width <= 0 || height <= 0) return;
-
-                    BitmapData data = _back.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
-                    try
-                    {
-                        if (_format == SourceFormat.Rgb32) CopyRgb32(source, currentLength, data, width, height);
-                        else CopyNv12(source, currentLength, data, width, height);
-                    }
-                    finally
-                    {
-                        _back.UnlockBits(data);
-                    }
-
                     (_front, _back) = (_back, _front);
+                    Interlocked.Increment(ref _frameSeq);
                 }
             }
             finally
@@ -545,53 +609,67 @@ namespace OpenPixel.Services
             }
         }
 
-        private static unsafe void CopyRgb32(IntPtr source, uint length, BitmapData data, int width, int height)
+        private static unsafe void CopyRgb32(IntPtr source, uint length, BitmapData data, int width, int height, int defaultStride, bool bottomUp)
         {
             int rowBytes = width * 4;
-            int srcStride = (int)length / Math.Max(1, height);
+            int srcStride = defaultStride >= rowBytes ? defaultStride : (int)(length / Math.Max(1, height));
             if (srcStride < rowBytes) srcStride = rowBytes;
             byte* srcBase = (byte*)source;
             byte* dstBase = (byte*)data.Scan0;
+            int dstStride = data.Stride;
+            int vecLen = Vector<uint>.Count;
+            var alphaMask = new Vector<uint>(0xFF000000u);
+
             for (int y = 0; y < height; ++y)
             {
-                // Media Foundation RGB32 is bottom-up.
-                byte* srcRow = srcBase + (long)(height - 1 - y) * srcStride;
-                byte* dstRow = dstBase + (long)y * data.Stride;
-                Buffer.MemoryCopy(srcRow, dstRow, rowBytes, Math.Min(rowBytes, srcStride));
+                int srcY = bottomUp ? (height - 1 - y) : y;
+                uint* srcRow = (uint*)(srcBase + (long)srcY * srcStride);
+                uint* dstRow = (uint*)(dstBase + (long)y * dstStride);
+                int x = 0;
+                if (Vector.IsHardwareAccelerated)
+                {
+                    int limit = width - vecLen;
+                    for (; x <= limit; x += vecLen)
+                    {
+                        var v = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<Vector<uint>>(srcRow + x);
+                        System.Runtime.CompilerServices.Unsafe.WriteUnaligned(dstRow + x, v | alphaMask);
+                    }
+                }
+                for (; x < width; ++x)
+                    dstRow[x] = srcRow[x] | 0xFF000000u;
             }
         }
 
         private static unsafe void CopyNv12(IntPtr source, uint length, BitmapData data, int width, int height)
         {
-            // Total NV12 payload is stride * height * 1.5, so the luma stride is
-            // the payload divided by 1.5 * height (width when unpadded).
             int srcStride = (int)(length / Math.Max(1.0, height * 1.5));
             if (srcStride < width) srcStride = width;
+            int dstStride = data.Stride;
+            nint yAddr = source;
+            nint uvAddr = source + (nint)((long)srcStride * height);
+            nint dstAddr = data.Scan0;
 
-            byte* yBase = (byte*)source;
-            byte* uvBase = yBase + (long)srcStride * height;
-            byte* dstBase = (byte*)data.Scan0;
-
-            for (int y = 0; y < height; ++y)
+            Parallel.For(0, height, y =>
             {
-                byte* yRow = yBase + (long)y * srcStride;
-                byte* uvRow = uvBase + (long)(y / 2) * srcStride;
-                byte* dstRow = dstBase + (long)y * data.Stride;
+                byte* yRow = (byte*)(yAddr + (nint)((long)y * srcStride));
+                byte* uvRow = (byte*)(uvAddr + (nint)((long)(y >> 1) * srcStride));
+                uint* dstRow = (uint*)(dstAddr + (nint)((long)y * dstStride));
                 for (int x = 0; x < width; ++x)
                 {
-                    int luma = yRow[x];
-                    int u = uvRow[(x / 2) * 2] - 128;
-                    int v = uvRow[(x / 2) * 2 + 1] - 128;
-                    int r = (int)(luma + 1.402 * v);
-                    int g = (int)(luma - 0.344136 * u - 0.714136 * v);
-                    int b = (int)(luma + 1.772 * u);
-                    int i = x * 4;
-                    dstRow[i] = (byte)Math.Clamp(b, 0, 255);
-                    dstRow[i + 1] = (byte)Math.Clamp(g, 0, 255);
-                    dstRow[i + 2] = (byte)Math.Clamp(r, 0, 255);
-                    dstRow[i + 3] = 255;
+                    int c = yRow[x] - 16;
+                    int uvIdx = x & ~1;
+                    int d = uvRow[uvIdx] - 128;
+                    int e = uvRow[uvIdx + 1] - 128;
+                    int c298 = 298 * c;
+                    int r = (c298 + 409 * e + 128) >> 8;
+                    int g = (c298 - 100 * d - 208 * e + 128) >> 8;
+                    int b = (c298 + 516 * d + 128) >> 8;
+                    uint ur = (uint)(r < 0 ? 0 : (r > 255 ? 255 : r));
+                    uint ug = (uint)(g < 0 ? 0 : (g > 255 ? 255 : g));
+                    uint ub = (uint)(b < 0 ? 0 : (b > 255 ? 255 : b));
+                    dstRow[x] = 0xFF000000u | (ur << 16) | (ug << 8) | ub;
                 }
-            }
+            });
         }
 
         public void Dispose() => Stop();

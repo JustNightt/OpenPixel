@@ -3,6 +3,8 @@ package com.openpixel.deck.service;
 import android.app.Notification;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
@@ -15,12 +17,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Automatically watches notifications from ALL email apps (every account in Gmail, Outlook,
- * Yahoo, Proton, Samsung Mail, etc.) and ALL SMS/messaging apps — with zero login required —
- * and relays detected verification codes straight to the paired Windows PC Notch.
+ * Watches Android notifications to:
+ * 1. Always detect & relay 2FA verification codes straight to the PC notch (even if general
+ *    phone notification mirroring is disabled).
+ * 2. Mirror regular phone notifications straight to the paired Windows PC notch when enabled.
  */
 public final class OtpNotificationListenerService extends NotificationListenerService {
     private static final ExecutorService RELAY_EXEC = Executors.newSingleThreadExecutor();
+    private static volatile String lastMirrorKey = "";
+    private static volatile long lastMirrorMs = 0L;
 
     public static boolean isEnabled(Context ctx) {
         try {
@@ -44,6 +49,7 @@ public final class OtpNotificationListenerService extends NotificationListenerSe
         Notification n = sbn.getNotification();
         if (n == null || n.extras == null) return;
         if ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
+        if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
 
         Bundle ex = n.extras;
         String title = charSeqToString(ex.getCharSequence(Notification.EXTRA_TITLE));
@@ -65,11 +71,39 @@ public final class OtpNotificationListenerService extends NotificationListenerSe
             bigText = sb.toString();
         }
 
+        // 1. Verification codes ALWAYS relay to the PC notch, even if general phone notifications are disabled!
         OtpCodeExtractor.Result found = OtpCodeExtractor.extract(pkg, title, text, bigText, subText);
-        if (found == null) return;
-        if (!OtpCodeExtractor.shouldRelayNow(found.code)) return;
+        if (found != null) {
+            if (OtpCodeExtractor.shouldRelayNow(found.code)) {
+                relayToPc(getApplicationContext(), found);
+            }
+            return;
+        }
 
-        relayToPc(getApplicationContext(), found);
+        // 2. General phone notification mirroring (skip noisy system UI / Android system entries)
+        if ("android".equals(pkg) || "com.android.systemui".equals(pkg)) return;
+        String body = !text.isEmpty() ? text : bigText;
+        if (title.isEmpty() && body.isEmpty()) return;
+        if (body.length() > 140) body = body.substring(0, 139) + "\u2026";
+        String appName = resolveAppName(pkg);
+
+        String dedupKey = pkg + "|" + title + "|" + body;
+        long now = System.currentTimeMillis();
+        if (dedupKey.equals(lastMirrorKey) && (now - lastMirrorMs) < 10_000L) return;
+        lastMirrorKey = dedupKey;
+        lastMirrorMs = now;
+
+        relayNotificationToPc(getApplicationContext(), appName, title, body);
+    }
+
+    private String resolveAppName(String pkg) {
+        try {
+            PackageManager pm = getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            CharSequence lbl = pm.getApplicationLabel(ai);
+            if (lbl != null && lbl.length() > 0) return lbl.toString();
+        } catch (Exception ignored) { }
+        return "Phone";
     }
 
     public static void relayToPc(Context appCtx, OtpCodeExtractor.Result result) {
@@ -80,6 +114,18 @@ public final class OtpNotificationListenerService extends NotificationListenerSe
                 if (!store.isPaired()) return;
                 PinnedDeckClient client = new PinnedDeckClient(appCtx, store);
                 client.sendOtpCode(result.code, result.sender, result.source);
+            } catch (Exception ignored) { }
+        });
+    }
+
+    public static void relayNotificationToPc(Context appCtx, String appName, String title, String body) {
+        if (appCtx == null) return;
+        RELAY_EXEC.execute(() -> {
+            try {
+                SecurePairingStore store = new SecurePairingStore(appCtx);
+                if (!store.isPaired() || !store.isPhoneNotifMirrorEnabled()) return;
+                PinnedDeckClient client = new PinnedDeckClient(appCtx, store);
+                client.sendPhoneNotification(appName, title, body);
             } catch (Exception ignored) { }
         });
     }

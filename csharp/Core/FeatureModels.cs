@@ -48,12 +48,22 @@ namespace OpenPixel.Core
 
     public sealed class DiscordMemberInfo
     {
+        public string Id { get; set; } = "";
         public string Name { get; set; } = "";
         public string AvatarUrl { get; set; } = "";
         public bool Muted { get; set; }
         public bool Deafened { get; set; }
         public bool SelfMute { get; set; }
         public bool SelfDeaf { get; set; }
+        public bool Speaking { get; set; }
+    }
+
+    public sealed class DiscordVoiceChannelInfo
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string GuildId { get; set; } = "";
+        public string GuildName { get; set; } = "";
     }
 
     public sealed class DiscordSnapshot
@@ -62,13 +72,86 @@ namespace OpenPixel.Core
         public bool Connected { get; set; }
         public bool Authenticated { get; set; }
         public bool InVoice { get; set; }
+        public string ChannelId { get; set; } = "";
         public string ChannelName { get; set; } = "";
+        public string GuildId { get; set; } = "";
         public string GuildName { get; set; } = "";
         public string Error { get; set; } = "";
         public bool SelfMute { get; set; }
         public bool SelfDeaf { get; set; }
+        public bool PushToTalk { get; set; }
+        public float OutputVolume { get; set; } = 100.0f;
+        public float InputVolume { get; set; } = 100.0f;
+        public long CallStartedMs { get; set; }
         public long UpdatedMs { get; set; }
         public List<DiscordMemberInfo> Members { get; } = new();
+        public List<DiscordVoiceChannelInfo> VoiceChannels { get; } = new();
+    }
+
+    public enum FriendPlatform
+    {
+        Discord = 0,
+        Xbox = 1,
+        Steam = 2
+    }
+
+    public sealed class OnlineFriendInfo
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public FriendPlatform Platform { get; set; }
+        public string Status { get; set; } = "Online"; // "Online", "In-Game", "Away", "In Voice"
+        public string Activity { get; set; } = "";
+        public bool IsPlaying => !string.IsNullOrWhiteSpace(Activity);
+    }
+
+    public sealed class OnlineFriendsSnapshot
+    {
+        public bool Loading { get; set; }
+        public long UpdatedMs { get; set; }
+        public string StatusNote { get; set; } = "";
+        public bool DiscordReady { get; set; }
+        public bool SteamReady { get; set; }
+        public bool XboxReady { get; set; }
+        public List<OnlineFriendInfo> Friends { get; } = new();
+    }
+
+    public enum EasySnapShortcut
+    {
+        Shift = 0,
+        Ctrl = 1,
+        Alt = 2,
+        RightClick = 3,
+        Always = 4
+    }
+
+    public enum EasySnapLayoutPreset
+    {
+        Columns2 = 0,
+        Columns3 = 1,
+        PriorityGrid = 2,
+        Grid2x2 = 3,
+        Rows2 = 4,
+        LeftMainRightStack = 5,
+        RightMainLeftStack = 6,
+        FocusCenter = 7,
+        Custom = 8
+    }
+
+    public sealed class EasySnapZoneNorm
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float W { get; set; }
+        public float H { get; set; }
+    }
+
+    public sealed class EasySnapMonitorConfig
+    {
+        public bool Enabled { get; set; } = true;
+        public EasySnapLayoutPreset Layout { get; set; } = EasySnapLayoutPreset.PriorityGrid;
+        public int GapPx { get; set; } = 8;
+        public List<EasySnapZoneNorm> CustomZones { get; set; } = new();
     }
 
     public sealed class InstalledAiApp
@@ -124,7 +207,10 @@ namespace OpenPixel.Core
     public static class FeatureCredentialTargets
     {
         public const string DiscordToken = "OpenPixel/Discord/AccessToken";
+        public const string DiscordRefreshToken = "OpenPixel/Discord/RefreshToken";
         public const string DiscordClientSecret = "OpenPixel/Discord/ClientSecret";
+        public const string SteamApiKey = "OpenPixel/Friends/SteamApiKey";
+        public const string XboxApiKey = "OpenPixel/Friends/XboxApiKey";
 
         public static string AiApiKey(string provider)
         {

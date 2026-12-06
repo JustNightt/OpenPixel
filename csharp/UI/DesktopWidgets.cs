@@ -136,6 +136,7 @@ namespace OpenPixel.UI
             WidgetType.NetSpeed => 246,
             WidgetType.Countdown => 236,
             WidgetType.DailyQuote => 286,
+            WidgetType.OnlineFriends => 296,
             WidgetType.Batteries => 244,
             WidgetType.FocusTimer => 282,
             WidgetType.CustomTile => 228,
@@ -158,6 +159,7 @@ namespace OpenPixel.UI
             WidgetType.NetSpeed => 116,
             WidgetType.Countdown => 112,
             WidgetType.DailyQuote => 114,
+            WidgetType.OnlineFriends => 196,
             WidgetType.Batteries => 148,
             WidgetType.FocusTimer => 113,
             WidgetType.CustomTile => 122,
@@ -416,6 +418,7 @@ namespace OpenPixel.UI
                     case WidgetType.NetSpeed: DrawNetSpeed(ink, muted, accent); break;
                     case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
                     case WidgetType.DailyQuote: DrawDailyQuote(ink, muted, accent); break;
+                    case WidgetType.OnlineFriends: DrawOnlineFriends(ink, muted, faint, accent); break;
                 }
                 return true;
             }
@@ -602,6 +605,7 @@ namespace OpenPixel.UI
                     case WidgetType.NetSpeed: DrawNetSpeed(ink, muted, accent); break;
                     case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
                     case WidgetType.DailyQuote: DrawDailyQuote(ink, muted, accent); break;
+                    case WidgetType.OnlineFriends: DrawOnlineFriends(ink, muted, faint, accent); break;
                     case WidgetType.CustomTile: DrawCustomTile(ink, muted, faint, accent); break;
                     default: DrawPcStats(ink, muted, faint); break;
                 }
@@ -622,6 +626,7 @@ namespace OpenPixel.UI
                         WidgetType.FlipClock => "Flip Clock",
                         WidgetType.NetSpeed => "Net Speed",
                         WidgetType.DailyQuote => "Daily Quote",
+                        WidgetType.OnlineFriends => "Online Friends",
                         _ => WidgetType.ToString()
                     };
                     var tagR = new RectangleF(8.0f, 6.0f, Math.Clamp(tag.Length * 6.0f + 14.0f, 54.0f, 108.0f), 17.0f);
@@ -1698,6 +1703,157 @@ namespace OpenPixel.UI
             _renderer.DrawTextStr(target.ToString("ddd, MMM d · h:mm tt"), new RectangleF(pad, Height - 20.0f * k, Width - pad * 2.0f, 14.0f * k), 8.5f * k, false, muted);
         }
 
+        private int _friendsPlatformFilter = 0; // 0 = All, 1 = Discord, 2 = Xbox, 3 = Steam
+
+        private void DrawOnlineFriends(Color ink, Color muted, Color faint, Color accent)
+        {
+            OnlineFriendsService.RefreshIfStale(_state);
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+
+            List<OnlineFriendInfo> snapshot;
+            bool loading;
+            string statusNote;
+            lock (_state.SyncRoot)
+            {
+                loading = _state.OnlineFriends.Loading;
+                statusNote = _state.OnlineFriends.StatusNote ?? "";
+                snapshot = new List<OnlineFriendInfo>(_state.OnlineFriends.Friends);
+            }
+
+            var filtered = new List<OnlineFriendInfo>(snapshot.Count);
+            foreach (var f in snapshot)
+            {
+                if (_friendsPlatformFilter == 0 ||
+                    (_friendsPlatformFilter == 1 && f.Platform == FriendPlatform.Discord) ||
+                    (_friendsPlatformFilter == 2 && f.Platform == FriendPlatform.Xbox) ||
+                    (_friendsPlatformFilter == 3 && f.Platform == FriendPlatform.Steam))
+                {
+                    filtered.Add(f);
+                }
+            }
+
+            // Header row: title + online count + Refresh + Setup
+            _renderer.DrawTextStr("ONLINE FRIENDS", new RectangleF(pad, pad, 130.0f * k, 16.0f * k), 8.6f * k, true, muted);
+            string badge = $"{filtered.Count}";
+            var badgeR = new RectangleF(pad + 102.0f * k, pad + 1.0f * k, 24.0f * k, 14.0f * k);
+            _renderer.FillRoundedRect(badgeR, 7.0f * k, Color.FromArgb(46, 48, 209, 88));
+            _renderer.DrawTextStr(badge, badgeR, 8.0f * k, true, Color.FromArgb(255, 72, 232, 114), mono: true, hAlign: StringAlignment.Center);
+
+            var setupR = new RectangleF(Width - pad - 68.0f * k, pad - 1.0f * k, 42.0f * k, 16.0f * k);
+            _renderer.FillRoundedRect(setupR, 7.0f * k, Color.FromArgb(28, ink.R, ink.G, ink.B));
+            _renderer.DrawTextStr("Keys", setupR, 7.8f * k, true, ink, hAlign: StringAlignment.Center);
+            _renderer.AddHitRegion("dw-friends-keys", setupR, () => PromptFriendsKeys(_state));
+
+            var refR = new RectangleF(Width - pad - 22.0f * k, pad - 1.0f * k, 22.0f * k, 16.0f * k);
+            _renderer.FillRoundedRect(refR, 7.0f * k, Color.FromArgb(28, ink.R, ink.G, ink.B));
+            _renderer.DrawTextStr(loading ? "…" : "\u21BB", refR, 8.6f * k, true, ink, hAlign: StringAlignment.Center);
+            _renderer.AddHitRegion("dw-friends-refresh", refR, () => OnlineFriendsService.RefreshIfStale(_state, force: true));
+
+            // Platform filter chips: All · Discord · Xbox · Steam
+            float chipY = pad + 20.0f * k;
+            (string Label, int FilterIdx, Color Col)[] chips =
+            {
+                ("All",     0, accent),
+                ("Discord", 1, Color.FromArgb(255, 88, 101, 242)),
+                ("Xbox",    2, Color.FromArgb(255, 16, 156, 36)),
+                ("Steam",   3, Color.FromArgb(255, 42, 157, 244))
+            };
+            float cx = pad;
+            for (int c = 0; c < chips.Length; ++c)
+            {
+                float cw = (c == 0 ? 34.0f : 56.0f) * k;
+                var cr = new RectangleF(cx, chipY, cw, 18.0f * k);
+                bool active = _friendsPlatformFilter == chips[c].FilterIdx;
+                _renderer.FillRoundedRect(cr, 9.0f * k, active
+                    ? Color.FromArgb(72, chips[c].Col.R, chips[c].Col.G, chips[c].Col.B)
+                    : Color.FromArgb(20, ink.R, ink.G, ink.B));
+                _renderer.DrawTextStr(chips[c].Label, cr, 7.8f * k, active, active ? ink : muted, hAlign: StringAlignment.Center);
+                int capIdx = chips[c].FilterIdx;
+                _renderer.AddHitRegion($"dw-friends-flt-{c}", cr, () => { _friendsPlatformFilter = capIdx; RenderNow(); });
+                cx += cw + 5.0f * k;
+            }
+
+            float listY = chipY + 24.0f * k;
+            if (filtered.Count == 0)
+            {
+                string msg = string.IsNullOrWhiteSpace(statusNote) ? "No friends online" : statusNote;
+                _renderer.DrawTextStr(msg, new RectangleF(pad, listY + 22.0f * k, Width - pad * 2.0f, 34.0f * k),
+                    9.4f * k, false, muted, hAlign: StringAlignment.Center, noWrap: false);
+                return;
+            }
+
+            int maxRows = 4;
+            float rowH = 30.0f * k;
+            for (int i = 0; i < Math.Min(maxRows, filtered.Count); ++i)
+            {
+                var f = filtered[i];
+                float ry = listY + i * rowH;
+                Color platCol = f.Platform switch
+                {
+                    FriendPlatform.Discord => Color.FromArgb(255, 88, 101, 242),
+                    FriendPlatform.Xbox => Color.FromArgb(255, 16, 156, 36),
+                    _ => Color.FromArgb(255, 42, 157, 244)
+                };
+                string platTag = f.Platform switch
+                {
+                    FriendPlatform.Discord => "D",
+                    FriendPlatform.Xbox => "X",
+                    _ => "S"
+                };
+
+                var pBadge = new RectangleF(pad, ry + 5.0f * k, 18.0f * k, 18.0f * k);
+                _renderer.FillRoundedRect(pBadge, 6.0f * k, Color.FromArgb(220, platCol.R, platCol.G, platCol.B));
+                _renderer.DrawTextStr(platTag, pBadge, 8.2f * k, true, Color.White, hAlign: StringAlignment.Center);
+
+                Color dotCol = f.Status.Equals("Away", StringComparison.OrdinalIgnoreCase)
+                    ? Color.FromArgb(255, 255, 190, 40)
+                    : f.Status.Equals("Busy", StringComparison.OrdinalIgnoreCase)
+                        ? Color.FromArgb(255, 255, 84, 74)
+                        : Color.FromArgb(255, 48, 209, 88);
+                _renderer.FillCircle(pBadge.Right - 1.5f * k, pBadge.Bottom - 1.5f * k, 3.0f * k, dotCol);
+
+                float tx = pBadge.Right + 8.0f * k;
+                float tw = Width - tx - pad;
+                if (!string.IsNullOrWhiteSpace(f.Activity))
+                {
+                    _renderer.DrawTextStr(f.Name, new RectangleF(tx, ry + 1.0f * k, tw, 14.0f * k), 9.4f * k, true, ink);
+                    _renderer.DrawTextStr(f.Activity, new RectangleF(tx, ry + 14.5f * k, tw, 12.0f * k), 7.8f * k, false, muted);
+                }
+                else
+                {
+                    _renderer.DrawTextStr(f.Name, new RectangleF(tx, ry + 5.0f * k, tw - 48.0f * k, 16.0f * k), 9.6f * k, true, ink);
+                    _renderer.DrawTextStr(f.Status, new RectangleF(Width - pad - 52.0f * k, ry + 6.0f * k, 52.0f * k, 14.0f * k), 7.8f * k, false, dotCol, hAlign: StringAlignment.Far);
+                }
+            }
+        }
+
+        private static void PromptFriendsKeys(GlobalAppState state)
+        {
+            string steamCurrent = CredentialStore.Read(FeatureCredentialTargets.SteamApiKey);
+            string steamNew = TextPromptForm.AskSecret(
+                "Steam Web API Key",
+                "Optional: paste your Steam Web API key (steamcommunity.com/dev/apikey) to show online Steam friends. Leave blank to keep/skip.",
+                steamCurrent);
+            if (steamNew != null && steamNew != steamCurrent)
+            {
+                if (string.IsNullOrWhiteSpace(steamNew)) CredentialStore.Delete(FeatureCredentialTargets.SteamApiKey);
+                else CredentialStore.Save(FeatureCredentialTargets.SteamApiKey, steamNew.Trim());
+            }
+
+            string xboxCurrent = CredentialStore.Read(FeatureCredentialTargets.XboxApiKey);
+            string xboxNew = TextPromptForm.AskSecret(
+                "Xbox Live API Key (OpenXBL)",
+                "Optional: paste your OpenXBL API key (xbl.io) to show online Xbox friends. Leave blank to keep/skip.",
+                xboxCurrent);
+            if (xboxNew != null && xboxNew != xboxCurrent)
+            {
+                if (string.IsNullOrWhiteSpace(xboxNew)) CredentialStore.Delete(FeatureCredentialTargets.XboxApiKey);
+                else CredentialStore.Save(FeatureCredentialTargets.XboxApiKey, xboxNew.Trim());
+            }
+            OnlineFriendsService.RefreshIfStale(state, force: true);
+        }
+
         private void DrawDailyQuote(Color ink, Color muted, Color accent)
         {
             float k = ScalePercent / 100.0f;
@@ -2576,6 +2732,7 @@ namespace OpenPixel.UI
                 WidgetType.NetSpeed => "Net Speed",
                 WidgetType.Countdown => "Countdown",
                 WidgetType.DailyQuote => "Daily Quote",
+                WidgetType.OnlineFriends => "Online Friends",
                 WidgetType.CustomTile => "Custom Tile",
                 _ => _widget.WidgetType.ToString()
             };

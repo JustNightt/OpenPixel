@@ -1020,8 +1020,10 @@ namespace OpenPixel.Services
             {
                 lock (state.SyncRoot)
                 {
-                    if (state.PairedDeckDevices.Exists(d => !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == authToken))
+                    var matched = state.PairedDeckDevices.Find(d => !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == authToken);
+                    if (matched != null)
                     {
+                        matched.LastSeenMs = ConfigManager.GetTickMs();
                         tokenAccepted = true;
                     }
                 }
@@ -1502,6 +1504,28 @@ namespace OpenPixel.Services
                 return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
             }
 
+            // 10c. Phone Notification Mirroring: display any phone notification right on the PC notch
+            if (path.Equals("/deck/notify", StringComparison.OrdinalIgnoreCase))
+            {
+                string app = ExtractParam("app").Trim();
+                string title = ExtractParam("title").Trim();
+                string body = ExtractParam("body").Trim();
+                if (string.IsNullOrEmpty(app)) app = "Phone";
+                if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(body))
+                    return ("400 Bad Request", "application/json", Encoding.UTF8.GetBytes("{\"error\":\"Empty notification\"}"), "");
+
+                WindowsSystemHooks.PushNotification(
+                    state,
+                    app,
+                    string.IsNullOrEmpty(title) ? app : title,
+                    body,
+                    Color.FromArgb(255, 88, 166, 255),
+                    processId: 0,
+                    showNotchToast: true);
+                WindowsSystemHooks.RequestUiWake();
+                return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
+            }
+
             if (path.Equals("/deck/clipboard", StringComparison.OrdinalIgnoreCase))
             {
                 string txt = ExtractParam("text");
@@ -1922,7 +1946,9 @@ namespace OpenPixel.Services
                             bool authed;
                             lock (state.SyncRoot)
                             {
-                                authed = state.PairedDeckDevices.Exists(d => !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == tok);
+                                var m = state.PairedDeckDevices.Find(d => !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == tok);
+                                authed = m != null;
+                                if (m != null) m.LastSeenMs = ConfigManager.GetTickMs();
                             }
                             if (authed)
                             {
@@ -1949,7 +1975,9 @@ namespace OpenPixel.Services
                             bool authed;
                             lock (state.SyncRoot)
                             {
-                                authed = state.PairedDeckDevices.Exists(d => !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == tok);
+                                var m = state.PairedDeckDevices.Find(d => !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == tok);
+                                authed = m != null;
+                                if (m != null) m.LastSeenMs = ConfigManager.GetTickMs();
                             }
                             if (authed)
                             {

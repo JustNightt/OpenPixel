@@ -85,3 +85,9 @@ Thumbs.db
 
 # Local-only HUD screenshot studio (personal use, never shipped to GitHub)
 website/
+
+# Local Discord bot (private keys — never publish)
+discord-bot/
+
+# Local AI instructions — must stay local and out of GitHub
+AGENTS.md

@@ -141,7 +141,10 @@ namespace OpenPixel.Rendering
             {
                 using var g = Graphics.FromImage(dest);
                 g.CompositingMode = CompositingMode.SourceCopy;
-                g.DrawImageUnscaled(_managedSurface, 0, 0);
+                g.DrawImage(_managedSurface,
+                    new Rectangle(0, 0, dest.Width, dest.Height),
+                    new Rectangle(0, 0, _managedSurface.Width, _managedSurface.Height),
+                    GraphicsUnit.Pixel);
                 return true;
             }
             catch { return false; }

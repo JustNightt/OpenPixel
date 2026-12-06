@@ -774,50 +774,113 @@ namespace OpenPixel.UI
 
             if (!state.Discord.InVoice)
             {
-                FeatureEmpty(r, x, y + 40.0f, w, 150.0f, "discord", "No voice channel",
-                    "Join a voice channel in Discord and it appears here.", theme);
+                if (state.Discord.VoiceChannels.Count > 0)
+                {
+                    FeatureLabel(r, "Quick-join voice channels", x, y + 40.0f, w, theme);
+                    int maxCh = Math.Min(3, state.Discord.VoiceChannels.Count);
+                    for (int i = 0; i < maxCh; i++)
+                    {
+                        var ch = state.Discord.VoiceChannels[i];
+                        float cy = y + 58.0f + i * 32.0f;
+                        var chRect = new RectangleF(x, cy, w, 28.0f);
+                        FeatureCard(r, chRect, theme, 9.0f);
+                        r.DrawLucideIcon("volume", chRect.X + 14.0f, chRect.Y + 14.0f, 12.0f, Color.FromArgb(255, 88, 101, 242), 1.7f);
+                        r.DrawTextStr(ch.Name, new RectangleF(chRect.X + 26.0f, chRect.Y, chRect.Width - 96.0f, 28.0f), 9.6f, true, theme.TextPrimary);
+                        string capturedChId = ch.Id;
+                        FeatureChip(r, state, $"disc-join-{i}", "Join",
+                            new RectangleF(chRect.Right - 58.0f, chRect.Y + 3.0f, 52.0f, 22.0f), theme, false,
+                            () => DiscordService.JoinVoiceChannel(state, capturedChId));
+                    }
+                }
+                else
+                {
+                    FeatureEmpty(r, x, y + 40.0f, w, 118.0f, "discord", "Connected · Ready",
+                        "Join a voice channel in Discord or use audio controls below.", theme);
+                }
+
+                float row1Y = y + 162.0f;
+                FeatureChip(r, state, "disc-idle-mute", state.Discord.SelfMute ? "Unmute" : "Mute",
+                    new RectangleF(x, row1Y, 72.0f, 24.0f), theme, state.Discord.SelfMute, () => DiscordService.ToggleMute(state));
+                FeatureChip(r, state, "disc-idle-deaf", state.Discord.SelfDeaf ? "Undeafen" : "Deafen",
+                    new RectangleF(x + 78.0f, row1Y, 76.0f, 24.0f), theme, state.Discord.SelfDeaf, () => DiscordService.ToggleDeafen(state));
+                FeatureChip(r, state, "disc-idle-ptt", state.Discord.PushToTalk ? "PTT" : "Voice Act",
+                    new RectangleF(x + 160.0f, row1Y, 78.0f, 24.0f), theme, state.Discord.PushToTalk, () => DiscordService.TogglePushToTalk(state));
+                FeatureChip(r, state, "disc-idle-vol-", "-",
+                    new RectangleF(x + w - 102.0f, row1Y, 24.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, -10.0f));
+                r.DrawTextStr($"{(int)MathF.Round(state.Discord.OutputVolume)}%",
+                    new RectangleF(x + w - 76.0f, row1Y, 48.0f, 24.0f), 8.6f, true, theme.TextMuted, mono: true, hAlign: StringAlignment.Center);
+                FeatureChip(r, state, "disc-idle-vol+", "+",
+                    new RectangleF(x + w - 26.0f, row1Y, 24.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, 10.0f));
+
                 float openW = Math.Clamp(114.0f * ts, 118.0f, 175.0f);
                 FeatureButton(r, state, "disc-open", "Open Discord", new RectangleF(x, y + 196.0f, openW, 28.0f),
                     theme, FeatureActions.OpenDiscord);
-                FeatureChip(r, state, "disc-disconnect", "Close",
-                    new RectangleF(x + w - 70.0f, y + 198.0f, 70.0f, 24.0f), theme, false,
+                FeatureChip(r, state, "disc-disconnect", "Disconnect",
+                    new RectangleF(x + w - 84.0f, y + 198.0f, 84.0f, 24.0f), theme, false,
                     () => FeatureActions.DisconnectDiscord(state));
                 return;
             }
 
-            r.DrawTextStr(state.Discord.ChannelName, new RectangleF(x, y + 42.0f, w, 20.0f), 12.5f, true, theme.TextPrimary);
+            // In Voice: header with channel, guild, member count, and live call duration
+            string callTimer = state.Discord.CallStartedMs > 0
+                ? FormatTimeSec(Math.Max(0.0, (ConfigManager.GetTickMs() - state.Discord.CallStartedMs) / 1000.0))
+                : "0:00";
+            r.DrawTextStr(state.Discord.ChannelName, new RectangleF(x, y + 40.0f, w - 96.0f, 20.0f), 12.2f, true, theme.TextPrimary);
+            r.DrawTextStr($"{state.Discord.Members.Count} in call · {callTimer}",
+                new RectangleF(x + w - 120.0f, y + 41.0f, 120.0f, 18.0f), 8.6f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
             if (!string.IsNullOrWhiteSpace(state.Discord.GuildName))
-                r.DrawTextStr(state.Discord.GuildName, new RectangleF(x, y + 62.0f, w, 14.0f), 8.6f, false, theme.TextMuted);
+                r.DrawTextStr(state.Discord.GuildName, new RectangleF(x, y + 59.0f, w, 14.0f), 8.4f, false, theme.TextMuted);
 
-            int max = Math.Min(4, state.Discord.Members.Count);
+            int max = Math.Min(3, state.Discord.Members.Count);
             for (int i = 0; i < max; i++)
             {
                 DiscordMemberInfo member = state.Discord.Members[i];
-                float my = y + 84.0f + i * 27.0f;
+                float my = y + 78.0f + i * 26.0f;
                 Color colour = MemberColor(member.Name);
-                r.FillCircle(x + 11.0f, my + 10.0f, 10.0f, Color.FromArgb(220, colour.R, colour.G, colour.B));
+                if (member.Speaking)
+                    r.FillCircle(x + 11.0f, my + 10.0f, 11.8f, Color.FromArgb(220, 48, 209, 88));
+                r.FillCircle(x + 11.0f, my + 10.0f, 9.6f, Color.FromArgb(225, colour.R, colour.G, colour.B));
                 r.DrawTextStr(Initials(member.Name), new RectangleF(x + 1.0f, my, 20.0f, 20.0f), 7.4f, true,
                     Color.White, hAlign: StringAlignment.Center);
-                r.DrawTextStr(member.Name, new RectangleF(x + 27.0f, my, w - 70.0f, 20.0f), 9.6f, false,
-                    theme.TextPrimary);
-                if (member.Muted || member.SelfMute)
-                    r.DrawTextStr("muted", new RectangleF(x + w - 56.0f, my, 48.0f, 20.0f), 7.6f, false,
-                        Color.FromArgb(255, 255, 120, 110), hAlign: StringAlignment.Far);
-                else if (member.Deafened || member.SelfDeaf)
-                    r.DrawTextStr("deaf", new RectangleF(x + w - 56.0f, my, 48.0f, 20.0f), 7.6f, false,
+                r.DrawTextStr(member.Name, new RectangleF(x + 27.0f, my, w - 90.0f, 20.0f), 9.5f, member.Speaking,
+                    member.Speaking ? Color.FromArgb(255, 134, 255, 168) : theme.TextPrimary);
+                if (member.Deafened || member.SelfDeaf)
+                    r.DrawTextStr("deaf", new RectangleF(x + w - 58.0f, my, 52.0f, 20.0f), 7.6f, false,
                         Color.FromArgb(255, 255, 159, 10), hAlign: StringAlignment.Far);
+                else if (member.Muted || member.SelfMute)
+                    r.DrawTextStr("muted", new RectangleF(x + w - 58.0f, my, 52.0f, 20.0f), 7.6f, false,
+                        Color.FromArgb(255, 255, 120, 110), hAlign: StringAlignment.Far);
+                else if (member.Speaking)
+                    r.DrawTextStr("speaking", new RectangleF(x + w - 66.0f, my, 60.0f, 20.0f), 7.6f, true,
+                        Color.FromArgb(255, 48, 209, 88), hAlign: StringAlignment.Far);
             }
             if (state.Discord.Members.Count == 0)
-                r.DrawTextStr("You're the only one here.", new RectangleF(x, y + 88.0f, w, 18.0f), 9.2f, false, theme.TextMuted);
+                r.DrawTextStr("You're the only one here.", new RectangleF(x, y + 82.0f, w, 18.0f), 9.2f, false, theme.TextMuted);
 
-            float controlsY = y + 196.0f;
+            // Audio settings row: PTT/VAD toggle + Output Volume -/+
+            float utilY = y + 162.0f;
+            FeatureChip(r, state, "disc-ptt", state.Discord.PushToTalk ? "Push-to-Talk" : "Voice Activity",
+                new RectangleF(x, utilY, 108.0f, 24.0f), theme, state.Discord.PushToTalk, () => DiscordService.TogglePushToTalk(state));
+            FeatureChip(r, state, "disc-vol-down", "Vol -",
+                new RectangleF(x + 114.0f, utilY, 46.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, -10.0f));
+            r.DrawTextStr($"{(int)MathF.Round(state.Discord.OutputVolume)}%",
+                new RectangleF(x + 162.0f, utilY, 44.0f, 24.0f), 8.6f, true, theme.TextPrimary, mono: true, hAlign: StringAlignment.Center);
+            FeatureChip(r, state, "disc-vol-up", "Vol +",
+                new RectangleF(x + 208.0f, utilY, 46.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, 10.0f));
+            FeatureChip(r, state, "disc-open-call", "Open",
+                new RectangleF(x + w - 58.0f, utilY, 58.0f, 24.0f), theme, false, FeatureActions.OpenDiscord);
+
+            // Main call actions: Mute, Deafen, Leave Call
+            float controlsY = y + 194.0f;
             FeatureButton(r, state, "disc-mute", state.Discord.SelfMute ? "Unmute" : "Mute",
-                new RectangleF(x, controlsY, 80.0f, 28.0f), theme, () => DiscordService.ToggleMute(state), primary: state.Discord.SelfMute);
+                new RectangleF(x, controlsY, 82.0f, 28.0f), theme, () => DiscordService.ToggleMute(state), primary: state.Discord.SelfMute);
             FeatureButton(r, state, "disc-deafen", state.Discord.SelfDeaf ? "Undeafen" : "Deafen",
-                new RectangleF(x + 86.0f, controlsY, 86.0f, 28.0f), theme, () => DiscordService.ToggleDeafen(state));
-            FeatureChip(r, state, "disc-leave", "Close",
-                new RectangleF(x + w - 70.0f, controlsY + 2.0f, 70.0f, 24.0f), theme, false,
-                () => FeatureActions.DisconnectDiscord(state));
+                new RectangleF(x + 88.0f, controlsY, 88.0f, 28.0f), theme, () => DiscordService.ToggleDeafen(state), primary: state.Discord.SelfDeaf);
+            var leaveRect = new RectangleF(x + w - 92.0f, controlsY, 92.0f, 28.0f);
+            float lHov = EaseHover(state, "disc-leave-call", r.IsHovered(leaveRect, state.PointerDipX, state.PointerDipY));
+            r.FillRoundedRect(leaveRect, 14.0f, Color.FromArgb((int)(210 + 40 * lHov), 255, 69, 58));
+            r.DrawTextStr("Leave Call", leaveRect, 9.8f, true, Color.White, hAlign: StringAlignment.Center);
+            r.AddHitRegion("disc-leave-call", leaveRect, () => DiscordService.LeaveVoiceChannel(state));
         }
 
         // ====================================================================
