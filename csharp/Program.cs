@@ -110,6 +110,7 @@ namespace OpenPixel
                 AuxiliaryWindows.ForceRepaintAllWidgets(_state);
                 RenderIslandNow();
             };
+            _settingsWindow = new SettingsWindow(_state, _onSettingsChanged, OpenIslandNow, () => EnsureOnboardingWindow().ShowFromStart());
 
             // Defer non-critical shell registration, startup shortcut sync, and Discord auto-connect
             // to a background thread so cold launch and restarts feel instantaneous.

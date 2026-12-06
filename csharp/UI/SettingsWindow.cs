@@ -175,7 +175,6 @@ namespace OpenPixel.UI
             _onOpenIslandPreview = onOpenIslandPreview;
             _onOpenOnboarding = onOpenOnboarding;
             Text = $"OpenPixel {AutoUpdater.CurrentVersion} Settings";
-            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             try { Icon = BrandLogo.WindowIcon() ?? System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? ""); } catch { }
@@ -193,52 +192,11 @@ namespace OpenPixel.UI
                 dpi = Math.Clamp(probe.DpiX / 96.0f, 1.0f, 2.5f);
             }
             catch { }
-            ApplyDpiLayout(dpi, work, center: true);
-        }
-
-        private void ApplyDpiLayout(float dpi, Rectangle work, bool center)
-        {
-            dpi = Math.Clamp(dpi, 1.0f, 2.5f);
             _uiScale = Math.Min(UiScaleBase * dpi, 4.0f);
-            int maxW = Math.Max(640, (int)(work.Width * 0.94f));
-            int maxH = Math.Max(480, (int)(work.Height * 0.92f));
-            int w = Math.Min(Math.Max((int)(1000 * dpi), 720), maxW);
-            int h = Math.Min(Math.Max((int)(740 * dpi), 540), maxH);
-            int x = center ? work.Left + (work.Width - w) / 2 : Math.Clamp(Left, work.Left, Math.Max(work.Left, work.Right - w));
-            int y = center ? work.Top + (work.Height - h) / 2 : Math.Clamp(Top, work.Top, Math.Max(work.Top, work.Bottom - h));
-            Bounds = new Rectangle(x, y, w, h);
-            _normalBounds = Bounds;
-            _bgCacheBounds = Rectangle.Empty;
-        }
 
-        private bool _handlingDpi = false;
-
-        protected override void OnDpiChanged(DpiChangedEventArgs e)
-        {
-            base.OnDpiChanged(e);
-            if (_handlingDpi || IsDisposed) return;
-            _handlingDpi = true;
-            try
-            {
-                float newDpi = Math.Clamp(e.DeviceDpiNew / 96.0f, 1.0f, 2.5f);
-                Rectangle work = Screen.FromPoint(new Point(
-                    e.SuggestedRectangle.Left + e.SuggestedRectangle.Width / 2,
-                    e.SuggestedRectangle.Top + e.SuggestedRectangle.Height / 2)).WorkingArea;
-                _uiScale = Math.Min(UiScaleBase * newDpi, 4.0f);
-                int maxW = Math.Max(720, (int)(work.Width * 0.94f));
-                int maxH = Math.Max(540, (int)(work.Height * 0.92f));
-                int w = Math.Min(Math.Max((int)(1000 * newDpi), 720), maxW);
-                int h = Math.Min(Math.Max((int)(740 * newDpi), 540), maxH);
-                // Keep SuggestedRectangle position so we never bounce back across a monitor edge (no DPI ping-pong)
-                Size = new Size(w, h);
-                _normalBounds = Bounds;
-                _bgCacheBounds = Rectangle.Empty;
-                _bgCacheBitmap?.Dispose();
-                _bgCacheBitmap = null;
-                _renderer.ClearActiveDrag();
-                RequestRender();
-            }
-            finally { _handlingDpi = false; }
+            int w = Math.Min(Math.Max((int)(1000 * dpi), 720), (int)(work.Width * 0.94f));
+            int h = Math.Min(Math.Max((int)(740 * dpi), 540), (int)(work.Height * 0.92f));
+            Bounds = new Rectangle(work.Left + (work.Width - w) / 2, work.Top + (work.Height - h) / 2, w, h);
         }
 
         protected override CreateParams CreateParams
@@ -264,60 +222,40 @@ namespace OpenPixel.UI
             _draggingValBar = false;
             _renderer.ClearActiveDrag();
             if (Capture) Capture = false;
-            _animTimer.Stop();
             if (Visible)
             {
-                if (Width >= 720 && Height >= 540) _normalBounds = Bounds;
+                if (Width >= 600 && Height >= 400) _normalBounds = Bounds;
                 Hide();
             }
         }
 
         public void ToggleVisibility()
         {
-            if (Visible)
+            if (Visible && !_swallowing) DismissWithSwallow();
+            else
             {
-                DismissWithSwallow();
-                return;
+                _swallowing = false;
+                _draggingTitlebar = false;
+                _draggingWheel = false;
+                _draggingValBar = false;
+                _renderer.ClearActiveDrag();
+                if (!_normalBounds.IsEmpty && _normalBounds.Width >= 600 && _normalBounds.Height >= 400)
+                    Bounds = _normalBounds;
+                _windowReveal = 1.0f;
+                _lastAnimMs = 0;
+                Show();
+                Activate();
+                RenderNow();
             }
-            _swallowing = false;
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
             _draggingTitlebar = false;
             _draggingWheel = false;
             _draggingValBar = false;
             _renderer.ClearActiveDrag();
-            if (Capture) Capture = false;
-
-            Screen targetScr = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
-            Rectangle work = targetScr.WorkingArea;
-            if (!_normalBounds.IsEmpty && _normalBounds.Width >= 720 && _normalBounds.Height >= 540 &&
-                Screen.FromRectangle(_normalBounds).DeviceName == targetScr.DeviceName)
-            {
-                int nx = Math.Clamp(_normalBounds.Left, work.Left, Math.Max(work.Left, work.Right - _normalBounds.Width));
-                int ny = Math.Clamp(_normalBounds.Top, work.Top, Math.Max(work.Top, work.Bottom - _normalBounds.Height));
-                Bounds = new Rectangle(nx, ny, _normalBounds.Width, _normalBounds.Height);
-            }
-            else
-            {
-                float dpi = 1.0f;
-                try
-                {
-                    if (IsHandleCreated && DeviceDpi > 0 && Screen.FromControl(this)?.DeviceName == targetScr.DeviceName)
-                        dpi = Math.Clamp(DeviceDpi / 96.0f, 1.0f, 2.5f);
-                    else
-                    {
-                        using var probe = Graphics.FromHwnd(IntPtr.Zero);
-                        dpi = Math.Clamp(probe.DpiX / 96.0f, 1.0f, 2.5f);
-                    }
-                }
-                catch { }
-                ApplyDpiLayout(dpi, work, center: true);
-            }
-            _bgCacheBounds = Rectangle.Empty;
-            _windowReveal = 1.0f;
-            _lastAnimMs = 0;
-            Show();
-            BringToFront();
-            Activate();
-            RenderNow();
         }
 
         protected override void OnDeactivate(EventArgs e)
@@ -3547,6 +3485,14 @@ namespace OpenPixel.UI
             _mouseY = ly;
             if (_draggingTitlebar)
             {
+                if ((e.Button & MouseButtons.Left) == 0 || (Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _draggingTitlebar = false;
+                    if (Capture) Capture = false;
+                    _bgCacheBounds = Rectangle.Empty;
+                    RequestRender();
+                    return;
+                }
                 Point pt = Cursor.Position;
                 Location = new Point(pt.X - _dragOffX, pt.Y - _dragOffY);
                 return;
@@ -3554,12 +3500,24 @@ namespace OpenPixel.UI
             long now = Environment.TickCount64;
             if (_draggingWheel)
             {
+                if ((e.Button & MouseButtons.Left) == 0 || (Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _draggingWheel = false;
+                    if (Capture) Capture = false;
+                    return;
+                }
                 UpdateWheelFromPoint(lx, ly);
                 if (now - _lastHoverPaintMs >= 16) { _lastHoverPaintMs = now; RenderNow(); }
                 return;
             }
             if (_draggingValBar)
             {
+                if ((e.Button & MouseButtons.Left) == 0 || (Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _draggingValBar = false;
+                    if (Capture) Capture = false;
+                    return;
+                }
                 UpdateValBarFromPoint(lx);
                 if (now - _lastHoverPaintMs >= 16) { _lastHoverPaintMs = now; RenderNow(); }
                 return;

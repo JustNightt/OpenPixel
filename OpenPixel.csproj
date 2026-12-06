@@ -17,8 +17,8 @@
     <!-- The brand mark on the taskbar, window and Explorer icon. Without this the
          app inherits the generic .NET icon, which shows as a blank white square. -->
     <ApplicationIcon>assets\brand\OpenPixel.ico</ApplicationIcon>
-    <!-- Pre-compile IL to native x64 code when publishing for faster cold startup -->
-    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <!-- Keep JIT execution identical between dev builds and single-file self-contained releases -->
+    <PublishReadyToRun>false</PublishReadyToRun>
   </PropertyGroup>
 
   <!-- version.txt is the single source of truth for the Windows app, the assembly

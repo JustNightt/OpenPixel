@@ -136,8 +136,13 @@ namespace OpenPixel.Services
                 string srcDir = Path.GetFullPath(Path.GetDirectoryName(srcExe) ?? "").TrimEnd('\\');
                 string dstDir = Path.GetFullPath(DefaultInstallDir).TrimEnd('\\');
 
-                // Already running from the installed location
-                if (string.Equals(srcDir, dstDir, StringComparison.OrdinalIgnoreCase)) return false;
+                // Already running from the installed location — still clean up any legacy loose DLLs once
+                if (string.Equals(srcDir, dstDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!File.Exists(Path.Combine(dstDir, "OpenPixel.dll")))
+                        CleanupLegacyLooseDlls(dstDir);
+                    return false;
+                }
 
                 // Never relocate when running from a developer build / repo folder
                 string lowerDir = srcDir.ToLowerInvariant();
@@ -227,16 +232,31 @@ namespace OpenPixel.Services
 
         private static void CleanupLegacyLooseDlls(string dir)
         {
-            string[] stale = { "OpenPixel.dll", "OpenPixel.deps.json", "OpenPixel.runtimeconfig.json", "libSkiaSharp.dll", "WebView2Loader.dll", "openpixel_native.dll" };
-            foreach (string name in stale)
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            try
             {
-                try
+                foreach (string file in Directory.GetFiles(dir))
                 {
-                    string p = Path.Combine(dir, name);
-                    if (File.Exists(p)) File.Delete(p);
+                    string name = Path.GetFileName(file);
+                    if (string.Equals(name, "OpenPixel.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                    string ext = Path.GetExtension(name).ToLowerInvariant();
+                    if (ext == ".dll" || ext == ".pdb" || ext == ".xml" || ext == ".json" ||
+                        string.Equals(name, "createdump.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(file); } catch { }
+                    }
                 }
-                catch { }
+                string[] legacyDirs = { "runtimes", "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant" };
+                foreach (string sub in legacyDirs)
+                {
+                    string subPath = Path.Combine(dir, sub);
+                    if (Directory.Exists(subPath))
+                    {
+                        try { Directory.Delete(subPath, recursive: true); } catch { }
+                    }
+                }
             }
+            catch { }
         }
 
         /// <summary>
