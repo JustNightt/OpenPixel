@@ -574,12 +574,20 @@ public final class PinnedDeckClient {
     }
 
     public boolean sendPhoneNotification(String app, String title, String body) {
+        return sendPhoneNotification(app, title, body, null);
+    }
+
+    public boolean sendPhoneNotification(String app, String title, String body, byte[] imageBytes) {
         if (!store.isPaired()) return false;
         if ((title == null || title.isEmpty()) && (body == null || body.isEmpty())) return false;
         try {
             String q = "/deck/notify?app=" + URLEncoder.encode(app == null ? "Phone" : app, "UTF-8")
                     + "&title=" + URLEncoder.encode(title == null ? "" : title, "UTF-8")
                     + "&body=" + URLEncoder.encode(body == null ? "" : body, "UTF-8");
+            if (imageBytes != null && imageBytes.length > 0 && imageBytes.length <= 12 * 1024) {
+                String b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP);
+                q += "&img=" + URLEncoder.encode(b64, "UTF-8");
+            }
             authedCall("POST", q);
             return true;
         } catch (Exception ignored) {

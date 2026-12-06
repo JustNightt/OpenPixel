@@ -1,3 +1,6 @@
+param(
+    [switch]$Release
+)
 $ErrorActionPreference = "Stop"
 
 # Shared version with the Windows app/updater: version.txt at the repo root.
@@ -6,7 +9,10 @@ if (-not (Test-Path $VersionFile)) { throw "version.txt not found at $VersionFil
 $AppVersion = (Get-Content $VersionFile -Raw).Trim()
 if ($AppVersion -notmatch '^\d+\.\d+\.\d+$') { throw "version.txt must be x.y.z (got '$AppVersion')" }
 $Vp = $AppVersion.Split('.')
-$VersionCode = [int]$Vp[0] * 10000 + [int]$Vp[1] * 100 + [int]$Vp[2]
+$BaseCode = [int]$Vp[0] * 10000 + [int]$Vp[1] * 100 + [int]$Vp[2]
+$IsDevBuild = -not $Release.IsPresent
+$VersionCode = if ($IsDevBuild) { $BaseCode + 1 } else { $BaseCode }
+$DisplayVersionName = if ($IsDevBuild) { "$AppVersion-dev.$VersionCode" } else { $AppVersion }
 
 $SdkRoot = Join-Path $env:LOCALAPPDATA "Android\Sdk"
 $BuildTools = Join-Path $SdkRoot "build-tools\36.0.0"
@@ -54,7 +60,7 @@ $LinkArgs = @(
     "-o", $ResApk,
     "--auto-add-overlay",
     "--version-code", "$VersionCode",
-    "--version-name", $AppVersion,
+    "--version-name", $DisplayVersionName,
     "--replace-version"
 )
 if (Test-Path $AssetsDir) {
@@ -62,6 +68,23 @@ if (Test-Path $AssetsDir) {
 }
 & $Aapt2 @LinkArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
+
+# Generate BuildMeta.java so the PC tab always shows the exact build version / Dev Build number
+$MetaDir = Join-Path $GenSrc "com\openpixel\deck"
+New-Item -ItemType Directory -Force -Path $MetaDir | Out-Null
+$IsDevJava = if ($IsDevBuild) { "true" } else { "false" }
+$MetaCode = @"
+package com.openpixel.deck;
+public final class BuildMeta {
+    public static final String VERSION_NAME = "$AppVersion";
+    public static final int VERSION_CODE = $VersionCode;
+    public static final boolean IS_DEV_BUILD = $IsDevJava;
+    public static final String DISPLAY_LABEL = IS_DEV_BUILD
+        ? "Dev Build #" + VERSION_CODE + " \u00B7 v" + VERSION_NAME
+        : "OpenPixel Deck \u00B7 v" + VERSION_NAME;
+}
+"@
+[System.IO.File]::WriteAllText((Join-Path $MetaDir "BuildMeta.java"), $MetaCode, [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "[3/6] Compiling Java 11 sources..."
 $JavaFiles = @(Get-ChildItem -Path $GenSrc, $JavaRoot -Recurse -Filter "*.java" | ForEach-Object { $_.FullName })
@@ -96,9 +119,16 @@ $Zip.Dispose()
 & $ZipAlign -f 4 $UnalignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
-$Keystore = Join-Path $BuildDir "debug.keystore"
+$KeystoreDir = Join-Path $AppRoot "keystore"
+New-Item -ItemType Directory -Force -Path $KeystoreDir | Out-Null
+$Keystore = Join-Path $KeystoreDir "openpixel-deck.keystore"
+$LegacyKeystore = Join-Path $BuildDir "debug.keystore"
 if (-not (Test-Path $Keystore)) {
-    & $Keytool -genkey -v -keystore $Keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NotchPixelDeck,O=NotchPixel,C=US" | Out-Null
+    if (Test-Path $LegacyKeystore) {
+        Copy-Item -Force $LegacyKeystore $Keystore
+    } else {
+        & $Keytool -genkey -v -keystore $Keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OpenPixelDeck,O=OpenPixel,C=US" | Out-Null
+    }
 }
 
 Write-Host "[6/6] Signing & verifying APK..."

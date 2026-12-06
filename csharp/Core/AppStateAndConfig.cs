@@ -76,6 +76,7 @@ namespace OpenPixel.Core
         public IslandShape Shape { get; set; } = IslandShape.Notch;
         public EdgePlacement Edge { get; set; } = EdgePlacement.TopCenter;
         public int MonitorIndex { get; set; } = 0;
+        public bool FollowActiveMonitor { get; set; } = true; // Automatically move notch to whichever monitor the mouse is on
         public float TopEdgeDistanceDip { get; set; } = 0.0f;
         public float CornerRadiusScale { get; set; } = 1.0f;
         public float PillSizePercent { get; set; } = 100.0f;
@@ -85,8 +86,9 @@ namespace OpenPixel.Core
         public MotionSpeed MotionSpeed { get; set; } = MotionSpeed.Normal;
         public float HoverOpenDelaySec { get; set; } = 0.15f;
         public bool ReopenOnLastTab { get; set; } = true;
-        public bool NotchAutoHide { get; set; } = false; // Collapse to the slim idle strip over apps; hover it to open.
+        public bool NotchAutoHide { get; set; } = true; // Collapse to the slim idle strip over apps; stay normal on desktop; hover to open.
         public float IdleNotchLengthPercent { get; set; } = 100.0f; // 0 = hidden until top-center hover, 100 = default length
+        public float IdleNotchWidthPercent { get; set; } = 100.0f; // 0 = hidden until top-center hover, 100 = default thickness (1.75 DIP)
         public bool PerWallpaperWidgetLayouts { get; set; } = true; // Save & restore widget positions + theme per wallpaper
         public Dictionary<string, WallpaperLayoutProfile> WallpaperLayouts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public RestingInfoMode RestingMode { get; set; } = RestingInfoMode.MediaOnly;
@@ -107,16 +109,19 @@ namespace OpenPixel.Core
         {
             PanelId.Music, PanelId.Web, PanelId.Notifications, PanelId.Chat,
             PanelId.Shelf, PanelId.Clipboard, PanelId.Widgets, PanelId.Controls,
-            PanelId.Launcher, PanelId.PhoneDeck, PanelId.Calls
+            PanelId.Launcher, PanelId.PhoneDeck, PanelId.Calls, PanelId.Memory
         };
         public static readonly PanelId[] AllConfigurablePanels =
         {
             PanelId.Music, PanelId.Web, PanelId.Notifications, PanelId.Chat,
             PanelId.Shelf, PanelId.Clipboard, PanelId.Widgets, PanelId.Controls,
-            PanelId.Launcher, PanelId.PhoneDeck, PanelId.Calls,
+            PanelId.Launcher, PanelId.PhoneDeck, PanelId.Calls, PanelId.Memory,
             PanelId.Terminal, PanelId.GitHub, PanelId.AiChat, PanelId.AiUsage,
             PanelId.Discord, PanelId.Wallpapers
         };
+        public bool MemoryAutoCleanEnabled { get; set; } = false;
+        public int MemoryAutoCleanThreshold { get; set; } = 82;
+        public bool MemoryPanelMigrated { get; set; } = false;
         public List<PanelId> PanelOrder { get; set; } = new(DefaultPanelOrder);
         public bool ClockTimestampsInNotifications { get; set; } = true;
         public int MusicFilterMode { get; set; } = 0;
@@ -139,6 +144,7 @@ namespace OpenPixel.Core
         public int DayClockScalePercent { get; set; } = 100;
         public int DayClockAccentColorArgb { get; set; } = Color.White.ToArgb();
         public List<string> IslandWidgets { get; set; } = new() { "calendar", "focus", "weather", "stats" };
+        public List<string> PinnedNotchWidgets { get; set; } = new(); // Widgets pinned as dedicated icon tabs in the top notch bar
         public bool DayClockShowWeekday { get; set; } = true;
         public bool DayClockShowDate { get; set; } = true;
         public bool DayClockShowTime { get; set; } = true;
@@ -467,8 +473,14 @@ namespace OpenPixel.Core
         public float AudioPeakSmoothed = 0.0f;
         public float MicPeakSmoothed = 0.0f;
 
+        public string ActivePinnedWidgetId = "";
+        public string HoveredHitId = "";
+        public long HoveredHitSinceMs = 0;
+        public RectangleF HoveredHitRect = RectangleF.Empty;
+
         public void SelectPanel(PanelId pid)
         {
+            ActivePinnedWidgetId = "";
             if (pid == ActivePanel && pid == ShownPanel) return;
             InlineInputActive = false;
             InlineInputText = "";
@@ -486,6 +498,50 @@ namespace OpenPixel.Core
             {
                 PanelSpring.SetTarget(0.0f, false);
             }
+        }
+
+        public void SelectPinnedWidget(string widgetId)
+        {
+            if (string.IsNullOrWhiteSpace(widgetId)) return;
+            if (ActivePanel == PanelId.Widgets && ShownPanel == PanelId.Widgets &&
+                string.Equals(ActivePinnedWidgetId, widgetId, StringComparison.OrdinalIgnoreCase))
+                return;
+            InlineInputActive = false;
+            InlineInputText = "";
+            InlineInputKind = NotchInputKind.None;
+            PreviousPanel = ActivePanel;
+            ActivePanel = PanelId.Widgets;
+            ActivePinnedWidgetId = widgetId;
+            ShowCalendarInIsland = false;
+            ShowRemindersInWidgets = false;
+            if (Settings.ReduceMotion)
+            {
+                ShownPanel = PanelId.Widgets;
+                PanelSpring.Snap(100.0f);
+                CardHeightSpring.Snap(ThemeSpec.GetExpandedHeight(PanelId.Widgets));
+            }
+            else
+            {
+                PanelSpring.SetTarget(0.0f, false);
+            }
+        }
+
+        public bool TogglePinnedNotchWidget(string widgetId)
+        {
+            if (string.IsNullOrWhiteSpace(widgetId)) return false;
+            Settings.PinnedNotchWidgets ??= new List<string>();
+            int existing = Settings.PinnedNotchWidgets.FindIndex(w => string.Equals(w, widgetId, StringComparison.OrdinalIgnoreCase));
+            if (existing >= 0)
+            {
+                Settings.PinnedNotchWidgets.RemoveAt(existing);
+                if (string.Equals(ActivePinnedWidgetId, widgetId, StringComparison.OrdinalIgnoreCase))
+                    ActivePinnedWidgetId = "";
+                return false;
+            }
+            if (Settings.PinnedNotchWidgets.Count >= 6)
+                Settings.PinnedNotchWidgets.RemoveAt(0);
+            Settings.PinnedNotchWidgets.Add(widgetId);
+            return true;
         }
 
         // 240 Hz Springs
@@ -524,6 +580,17 @@ namespace OpenPixel.Core
         public string ToastSubtitle = "";
         public string ToastOtpCode = "";
         public bool ToastOtpCopied = false;
+        public Bitmap ToastPreviewImage = null;
+
+        public void SetToastPreviewImage(Bitmap next)
+        {
+            Bitmap prev = ToastPreviewImage;
+            ToastPreviewImage = next;
+            if (prev != null && !ReferenceEquals(prev, next))
+            {
+                try { prev.Dispose(); } catch { }
+            }
+        }
         public string ToastAppName = "";
         public Color ToastAccent = Color.FromArgb(255, 78, 179, 255);
         public long ToastStartMs = 0;
@@ -869,6 +936,13 @@ namespace OpenPixel.Core
                                             p == PanelId.Wallpapers);
                                     }
                                     loaded.ConfigRevision = 5;
+                                }
+                                if (!loaded.MemoryPanelMigrated)
+                                {
+                                    loaded.PanelOrder ??= new List<PanelId>(AppSettings.DefaultPanelOrder);
+                                    if (!loaded.PanelOrder.Contains(PanelId.Memory))
+                                        loaded.PanelOrder.Add(PanelId.Memory);
+                                    loaded.MemoryPanelMigrated = true;
                                 }
                                 if (loaded.PanelOrder != null && loaded.PanelOrder.Count > 0 && !loaded.PanelOrder.Contains(state.ActivePanel))
                                 {

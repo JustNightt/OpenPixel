@@ -226,6 +226,27 @@ namespace OpenPixel
                     (!_state.IsFullscreenGameActive || _state.IsGameCursorShowing))
                 {
                     Point cur = Cursor.Position;
+                    // Multi-monitor auto-follow: smoothly move the notch to whichever monitor the cursor is on
+                    if (_state.Settings.FollowActiveMonitor)
+                    {
+                        Screen[] allScr = Screen.AllScreens;
+                        if (allScr.Length > 1)
+                        {
+                            for (int si = 0; si < allScr.Length; ++si)
+                            {
+                                if (allScr[si].Bounds.Contains(cur))
+                                {
+                                    if (si != _activeFollowMonitorIdx)
+                                    {
+                                        _activeFollowMonitorIdx = si;
+                                        PositionOnTargetMonitor(si);
+                                        RenderIslandNow();
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
                     bool inZone;
                     if (iw > 1.0f)
@@ -404,6 +425,21 @@ namespace OpenPixel
             RegisterUsbDeviceNotifications();
             RenderIslandNow();
             if (AmbienceShouldAnimate()) StartAnimTimer();
+
+            // Trim startup working-set spike once initialization settles, then periodically while idle
+            _ = System.Threading.Tasks.Task.Run(async () =>
+            {
+                await System.Threading.Tasks.Task.Delay(8000).ConfigureAwait(false);
+                MemoryTrimmer.RequestTrim(collect: true, minIntervalMs: 0);
+                while (!IsDisposed)
+                {
+                    await System.Threading.Tasks.Task.Delay(25000).ConfigureAwait(false);
+                    if (!IsDisposed && !_state.IslandOpen)
+                        MemoryTrimmer.RequestTrim(collect: true, minIntervalMs: 45000);
+                    if (!IsDisposed && _state.Settings.MemoryAutoCleanEnabled)
+                        MemoryOptimizerService.CheckAutoClean(true, _state.Settings.MemoryAutoCleanThreshold, _state.IsFullscreenGameActive);
+                }
+            });
         }
 
         private static IslandMainForm _instance;
@@ -554,10 +590,16 @@ namespace OpenPixel
             catch { }
         }
 
-        public void PositionOnTargetMonitor()
+        private int _activeFollowMonitorIdx = -1;
+
+        public void PositionOnTargetMonitor(int? overrideMonitorIdx = null)
         {
             Screen[] screens = Screen.AllScreens;
-            int idx = Math.Clamp(_state.Settings.MonitorIndex, 0, Math.Max(0, screens.Length - 1));
+            int desiredIdx = overrideMonitorIdx ?? (_state.Settings.FollowActiveMonitor && _activeFollowMonitorIdx >= 0
+                ? _activeFollowMonitorIdx
+                : _state.Settings.MonitorIndex);
+            int idx = Math.Clamp(desiredIdx, 0, Math.Max(0, screens.Length - 1));
+            if (_activeFollowMonitorIdx < 0) _activeFollowMonitorIdx = idx;
             Rectangle mon = screens.Length > 0 ? screens[idx].Bounds : new Rectangle(0, 0, 1920, 1080);
 
             float scale = Math.Clamp(_state.Settings.OpenSizePercent / 100.0f, 0.7f, 1.8f);
@@ -658,7 +700,7 @@ namespace OpenPixel
                 _state.FadeSpring.SetTarget(0.0f, _state.Settings.ReduceMotion);
                 // When collapsing over another app with auto-hide/slim-strip active, go directly
                 // into the idle state instead of flashing the intermediate normal/voice pill first.
-                bool slimOverApps = _state.Settings.SlimStripUnderMaximized || _state.Settings.NotchAutoHide;
+                bool slimOverApps = _state.Settings.NotchAutoHide;
                 if (slimOverApps && !_state.IsDesktopForeground && !_state.ToastActive && !_state.IsFullscreenGameActive)
                 {
                     _state.SlimIdleSpring.Snap(100.0f);
@@ -741,14 +783,19 @@ namespace OpenPixel
                 // desktop behind and keeps the resting pill in its slim strip.
                 // Auto-hide makes the slim strip the resting state over every app;
                 // it never hides the window, so the strip stays available to click.
-                bool slimOverApps = _state.Settings.SlimStripUnderMaximized || _state.Settings.NotchAutoHide;
+                bool slimOverApps = _state.Settings.NotchAutoHide;
+                // Only hold the notch open for the first 30 seconds of a continuous mic/voice session
+                // so long Discord/Antigravity calls automatically return to idle instead of staying stuck.
+                // Focus timer running in the background never blocks auto-hide.
+                long nowTickMs = ConfigManager.GetTickMs();
+                bool micBlocksIdle = _state.Sensors.MicActive &&
+                                     (_state.Sensors.MicCallStartMs <= 0 || (nowTickMs - _state.Sensors.MicCallStartMs) < 30_000L);
                 bool wantSlimIdle = !_state.IslandOpen &&
                                     slimOverApps &&
                                     !_state.IsDesktopForeground &&
                                     !_state.ToastActive &&
                                     !_state.IsFullscreenGameActive &&
-                                    !_state.Sensors.MicActive &&
-                                    !_state.FocusTimerRunning;
+                                    !micBlocksIdle;
                 _state.SlimIdleSpring.SetTarget(wantSlimIdle ? 100.0f : 0.0f, red);
                 moving |= _state.SlimIdleSpring.Step(dt, in SpringPresets.Close, speed, red);
                 moving |= _state.RecSpring.Step(dt, in SpringPresets.Open, speed, red);
@@ -1117,8 +1164,8 @@ namespace OpenPixel
                         _state.Settings.ScreenshotModeBypass = !_state.Settings.ScreenshotModeBypass;
                         nowOn = _state.Settings.ScreenshotModeBypass;
                         _state.ToastPopupType = TopPopupType.Notice;
-                        _state.ToastTitle = nowOn ? "Screenshot mode ON" : "Screenshot mode OFF";
-                        _state.ToastSubtitle = nowOn ? "Notch & widgets visible to Snipping Tool" : "Normal glass capture resumed";
+                        _state.ToastTitle = nowOn ? "Notch locked open" : "Notch unlocked";
+                        _state.ToastSubtitle = nowOn ? "Stays expanded for screenshots · Liquid Glass active" : "Auto-hide & idling resumed";
                         _state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
                         _state.ToastIsReminder = false;
                         _state.ToastActive = true;
@@ -1439,6 +1486,70 @@ namespace OpenPixel
 
             if (e.Button == MouseButtons.Right)
             {
+                if (_state.IslandOpen)
+                {
+                    // 1. Right-click a pinned widget icon in the top bar -> unpin it
+                    string hId = _renderer.HoverId(e.X, e.Y);
+                    if (!string.IsNullOrEmpty(hId) && hId.StartsWith("pinw-", StringComparison.Ordinal))
+                    {
+                        string wid = hId.Substring(5);
+                        lock (_state.SyncRoot)
+                        {
+                            _state.TogglePinnedNotchWidget(wid);
+                        }
+                        RenderIslandNow();
+                        _ = System.Threading.Tasks.Task.Run(() => ConfigManager.SaveAtomic(_state));
+                        return;
+                    }
+
+                    // 2. Right-click any widget in the Widgets panel -> pin/unpin it to the top of the notch
+                    if (_state.ActivePanel == PanelId.Widgets && !_state.ShowRemindersInWidgets)
+                    {
+                        string targetWid = "";
+                        if (!string.IsNullOrEmpty(_state.ActivePinnedWidgetId))
+                        {
+                            targetWid = _state.ActivePinnedWidgetId;
+                        }
+                        else
+                        {
+                            var chosen = (_state.Settings.IslandWidgets != null && _state.Settings.IslandWidgets.Count > 0)
+                                ? _state.Settings.IslandWidgets
+                                : new List<string> { "calendar", "focus", "weather", "stats" };
+                            if (_state.Settings.WidgetsTabbedMode)
+                            {
+                                int idx = Math.Clamp(_state.Settings.ActiveWidgetTabIndex, 0, chosen.Count - 1);
+                                targetWid = chosen[idx];
+                            }
+                            else
+                            {
+                                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                                RectangleF[] wSlots = IslandTabsRenderer.GetIslandWidgetSlotRects(il + 18.0f, it + 32.0f, iw - 36.0f, ih);
+                                for (int si = 0; si < wSlots.Length && si < chosen.Count; ++si)
+                                {
+                                    if (wSlots[si].Contains(e.X, e.Y))
+                                    {
+                                        targetWid = chosen[si];
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(targetWid))
+                        {
+                            bool pinned;
+                            lock (_state.SyncRoot)
+                            {
+                                pinned = _state.TogglePinnedNotchWidget(targetWid);
+                                if (pinned) _state.SelectPinnedWidget(targetWid);
+                            }
+                            RenderIslandNow();
+                            StartAnimTimer();
+                            _ = System.Threading.Tasks.Task.Run(() => ConfigManager.SaveAtomic(_state));
+                            return;
+                        }
+                    }
+                }
                 // Right-click inside the notch does not open Settings
                 return;
             }
@@ -1468,34 +1579,79 @@ namespace OpenPixel
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
-            if (_state.IslandOpen)
+            if (_state.IslandOpen && e.Delta != 0)
             {
-                if (_state.ActivePanel == PanelId.AiChat)
+                float dipY = e.Y / Math.Max(1.0f, _renderer.DpiScale);
+                bool inTabBar = dipY <= (_state.Settings.TopEdgeDistanceDip + 44.0f);
+
+                if (!inTabBar)
                 {
-                    _state.AiChatScroll = Math.Clamp(_state.AiChatScroll + (e.Delta > 0 ? 2 : -2), 0,
-                        Math.Max(0, _state.AiChatMessages.Count - 1));
-                    RenderIslandNow();
-                    return;
+                    if (_state.ActivePanel == PanelId.AiChat)
+                    {
+                        _state.AiChatScroll = Math.Clamp(_state.AiChatScroll + (e.Delta > 0 ? 2 : -2), 0,
+                            Math.Max(0, _state.AiChatMessages.Count - 1));
+                        RenderIslandNow();
+                        return;
+                    }
+                    if (_state.ActivePanel == PanelId.Terminal)
+                    {
+                        _state.TerminalScroll = Math.Clamp(_state.TerminalScroll + (e.Delta > 0 ? 3 : -3), 0,
+                            Math.Max(0, _state.TerminalLines.Count - 1));
+                        RenderIslandNow();
+                        return;
+                    }
+                    if (_state.ActivePanel == PanelId.AiUsage)
+                    {
+                        int maxScroll = Math.Max(0, _state.AiUsage.Models.Count - 4);
+                        _state.AiUsageScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
+                        RenderIslandNow();
+                        return;
+                    }
+                    if (_state.ActivePanel == PanelId.Controls && _state.ShowControlsMixer)
+                    {
+                        int maxScroll = Math.Max(0, _state.AppAudioSessions.Count - 4);
+                        _state.ControlsMixerScroll = Math.Clamp(_state.ControlsMixerScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
+                        RenderIslandNow();
+                        return;
+                    }
                 }
-                if (_state.ActivePanel == PanelId.Terminal)
+
+                // Scroll wheel over the tab bar (or any non-scrollable tab) cycles cleanly through all notch tabs + pinned widgets
+                var order = _state.Settings.PanelOrder;
+                var pinned = _state.Settings.PinnedNotchWidgets;
+                int baseCount = order?.Count ?? 0;
+                int pinCount = pinned?.Count ?? 0;
+                int total = baseCount + pinCount;
+                if (total > 1)
                 {
-                    _state.TerminalScroll = Math.Clamp(_state.TerminalScroll + (e.Delta > 0 ? 3 : -3), 0,
-                        Math.Max(0, _state.TerminalLines.Count - 1));
-                    RenderIslandNow();
-                    return;
-                }
-                if (_state.ActivePanel == PanelId.AiUsage)
-                {
-                    int maxScroll = Math.Max(0, _state.AiUsage.Models.Count - 4);
-                    _state.AiUsageScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
-                    RenderIslandNow();
-                    return;
-                }
-                if (_state.ActivePanel == PanelId.Controls && _state.ShowControlsMixer)
-                {
-                    int maxScroll = Math.Max(0, _state.AppAudioSessions.Count - 4);
-                    _state.ControlsMixerScroll = Math.Clamp(_state.ControlsMixerScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
-                    RenderIslandNow();
+                    int curIdx = -1;
+                    if (_state.ActivePanel == PanelId.Widgets && !string.IsNullOrEmpty(_state.ActivePinnedWidgetId) && pinned != null)
+                    {
+                        int pIdx = pinned.FindIndex(w => string.Equals(w, _state.ActivePinnedWidgetId, StringComparison.OrdinalIgnoreCase));
+                        if (pIdx >= 0) curIdx = baseCount + pIdx;
+                    }
+                    if (curIdx < 0 && order != null)
+                    {
+                        curIdx = order.IndexOf(_state.ActivePanel);
+                    }
+                    if (curIdx < 0) curIdx = 0;
+
+                    int step = e.Delta < 0 ? 1 : -1;
+                    int nextIdx = (curIdx + step + total) % total;
+                    lock (_state.SyncRoot)
+                    {
+                        if (nextIdx < baseCount && order != null)
+                        {
+                            _state.ShowCalendarInIsland = false;
+                            _state.SelectPanel(order[nextIdx]);
+                        }
+                        else if (pinned != null && nextIdx - baseCount < pinned.Count)
+                        {
+                            _state.SelectPinnedWidget(pinned[nextIdx - baseCount]);
+                        }
+                    }
+                    StartAnimTimer();
+                    StepSpringsAndRender();
                     return;
                 }
             }
@@ -2109,6 +2265,16 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
         [STAThread]
         private static int Main(string[] args)
         {
+            // Fast elevated helper path for one-click Deep RAM Clean (no UI, no mutex conflict)
+            for (int i = 0; i < args.Length; ++i)
+            {
+                if (string.Equals(args[i], "--clean-ram", StringComparison.OrdinalIgnoreCase))
+                {
+                    MemoryOptimizerService.RunCleanSync(MemoryCleanAreas.SmartDefault, protectForeground: false);
+                    return 0;
+                }
+            }
+
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

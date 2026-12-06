@@ -287,26 +287,14 @@ namespace OpenPixel.Services
             }
         }
 
-        private static bool ShouldExcludeFromCapture(GlobalAppState state)
+        public static bool ShouldExcludeFromCapture(GlobalAppState state)
         {
-            bool bypass;
-            lock (state.SyncRoot) { bypass = state.Settings.ScreenshotModeBypass; }
-            bool captureToolActive = bypass || IsScreenCaptureToolActive(state);
-            SkiaLiquidGlass.FreezeBackdropCapture = captureToolActive;
-            if (captureToolActive) return false;
-
+            // Keep everything (notch, widgets, taskbar, wallpaper) visible in screenshots, OBS,
+            // and Discord by default, without ever freezing Liquid Glass or disabling auto-hide.
+            SkiaLiquidGlass.FreezeBackdropCapture = false;
             lock (state.SyncRoot)
             {
-                // Glass surfaces MUST exclude themselves from StretchBlt(GetDC(0)) screen
-                // capture so they never capture their own white rim / refraction in a
-                // recursive feedback loop. While Screenshot Mode or a screen capture tool
-                // (Snipping Tool) is active above, we temporarily switch to WDA_NONE and
-                // freeze the cached glass backdrop so the notch & widgets can be captured cleanly.
-                bool isGlassTheme = !state.Settings.FallbackBlackOnGlassCrash &&
-                                    (state.Settings.Theme == SurfaceTheme.LiquidGlass ||
-                                     state.Settings.Theme == SurfaceTheme.CandyGlass ||
-                                     state.Settings.Theme == SurfaceTheme.Acrylic);
-                return state.Settings.HideFromScreenshots || isGlassTheme;
+                return state.Settings.HideFromScreenshots;
             }
         }
 
@@ -478,6 +466,10 @@ namespace OpenPixel.Services
 
                 if (CoreAudioInterop.TryGetDefaultEndpointState(isCapture: true, out _, out _, out bool micMuted))
                 {
+                    // Guard against Windows reporting a stale/secondary capture endpoint as muted while
+                    // live audio is actively coming through the user's real microphone!
+                    if (micMuted && CoreAudioInterop.TryGetCapturePeakLevel() > 0.015f)
+                        micMuted = false;
                     lock (state.SyncRoot)
                     {
                         state.GlobalMicMuted = micMuted;
@@ -3219,6 +3211,47 @@ namespace OpenPixel.Services
 
         // A game in the user's gaming allow list always counts as a game. The defaults
         // already cover the common titles, including Minecraft's javaw.exe.
+        private static readonly HashSet<string> BuiltInGameExes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "minecraft.windows.exe", "robloxplayerbeta.exe", "cs2.exe", "csgo.exe",
+            "valorant-win64-shipping.exe", "fortniteclient-win64-shipping.exe", "r5apex.exe",
+            "gta5.exe", "gtav.exe", "overwatch.exe", "league of legends.exe", "dota2.exe",
+            "rocketleague.exe", "eldenring.exe", "cyberpunk2077.exe", "terraria.exe",
+            "geometrydash.exe", "osu!.exe", "genshinimpact.exe", "starrail.exe",
+            "destiny2.exe", "cod.exe", "modernwarfare.exe", "helldivers2.exe",
+            "baldursgate3.exe", "bg3.exe", "bg3_dx11.exe", "marvel-win64-shipping.exe",
+            "deadbydaylight-win64-shipping.exe", "rustclient.exe", "tarkov.exe",
+            "escapefromtarkov.exe", "warframe.x64.exe", "pubg.exe", "tslgame.exe"
+        };
+
+        public static bool IsKnownGameWindow(GlobalAppState state, string exeName, IntPtr hwnd)
+        {
+            if (IsGameAllowlisted(state, exeName)) return true;
+            if (string.IsNullOrWhiteSpace(exeName)) return false;
+            string exe = Path.GetFileName(exeName.Trim());
+            if (BuiltInGameExes.Contains(exe)) return true;
+
+            // Minecraft Java / Lunar / Badlion / Feather / Prism run under javaw.exe or java.exe
+            if (exe.Equals("javaw.exe", StringComparison.OrdinalIgnoreCase) ||
+                exe.Equals("java.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (hwnd != IntPtr.Zero)
+                {
+                    var sb = new StringBuilder(160);
+                    if (GetWindowTextW(hwnd, sb, sb.Capacity) > 0)
+                    {
+                        string title = sb.ToString();
+                        if (title.Contains("Minecraft", StringComparison.OrdinalIgnoreCase) ||
+                            title.Contains("Lunar Client", StringComparison.OrdinalIgnoreCase) ||
+                            title.Contains("Badlion", StringComparison.OrdinalIgnoreCase) ||
+                            title.Contains("Feather", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         public static bool IsGameAllowlisted(GlobalAppState state, string appName)
         {
             if (string.IsNullOrWhiteSpace(appName)) return false;
@@ -3735,12 +3768,11 @@ namespace OpenPixel.Services
 
                         // Fullscreen alone is NOT a game: Files, browsers, chat, media players and
                         // editors also cover the whole monitor when maximized with a hidden taskbar.
-                        // A normal maximized window (zoomed == true) is NEVER a fullscreen app unless
-                        // it is a known game or true D3D exclusive fullscreen (qState == 3).
-                        bool knownGame = IsGameAllowlisted(state, fgExe);
+                        // Known games (including windowed-maximized Minecraft!) always activate Game Mode.
+                        bool knownGame = IsKnownGameWindow(state, fgExe, fgWnd);
                         bool knownNonGame = !knownGame && IsKnownNonGameDesktopApp(fgExe);
                         bool fullscreenShape = qunsD3dFullscreen || (coversFullMonitor && !zoomed);
-                        if (!knownNonGame && (knownGame ? (qunsD3dFullscreen || coversFullMonitor) : fullscreenShape))
+                        if (!knownNonGame && (knownGame ? (qunsD3dFullscreen || coversFullMonitor || zoomed) : fullscreenShape))
                         {
                             isFullscreen = true;
                         }
@@ -3891,18 +3923,17 @@ namespace OpenPixel.Services
                 state.ActiveFullscreenApp = fgExe;
                 if (fgChanged) RequestUiWake();
 
-                // Live mic detection: prefer real CoreAudio active capture session first (exact PID capturing audio),
-                // then most-recently-started Windows CapabilityAccessManager microphone entry.
-                // Discord is intentionally bypassed at the closed notch so voice calls do not permanently
-                // hijack the pill with "Discord".
+                // Live mic detection: trust real CoreAudio active capture sessions (WASAPI AudioSessionStateActive).
+                // Electron/Chromium apps (e.g. Antigravity voice-to-text) often leave CapabilityAccessManager's
+                // LastUsedTimeStop == 0 in the registry after dictation ends; only use the registry fallback
+                // when live capture audio (micPeak) is actually present so the timer clears promptly once done!
                 string coreCaptureApp = CoreAudioInterop.TryGetActiveCaptureAppName(state);
-                string resolvedMicApp = !string.IsNullOrEmpty(coreCaptureApp)
-                    ? coreCaptureApp
-                    : FormatFriendlyAppName(micApp);
+                string regMicApp = FormatFriendlyAppName(micApp);
+                string resolvedMicApp = !string.IsNullOrEmpty(coreCaptureApp) ? coreCaptureApp : regMicApp;
                 bool discordBypassed = IsDiscordMicApp(coreCaptureApp) || IsDiscordMicApp(micApp) || IsDiscordMicApp(resolvedMicApp);
+                bool hasLiveAudio = !state.GlobalMicMuted && !state.Discord.InVoice && micPeak > 0.022f;
                 bool liveMicNow = !discordBypassed &&
-                                  (!string.IsNullOrEmpty(resolvedMicApp) ||
-                                   (!state.GlobalMicMuted && !state.Discord.InVoice && micPeak > 0.022f));
+                                  (!string.IsNullOrEmpty(coreCaptureApp) || hasLiveAudio);
                 if (liveMicNow)
                 {
                     _lastMicActiveMs = nowMs;
@@ -3912,9 +3943,9 @@ namespace OpenPixel.Services
                     state.Sensors.MicActive = true;
                     state.Sensors.MicAppName = !string.IsNullOrEmpty(_lastMicAppName) ? _lastMicAppName : "Microphone";
                 }
-                else if (!discordBypassed && _lastMicActiveMs > 0 && (nowMs - _lastMicActiveMs) < 4500 && !IsDiscordMicApp(_lastMicAppName))
+                else if (!discordBypassed && _lastMicActiveMs > 0 && (nowMs - _lastMicActiveMs) < 1800 && !IsDiscordMicApp(_lastMicAppName))
                 {
-                    // 4.5 second grace hold after talking/recording pauses
+                    // Short 1.8s grace hold after talking/recording stops, then clear cleanly
                     state.Sensors.MicActive = true;
                     if (state.Sensors.MicCallStartMs <= 0) state.Sensors.MicCallStartMs = _lastMicActiveMs;
                     if (!string.IsNullOrEmpty(_lastMicAppName)) state.Sensors.MicAppName = _lastMicAppName;

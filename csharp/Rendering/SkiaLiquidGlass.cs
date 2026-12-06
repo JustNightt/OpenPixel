@@ -119,6 +119,132 @@ half4 main(float2 fragCoord) {
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, StringBuilder pvParam, uint fWinIni);
 
+        [DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetTopWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        private Bitmap _printWinBmp;
+        private IntPtr _lastPrintHwnd;
+        private long _lastPrintMs;
+
+        /// <summary>
+        /// Captures the exact live pixels behind targetRect while our window stays WDA_NONE
+        /// (100% visible in screenshots, OBS, and Discord): starts with the clean desktop wallpaper,
+        /// then composites the topmost visible non-OpenPixel app window (e.g. Opera, Chrome, VS Code)
+        /// via PrintWindow(PW_RENDERFULLCONTENT) at exact 1:1 screen alignment with zero self-capture.
+        /// </summary>
+        private bool TryCaptureLiveBehindToCapBits(Rectangle targetRect, int capW, int capH, bool isCandy)
+        {
+            if (_capDc == IntPtr.Zero || targetRect.Width <= 0 || targetRect.Height <= 0) return false;
+
+            if (!TryCropWallpaperToCapBits(targetRect, capW, capH))
+                FillAmbientFallbackToCapBits(capW, capH, isCandy);
+
+            try
+            {
+                if (OpenPixel.Core.GlobalAppState.Instance.IsDesktopForeground)
+                    return true;
+
+                uint ownPid = (uint)Environment.ProcessId;
+                IntPtr behindHwnd = IntPtr.Zero;
+                Rectangle behindRect = Rectangle.Empty;
+
+                IntPtr cur = GetTopWindow(IntPtr.Zero);
+                int guard = 0;
+                while (cur != IntPtr.Zero && ++guard < 80)
+                {
+                    if (Win32Layered.IsWindowVisible(cur) && !IsIconic(cur))
+                    {
+                        Win32Layered.GetWindowThreadProcessId(cur, out uint pid);
+                        if (pid != ownPid && pid != 0)
+                        {
+                            var cls = new StringBuilder(64);
+                            Win32Layered.GetClassNameW(cur, cls, cls.Capacity);
+                            string cName = cls.ToString();
+                            if (!cName.Equals("Progman", StringComparison.OrdinalIgnoreCase) &&
+                                !cName.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) &&
+                                !cName.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) &&
+                                !cName.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) &&
+                                !cName.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (Win32Layered.GetWindowRect(cur, out var wr))
+                                {
+                                    var r = Rectangle.FromLTRB(wr.left, wr.top, wr.right, wr.bottom);
+                                    if (r.Width >= 120 && r.Height >= 80 && r.IntersectsWith(targetRect))
+                                    {
+                                        behindHwnd = cur;
+                                        behindRect = r;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cur = Win32Layered.GetWindow(cur, 2); // GW_HWNDNEXT
+                }
+
+                if (behindHwnd == IntPtr.Zero) return true;
+
+                long now = Environment.TickCount64;
+                bool needFreshPrint = _printWinBmp == null ||
+                                      _printWinBmp.Width != behindRect.Width ||
+                                      _printWinBmp.Height != behindRect.Height ||
+                                      _lastPrintHwnd != behindHwnd ||
+                                      (now - _lastPrintMs) >= 220;
+
+                if (needFreshPrint)
+                {
+                    if (_printWinBmp == null || _printWinBmp.Width != behindRect.Width || _printWinBmp.Height != behindRect.Height)
+                    {
+                        _printWinBmp?.Dispose();
+                        _printWinBmp = new Bitmap(Math.Clamp(behindRect.Width, 16, 4096), Math.Clamp(behindRect.Height, 16, 2160), PixelFormat.Format32bppPArgb);
+                    }
+                    bool printed;
+                    using (var wg = Graphics.FromImage(_printWinBmp))
+                    {
+                        IntPtr wHdc = wg.GetHdc();
+                        try
+                        {
+                            printed = PrintWindow(behindHwnd, wHdc, 0x00000002); // PW_RENDERFULLCONTENT
+                        }
+                        finally { wg.ReleaseHdc(wHdc); }
+                    }
+                    if (!printed) return true;
+                    _lastPrintHwnd = behindHwnd;
+                    _lastPrintMs = now;
+                }
+
+                Rectangle inter = Rectangle.Intersect(targetRect, behindRect);
+                if (inter.Width <= 0 || inter.Height <= 0 || _printWinBmp == null) return true;
+
+                int srcX = Math.Clamp(inter.Left - behindRect.Left, 0, Math.Max(0, _printWinBmp.Width - 1));
+                int srcY = Math.Clamp(inter.Top - behindRect.Top, 0, Math.Max(0, _printWinBmp.Height - 1));
+                int srcW = Math.Clamp(inter.Width, 1, Math.Max(1, _printWinBmp.Width - srcX));
+                int srcH = Math.Clamp(inter.Height, 1, Math.Max(1, _printWinBmp.Height - srcY));
+
+                float sx = (float)capW / Math.Max(1, targetRect.Width);
+                float sy = (float)capH / Math.Max(1, targetRect.Height);
+                int dstX = (int)MathF.Round((inter.Left - targetRect.Left) * sx);
+                int dstY = (int)MathF.Round((inter.Top - targetRect.Top) * sy);
+                int dstW = Math.Max(1, (int)MathF.Ceiling(inter.Width * sx));
+                int dstH = Math.Max(1, (int)MathF.Ceiling(inter.Height * sy));
+
+                using var cg = Graphics.FromHdc(_capDc);
+                cg.InterpolationMode = InterpolationMode.Bilinear;
+                cg.DrawImage(_printWinBmp, new Rectangle(dstX, dstY, dstW, dstH), new Rectangle(srcX, srcY, srcW, srcH), GraphicsUnit.Pixel);
+                return true;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         // Reusable zero-copy GDI DIB capture surface
         private IntPtr _capDc;
         private IntPtr _capBmp;
@@ -388,47 +514,49 @@ half4 main(float2 fragCoord) {
                         FillAmbientFallbackToCapBits(capW, capH, isCandy);
                 }
 
-                // Fast native Rust path (single-pass FNV-1a hash + perceptual luminance); falls back to C# if DLL absent
-                if (RustNativeBridge.TrySampleHashAndLuminance(_capBits, capW, capH, out ulong rustHash, out float rustLum))
-                {
-                    LastAverageLuminance = rustLum;
-                    inputHash = rustHash;
-                    return true;
-                }
-
-                int totalPixels = capW * capH;
-                int step = Math.Max(1, totalPixels / 48);
-
-                ulong hash = 14695981039346656037UL;
-                double lumSum = 0.0;
-                double lumMax = 0.0;
-                int lumCount = 0;
-                for (int i = 0; i < totalPixels; i += step)
-                {
-                    uint px = unchecked((uint)Marshal.ReadInt32(_capBits, i * 4));
-                    hash ^= px;
-                    hash *= 1099511628211UL;
-                    double b = px & 0xFFu;
-                    double g = (px >> 8) & 0xFFu;
-                    double r = (px >> 16) & 0xFFu;
-                    double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-                    lumSum += lum;
-                    if (lum > lumMax) lumMax = lum;
-                    lumCount++;
-                }
-                if (lumCount > 0)
-                {
-                    // Blend mean + bright-region peak so even a white window behind half the notch triggers legibility protection
-                    double meanLum = lumSum / lumCount;
-                    LastAverageLuminance = Math.Clamp((float)(meanLum * 0.70 + lumMax * 0.30), 0.0f, 1.0f);
-                }
-                inputHash = hash;
+                inputHash = ComputeCapHashAndLuminance(capW, capH);
                 return true;
             }
             finally
             {
                 Win32Layered.ReleaseDC(IntPtr.Zero, screenDc);
             }
+        }
+
+        private ulong ComputeCapHashAndLuminance(int capW, int capH)
+        {
+            if (RustNativeBridge.TrySampleHashAndLuminance(_capBits, capW, capH, out ulong rustHash, out float rustLum))
+            {
+                LastAverageLuminance = rustLum;
+                return rustHash;
+            }
+
+            int totalPixels = capW * capH;
+            int step = Math.Max(1, totalPixels / 48);
+
+            ulong hash = 14695981039346656037UL;
+            double lumSum = 0.0;
+            double lumMax = 0.0;
+            int lumCount = 0;
+            for (int i = 0; i < totalPixels; i += step)
+            {
+                uint px = unchecked((uint)Marshal.ReadInt32(_capBits, i * 4));
+                hash ^= px;
+                hash *= 1099511628211UL;
+                double b = px & 0xFFu;
+                double g = (px >> 8) & 0xFFu;
+                double r = (px >> 16) & 0xFFu;
+                double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+                lumSum += lum;
+                if (lum > lumMax) lumMax = lum;
+                lumCount++;
+            }
+            if (lumCount > 0)
+            {
+                double meanLum = lumSum / lumCount;
+                LastAverageLuminance = Math.Clamp((float)(meanLum * 0.70 + lumMax * 0.30), 0.0f, 1.0f);
+            }
+            return hash;
         }
 
         // Pure frosted blur backdrop (for Settings window: NO LiquidGlass refraction or edge glow)
@@ -482,8 +610,27 @@ half4 main(float2 fragCoord) {
                     return true;
                 }
 
-                if (!CaptureBackdropZeroCopy(screenRect, capW, capH, isPinkTint, out ulong hash))
-                    return false;
+                bool selfCapturable = !OpenPixel.Services.WindowsSystemHooks.ShouldExcludeFromCapture(OpenPixel.Core.GlobalAppState.Instance);
+                ulong hash;
+                if (selfCapturable)
+                {
+                    // WDA_NONE (visible in screenshots/OBS/Discord): capture live window behind screenRect
+                    // (e.g. Opera/Chrome/VS Code) over clean wallpaper — exact 1:1 alignment, zero self-capture!
+                    IntPtr screenDc = Win32Layered.GetDC(IntPtr.Zero);
+                    if (screenDc == IntPtr.Zero) return false;
+                    try
+                    {
+                        if (!EnsureCaptureBuffer(screenDc, capW, capH)) return false;
+                        TryCaptureLiveBehindToCapBits(screenRect, capW, capH, isPinkTint);
+                        hash = ComputeCapHashAndLuminance(capW, capH);
+                    }
+                    finally { Win32Layered.ReleaseDC(IntPtr.Zero, screenDc); }
+                }
+                else
+                {
+                    if (!CaptureBackdropZeroCopy(screenRect, capW, capH, isPinkTint, out hash))
+                        return false;
+                }
 
                 bool cacheHit = (hash == _lastHash &&
                                  capW == _lastW &&
@@ -527,10 +674,10 @@ half4 main(float2 fragCoord) {
                             // makes Skia replace the opaque backdrop with the filter's
                             // transparent output, which turned the Settings glass into a clear
                             // tint with no blur at all.
-                            using SKSurface blurSurf = SKSurface.Create(outInfo);
+                            SKSurface blurSurf = EnsureBlurSurface(outInfo);
                             if (blurSurf == null) return false;
                             blurSurf.Canvas.Clear(SKColors.Transparent);
-                            using (SKImageFilter blurFilter = SKImageFilter.CreateBlur(sigma, sigma))
+                            using (SKImageFilter blurFilter = SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp))
                             using (var blurPaint = new SKPaint { ImageFilter = blurFilter })
                             {
                                 blurSurf.Canvas.DrawImage(rawImg, 0, 0, new SKSamplingOptions(SKFilterMode.Linear), blurPaint);
@@ -667,7 +814,23 @@ half4 main(float2 fragCoord) {
                 int capH = Math.Clamp((int)MathF.Round(targetZone.Height * 0.65f), 24, 720);
                 int totalPixels = capW * capH;
 
-                if (!CaptureBackdropZeroCopy(targetZone, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass, out ulong hash))
+                bool notchSelfCapturable = !OpenPixel.Services.WindowsSystemHooks.ShouldExcludeFromCapture(OpenPixel.Core.GlobalAppState.Instance);
+                ulong hash;
+                if (notchSelfCapturable)
+                {
+                    // WDA_NONE (visible in screenshots/OBS/Discord): capture the REAL live window behind targetZone
+                    // (Opera, Chrome, VS Code, etc.) on top of clean wallpaper — exact 1:1 alignment, zero self-capture!
+                    IntPtr screenDc = Win32Layered.GetDC(IntPtr.Zero);
+                    if (screenDc == IntPtr.Zero) return false;
+                    try
+                    {
+                        if (!EnsureCaptureBuffer(screenDc, capW, capH)) return false;
+                        TryCaptureLiveBehindToCapBits(targetZone, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass);
+                        hash = ComputeCapHashAndLuminance(capW, capH);
+                    }
+                    finally { Win32Layered.ReleaseDC(IntPtr.Zero, screenDc); }
+                }
+                else if (!CaptureBackdropZeroCopy(targetZone, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass, out hash))
                 {
                     // Never flash black: reuse last valid zone bitmap if capture momentarily fails
                     if (_zoneBitmap != null)
@@ -731,10 +894,10 @@ half4 main(float2 fragCoord) {
                             _zoneBitmap = nextBmp;
                         }
 
-                        // Step 1: Crisp Gaussian blur + saturation boost into reusable _blurSurface
+                        // Step 1: Simple, silky Gaussian blur with Clamp tile mode (NEVER turns black even at max 40px blur!)
                         SKSurface blurSurf = EnsureBlurSurface(premulInfo);
                         using (SKColorFilter satFilter = SKColorFilter.CreateColorMatrix(GlassSaturationMatrix))
-                        using (SKImageFilter blurFilter = sigma > 0.2f ? SKImageFilter.CreateBlur(sigma, sigma) : null)
+                        using (SKImageFilter blurFilter = sigma > 0.2f ? SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp) : null)
                         using (var blurPaint = new SKPaint { ImageFilter = blurFilter, ColorFilter = satFilter, IsAntialias = false })
                         {
                             if (blurSurf != null)
@@ -743,43 +906,26 @@ half4 main(float2 fragCoord) {
                                 blurSurf.Canvas.DrawImage(rawImg, 0, 0, sampling, blurPaint);
                                 blurSurf.Flush();
                                 blurImg = blurSurf.Snapshot();
-                                blurShader = blurImg.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, sampling);
                             }
                         }
 
-                        SKRuntimeEffect optEffect = GetOpticalEffect();
                         BitmapData bd = _zoneBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
                         try
                         {
                             using SKSurface outSurf = SKSurface.Create(premulInfo, bd.Scan0, bd.Stride);
                             SKCanvas canvas = outSurf.Canvas;
 
-                            if (optEffect != null && blurShader != null)
+                            // Clean frosted Gaussian blur (no heavy distortion shader, ultra-low CPU/GPU, exact alignment)
+                            if (blurImg != null)
                             {
-                                // Step 2: Fast optical curved-edge distortion + crystal refraction + subtle sheen
-                                var uniforms = new SKRuntimeEffectUniforms(optEffect)
-                                {
-                                    ["u_res"] = new[] { (float)capW, (float)capH },
-                                    ["u_mode"] = surfaceTheme == SurfaceTheme.Acrylic ? 2.0f
-                                               : (surfaceTheme == SurfaceTheme.CandyGlass ? 1.0f : 0.0f),
-                                    ["u_sheen"] = Math.Clamp(cornerSheen, 0.0f, 1.0f)
-                                };
-                                var children = new SKRuntimeEffectChildren(optEffect) { ["u_blur"] = blurShader };
-                                using SKShader finalShader = optEffect.ToShader(uniforms, children);
-                                if (finalShader != null)
-                                {
-                                    using var optPaint = new SKPaint { Shader = finalShader, IsAntialias = false };
-                                    canvas.DrawRect(0, 0, capW, capH, optPaint);
-                                }
-                                else if (blurImg != null)
-                                {
-                                    canvas.DrawImage(blurImg, 0, 0, sampling);
-                                }
+                                canvas.DrawImage(blurImg, 0, 0, sampling);
                             }
                             else
                             {
-                                if (blurImg != null) canvas.DrawImage(blurImg, 0, 0, sampling);
-                                using var tintPaint = new SKPaint { Color = GetBackdropTint(surfaceTheme) };
+                                canvas.DrawImage(rawImg, 0, 0, sampling);
+                            }
+                            using (var tintPaint = new SKPaint { Color = GetBackdropTint(surfaceTheme) })
+                            {
                                 canvas.DrawRect(0, 0, capW, capH, tintPaint);
                             }
 
@@ -947,7 +1093,7 @@ half4 main(float2 fragCoord) {
 
                     SKSurface blurSurf = EnsureBlurSurface(premulInfo);
                     using (SKColorFilter satFilter = SKColorFilter.CreateColorMatrix(GlassSaturationMatrix))
-                    using (SKImageFilter blurFilter = sigma > 0.2f ? SKImageFilter.CreateBlur(sigma, sigma) : null)
+                    using (SKImageFilter blurFilter = sigma > 0.2f ? SKImageFilter.CreateBlur(sigma, sigma, SKShaderTileMode.Clamp) : null)
                     using (var blurPaint = new SKPaint { ImageFilter = blurFilter, ColorFilter = satFilter, IsAntialias = false })
                     {
                         if (blurSurf != null)
@@ -956,34 +1102,22 @@ half4 main(float2 fragCoord) {
                             blurSurf.Canvas.DrawImage(rawImg, 0, 0, sampling, blurPaint);
                             blurSurf.Flush();
                             blurImg = blurSurf.Snapshot();
-                            blurShader = blurImg.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, sampling);
                         }
                     }
 
-                    SKRuntimeEffect optEffect = GetOpticalEffect();
                     BitmapData bd = _outputBitmap.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                     try
                     {
                         using var outSurface = SKSurface.Create(premulInfo, bd.Scan0, bd.Stride);
                         var canvas = outSurface.Canvas;
                         canvas.Clear(SKColors.Transparent);
-
-                        if (optEffect != null && blurShader != null)
-                        {
-                            var uniforms = new SKRuntimeEffectUniforms(optEffect);
-                            uniforms["u_res"] = new[] { (float)capW, (float)capH };
-                            uniforms["u_mode"] = 0.0f; // Pure crystal-clear LiquidGlass
-                            uniforms["u_sheen"] = Math.Clamp(cornerSheen, 0.0f, 1.0f);
-                            var children = new SKRuntimeEffectChildren(optEffect);
-                            children["u_blur"] = blurShader;
-
-                            using SKShader glassShader = optEffect.ToShader(uniforms, children);
-                            using var paint = new SKPaint { Shader = glassShader, IsAntialias = false };
-                            canvas.DrawRect(0, 0, capW, capH, paint);
-                        }
-                        else if (blurImg != null)
+                        if (blurImg != null)
                         {
                             canvas.DrawImage(blurImg, 0, 0, sampling);
+                        }
+                        using (var tintPaint = new SKPaint { Color = GetBackdropTint(SurfaceTheme.LiquidGlass) })
+                        {
+                            canvas.DrawRect(0, 0, capW, capH, tintPaint);
                         }
                         canvas.Flush();
                     }
@@ -1007,6 +1141,29 @@ half4 main(float2 fragCoord) {
             }
         }
 
+        /// <summary>
+        /// Releases cached capture/blur/output buffers while a window is hidden.
+        /// They are lazily recreated on the next Render call with zero visual change.
+        /// </summary>
+        public void TrimIdleMemory()
+        {
+            ReleaseCaptureBuffer();
+            _blurSurface?.Dispose();
+            _blurSurface = null;
+            _blurSurfW = 0;
+            _blurSurfH = 0;
+            _outputBitmap?.Dispose();
+            _outputBitmap = null;
+            _zoneBitmap?.Dispose();
+            _zoneBitmap = null;
+            _printWinBmp?.Dispose();
+            _printWinBmp = null;
+            _lastPrintHwnd = IntPtr.Zero;
+            _lastHash = 0;
+            _lastW = 0;
+            _lastH = 0;
+        }
+
         public void Dispose()
         {
             ReleaseCaptureBuffer();
@@ -1018,6 +1175,9 @@ half4 main(float2 fragCoord) {
             _outputBitmap = null;
             _zoneBitmap?.Dispose();
             _zoneBitmap = null;
+            _printWinBmp?.Dispose();
+            _printWinBmp = null;
+            _lastPrintHwnd = IntPtr.Zero;
         }
     }
 }

@@ -26,13 +26,20 @@ namespace OpenPixel.UI
         private const uint SMTO_NORMAL = 0x0000;
         private const int WM_SPAWN_WORKER = 0x052C;
         private const int GWL_STYLE = -16;
+        private const int GWL_EXSTYLE = -20;
         private const int GWLP_HWNDPARENT = -8;
         private const long WS_CHILD = 0x40000000L;
         private const long WS_POPUP = unchecked((long)0x80000000L);
+        private const long WS_EX_LAYERED = 0x00080000L;
+        private const long WS_EX_NOREDIRECTIONBITMAP = 0x00200000L;
+        private const uint LWA_ALPHA = 0x00000002;
         private const int SW_SHOWNOACTIVATE = 4;
         private const uint SWP_FLAGS = 0x0013; // NOACTIVATE | NOMOVE | NOSIZE
         private static readonly IntPtr HWND_BOTTOM = new(1);
         private static readonly IntPtr HWND_TOP = new(0);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
         private static IntPtr _host = IntPtr.Zero;
         private static IntPtr _progman = IntPtr.Zero;
@@ -98,6 +105,9 @@ namespace OpenPixel.UI
                         shellView = Win32Layered.FindWindowExW(found, IntPtr.Zero, "SHELLDLL_DefView", null);
                 }
 
+                // Windows 10 & Windows 11 23H2: WorkerW is a top-level sibling after Progman/SHELLDLL_DefView.
+                // Windows 11 24H2 / 25H2 ("raised desktop"): WorkerW is a direct child of Progman behind SHELLDLL_DefView;
+                // in that mode, wallpapers MUST be parented to Progman itself right after SHELLDLL_DefView (not inside child WorkerW).
                 if (shellView != IntPtr.Zero)
                 {
                     IntPtr owner = Win32Layered.GetParent(shellView);
@@ -113,8 +123,7 @@ namespace OpenPixel.UI
                     }
                 }
 
-                // No WorkerW: fall back to Progman itself, which is still the
-                // desktop layer (widgets simply sit above the wallpaper).
+                // No top-level WorkerW sibling: return Progman itself (Windows 11 24H2/25H2 raised desktop).
                 return progman;
             }
             catch (Exception ex)
@@ -164,34 +173,96 @@ namespace OpenPixel.UI
                     return progman != IntPtr.Zero;
                 }
 
-                IntPtr host = Host;
-                if (host != IntPtr.Zero)
-                {
-                    if (Win32Layered.GetParent(hwnd) != host)
-                    {
-                        Win32Layered.SetParent(hwnd, host);
-                    }
+                // Live video wallpaper attachment (exact Microsoft + Lively Wallpaper WinDesktopCore.cs recipe):
+                // 1. Detect Windows 11 24H2/25H2 "raised desktop" via WS_EX_NOREDIRECTIONBITMAP on Progman.
+                // 2. Send 0x052C (wParam=0xD, lParam=0x1) to Progman to ensure WorkerW is spawned.
+                // 3. On Windows 11 24H2/25H2 (raised desktop):
+                //    - Set WS_CHILD + WS_EX_LAYERED + SetLayeredWindowAttributes(255) BEFORE SetParent!
+                //    - SetParent(hwnd, progman)
+                //    - Insert right AFTER SHELLDLL_DefView (behind desktop icons)
+                //    - Push child WorkerW (static wallpaper) to HWND_BOTTOM inside Progman so it never covers the video!
+                // 4. On Windows 10 / Windows 11 23H2 (classic desktop):
+                //    - Find top-level WorkerW sibling after the window owning SHELLDLL_DefView and SetParent(hwnd, workerW).
+                IntPtr progmanHost = Win32Layered.FindWindowW("Progman", null);
+                if (progmanHost == IntPtr.Zero) return false;
 
+                bool isRaisedDesktop = (Win32Layered.GetWindowLongPtr(progmanHost, GWL_EXSTYLE).ToInt64() & WS_EX_NOREDIRECTIONBITMAP) != 0;
+
+                _ = Win32Layered.SendMessageTimeoutW(progmanHost, WM_SPAWN_WORKER, new UIntPtr(0x0D), new IntPtr(0x01),
+                    SMTO_NORMAL, 1000, out _);
+
+                IntPtr workerW = IntPtr.Zero;
+                IntPtr shellDefView = IntPtr.Zero;
+                Win32Layered.EnumWindows((topHandle, _) =>
+                {
+                    IntPtr sv = Win32Layered.FindWindowExW(topHandle, IntPtr.Zero, "SHELLDLL_DefView", null);
+                    if (sv != IntPtr.Zero)
+                    {
+                        workerW = Win32Layered.FindWindowExW(IntPtr.Zero, topHandle, "WorkerW", null);
+                        shellDefView = sv;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+
+                var scr = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+
+                if (isRaisedDesktop)
+                {
+                    if (shellDefView == IntPtr.Zero)
+                        shellDefView = Win32Layered.FindWindowExW(progmanHost, IntPtr.Zero, "SHELLDLL_DefView", null);
+                    IntPtr childWorkerW = Win32Layered.FindWindowExW(progmanHost, IntPtr.Zero, "WorkerW", null);
+
+                    // Must set WS_CHILD + WS_EX_LAYERED + alpha=255 BEFORE SetParent (Lively Wallpaper 24H2 fix)
                     long style = Win32Layered.GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
                     long childStyle = (style & ~WS_POPUP) | WS_CHILD;
                     if (childStyle != style)
-                    {
                         Win32Layered.SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(childStyle));
+
+                    long exStyle = Win32Layered.GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+                    if ((exStyle & WS_EX_LAYERED) == 0)
+                        Win32Layered.SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(exStyle | WS_EX_LAYERED));
+                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+
+                    if (Win32Layered.GetParent(hwnd) != progmanHost)
+                        Win32Layered.SetParent(hwnd, progmanHost);
+
+                    int relX = 0, relY = 0;
+                    if (Win32Layered.GetWindowRect(progmanHost, out var progRect))
+                    {
+                        relX = scr.Left - progRect.left;
+                        relY = scr.Top - progRect.top;
                     }
 
                     _wallpaperHwnd = hwnd;
-                    Win32Layered.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_FLAGS);
-
-                    if (_captureAffinityApplied.Add(hwnd))
+                    IntPtr insertAfter = shellDefView != IntPtr.Zero ? shellDefView : HWND_TOP;
+                    Win32Layered.SetWindowPos(hwnd, insertAfter, relX, relY, scr.Width, scr.Height, 0x0010 | 0x0020 | 0x0040); // NOACTIVATE | FRAMECHANGED | SHOWWINDOW
+                    if (childWorkerW != IntPtr.Zero)
                     {
-                        try { WindowsSystemHooks.ApplyWindowCaptureAffinity(hwnd, GlobalAppState.Instance); } catch { }
+                        // Critical 24H2 step (Lively EnsureWorkerWZOrder): keep child WorkerW behind our video!
+                        Win32Layered.SetWindowPos(childWorkerW, HWND_BOTTOM, 0, 0, 0, 0, SWP_FLAGS);
                     }
-
                     Win32Layered.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     return true;
                 }
-                Win32Layered.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_FLAGS);
-                return false;
+
+                // Classic Windows 10 / Windows 11 23H2 path
+                IntPtr targetParent = workerW != IntPtr.Zero ? workerW : progmanHost;
+                if (Win32Layered.GetParent(hwnd) != targetParent)
+                {
+                    Win32Layered.SetParent(hwnd, targetParent);
+                }
+
+                int cRelX = 0, cRelY = 0;
+                if (Win32Layered.GetWindowRect(targetParent, out var parentRect))
+                {
+                    cRelX = scr.Left - parentRect.left;
+                    cRelY = scr.Top - parentRect.top;
+                }
+
+                _wallpaperHwnd = hwnd;
+                Win32Layered.SetWindowPos(hwnd, IntPtr.Zero, cRelX, cRelY, scr.Width, scr.Height, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
+                Win32Layered.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                return true;
             }
             catch
             {

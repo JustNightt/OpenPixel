@@ -116,6 +116,8 @@ namespace OpenPixel.UI
                 WallpaperService.Apply(_state, _originalWallpaperIndex);
             }
             if (Visible) Hide();
+            _renderer.TrimIdleMemory();
+            MemoryTrimmer.RequestTrim();
         }
 
         protected override void OnDeactivate(EventArgs e)

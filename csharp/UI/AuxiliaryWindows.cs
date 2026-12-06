@@ -508,21 +508,25 @@ namespace OpenPixel.UI
         [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
 
         private readonly GlobalAppState _state;
-        private readonly LiquidGlassRenderer _renderer = new();
         private readonly VideoWallpaperDecoder _decoder = new();
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
         private string _path = "";
         private float _phase;
         private long _lastPaintMs;
-        private int _pausePollMs;
+        private long _pausedSinceMs;
+        private bool _decoderReleasedForIdle;
+        private Rectangle _lastAttachedScreen;
         private bool _paused;
 
         public LiveVideoWallpaperForm(GlobalAppState state)
         {
             _state = state;
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
+            DoubleBuffered = true;
             Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             Bounds = new Rectangle(scr.Left, scr.Top, scr.Width, scr.Height);
             _timer.Tick += (_, _) => StepAndRenderFrame();
@@ -534,7 +538,10 @@ namespace OpenPixel.UI
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= 0x00080000 | 0x00000080 | 0x08000000 | 0x00000020; // LAYERED|TOOLWINDOW|NOACTIVATE|TRANSPARENT
+                // Non-layered TOOLWINDOW|NOACTIVATE (click-through handled via WM_NCHITTEST HTTRANSPARENT):
+                // renders reliably inside WorkerW on Windows 10 & Windows 11 (23H2/24H2/25H2)
+                // AND stays visible in screenshots, OBS, Discord, and Liquid Glass captures!
+                cp.ExStyle |= 0x00000080 | 0x08000000;
                 return cp;
             }
         }
@@ -549,6 +556,11 @@ namespace OpenPixel.UI
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x0084) // WM_NCHITTEST -> HTTRANSPARENT so clicks always pass through to desktop icons
+            {
+                m.Result = new IntPtr(-1);
+                return;
+            }
             if (m.Msg == 0x007E || m.Msg == 0x001A)
             {
                 DesktopLayer.Reset();
@@ -586,8 +598,6 @@ namespace OpenPixel.UI
         private bool ShouldPause()
         {
             if (_state.IsFullscreenGameActive) return true;
-            if (_state.Settings.PauseEffectsOnBattery &&
-                System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online) return true;
             if (_state.Settings.PauseVideoWallpaperWhenCovered && IsCoveredByMaximizedWindow()) return true;
             if (ExternalWallpaperToolRunning()) return true;
             return false;
@@ -624,11 +634,13 @@ namespace OpenPixel.UI
             return _externalRunning;
         }
 
+        private long _lastVideoSeq = -1;
+
         public void StepAndRenderFrame()
         {
             if (IsDisposed || !IsHandleCreated) return;
             long now = Environment.TickCount64;
-            int minInterval = _paused ? 400 : 28;
+            int minInterval = _paused ? 400 : 20;
             if (now - _lastPaintMs < minInterval) return;
             _lastPaintMs = now;
 
@@ -636,9 +648,22 @@ namespace OpenPixel.UI
             if (_paused)
             {
                 _decoder.Pause();
+                if (_pausedSinceMs == 0) _pausedSinceMs = now;
+                else if (!_decoderReleasedForIdle && now - _pausedSinceMs > 60000 && _path.Length > 0)
+                {
+                    _decoderReleasedForIdle = true;
+                    _decoder.Stop();
+                    MemoryTrimmer.RequestTrim();
+                }
             }
             else
             {
+                _pausedSinceMs = 0;
+                if (_decoderReleasedForIdle && _path.Length > 0 && File.Exists(_path))
+                {
+                    _decoderReleasedForIdle = false;
+                    _decoder.Start(_path);
+                }
                 _decoder.Resume();
             }
 
@@ -647,26 +672,41 @@ namespace OpenPixel.UI
                 if (Visible) Hide();
                 return;
             }
-            if (!Visible) Show();
-            DesktopLayer.Attach(Handle, asWallpaper: true);
-            Win32Layered.SetWindowPos(Handle, new IntPtr(1), Left, Top, Width, Height, 0x0010 | 0x0001);
+            Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            if (!Visible)
+            {
+                Show();
+                DesktopLayer.Attach(Handle, asWallpaper: true);
+                _lastAttachedScreen = scr;
+            }
+            else if (scr != _lastAttachedScreen || Width != scr.Width || Height != scr.Height)
+            {
+                DesktopLayer.Attach(Handle, asWallpaper: true);
+                _lastAttachedScreen = scr;
+            }
+            long seq = _decoder.FrameSequence;
+            if (!_decoder.HasVideo || seq != _lastVideoSeq)
+            {
+                _lastVideoSeq = seq;
+                Invalidate();
+            }
+        }
 
-            if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
-            Graphics g = _renderer.G;
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
             bool drewFrame = _decoder.HasVideo &&
                              _decoder.DrawFrame(g, new Rectangle(0, 0, Width, Height), BuildColorMatrix());
-
             if (!drewFrame)
             {
-                DrawFallbackGradient(g, now);
+                DrawFallbackGradient(g, Environment.TickCount64);
             }
             else
             {
                 DrawHueTint(g);
             }
-
-            _renderer.EndLayeredFrame(Handle, Location, 255);
         }
 
         private void DrawFallbackGradient(Graphics g, long now)
@@ -692,7 +732,9 @@ namespace OpenPixel.UI
             {
                 float ox = Width * (0.2f + 0.2f * i) + MathF.Sin(_phase * 1.3f + i) * 45.0f;
                 float oy = Height * 0.5f + MathF.Cos(_phase * 0.9f + i * 1.7f) * 35.0f;
-                _renderer.FillCircle(ox, oy, 55.0f + i * 12.0f, Color.FromArgb(26, 94, 210, 255));
+                float rad = 55.0f + i * 12.0f;
+                using var orbBr = new SolidBrush(Color.FromArgb(26, 94, 210, 255));
+                g.FillEllipse(orbBr, ox - rad, oy - rad, rad * 2.0f, rad * 2.0f);
             }
         }
 
@@ -757,7 +799,6 @@ namespace OpenPixel.UI
                 _timer.Dispose();
                 try { if (IsHandleCreated) DesktopLayer.Detach(Handle); } catch { }
                 _decoder.Dispose();
-                _renderer.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -953,6 +994,15 @@ namespace OpenPixel.UI
 
             if (_appBarRegistered && _appBarMonitor == mon) return;
 
+            // If Windows' native taskbar is NOT auto-hidden, Windows already reserves bottom WorkingArea.
+            // Registering a second AppBar on top of it stacks 48px + 56px = 104px and pushes maximized
+            // windows/browser tabs way too high! Skip double-reserving when WorkingArea is already trimmed.
+            Rectangle wa = (Screen.PrimaryScreen ?? Screen.FromPoint(new Point(mon.Left + 10, mon.Top + 10))).WorkingArea;
+            if (!_appBarRegistered && (mon.Bottom - wa.Bottom) >= 36)
+            {
+                return;
+            }
+
             var data = new APPBARDATA
             {
                 cbSize = Marshal.SizeOf<APPBARDATA>(),
@@ -975,7 +1025,8 @@ namespace OpenPixel.UI
                     _appBarRegistered = true;
                 }
                 SHAppBarMessage(ABM_QUERYPOS, ref data);
-                data.rc.top = data.rc.bottom - BarHeight;
+                data.rc.bottom = mon.Bottom;
+                data.rc.top = mon.Bottom - BarHeight;
                 SHAppBarMessage(ABM_SETPOS, ref data);
                 _appBarMonitor = mon;
             }

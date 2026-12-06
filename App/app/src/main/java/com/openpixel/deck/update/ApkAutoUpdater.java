@@ -6,8 +6,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.widget.Toast;
 
@@ -24,12 +27,14 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.List;
 
 /**
  * Direct GitHub Releases in-app auto-updater for Android (zero Google Play Store dependency).
  * Checks https://api.github.com/repos/JustNightt/OpenPixel/releases/latest,
  * automatically downloads the newer main.apk in the background, and installs it in-place
- * via Android's native PackageInstaller.Session API while preserving all paired PC secrets.
+ * via Android's native PackageInstaller.Session + BroadcastReceiver API (Android 12-16 compliant)
+ * with USER_ACTION_NOT_REQUIRED so future updates install automatically while preserving paired PC secrets.
  */
 public final class ApkAutoUpdater {
 
@@ -45,6 +50,20 @@ public final class ApkAutoUpdater {
 
     private ApkAutoUpdater() {}
 
+    public static void clearCachedUpdates(Context ctx) {
+        try {
+            File dir = new File(ctx.getCacheDir(), "updates");
+            if (dir.exists() && dir.isDirectory()) {
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        try { f.delete(); } catch (Exception ignored) { }
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
     public static void checkAndDownloadAsync(final Context ctx, final Callback cb) {
         new Thread(() -> {
             try {
@@ -54,7 +73,11 @@ public final class ApkAutoUpdater {
 
                 JSONObject root = new JSONObject(jsonStr);
                 String tag = root.optString("tag_name", "").trim();
-                if (!isNewerVersion(tag, currentVer)) return;
+                // Only prompt if GitHub's latest release is strictly newer than the installed build
+                if (!isNewerVersion(tag, currentVer)) {
+                    clearCachedUpdates(ctx);
+                    return;
+                }
 
                 JSONArray assets = root.optJSONArray("assets");
                 if (assets == null) return;
@@ -104,68 +127,90 @@ public final class ApkAutoUpdater {
     }
 
     /**
-     * Streams the downloaded APK into Android's native PackageInstaller session
-     * and launches the 1-tap system Update prompt (preserving paired PC Keystore data).
+     * Streams the downloaded APK into Android's native PackageInstaller session on a background thread
+     * and commits via explicit BroadcastReceiver PendingIntent (required on Android 12-16).
+     * On Android 12+, USER_ACTION_NOT_REQUIRED enables automatic in-place self-updates once
+     * 'Install unknown apps' is enabled.
      */
-    public static void installApk(Activity activity, File apkFile) {
+    public static void installApk(final Activity activity, final File apkFile) {
         if (activity == null || apkFile == null || !apkFile.exists()) return;
-        try {
-            if (!activity.getPackageManager().canRequestPackageInstalls()) {
-                Toast.makeText(activity,
-                        "Enable 'Install unknown apps' for NotchPixel Deck, then tap Update again.",
-                        Toast.LENGTH_LONG).show();
-                Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + activity.getPackageName()));
-                activity.startActivity(permIntent);
-                return;
-            }
+        final Context appCtx = activity.getApplicationContext();
 
-            PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
-            PackageInstaller.SessionParams params =
-                    new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            params.setSize(apkFile.length());
-            int sessionId = installer.createSession(params);
-            PackageInstaller.Session session = installer.openSession(sessionId);
-
-            try (InputStream in = new FileInputStream(apkFile);
-                 OutputStream out = session.openWrite("openpixel_update", 0, apkFile.length())) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                }
-                session.fsync(out);
-            }
-
-            Intent callbackIntent = new Intent(activity, activity.getClass());
-            callbackIntent.setAction(ACTION_INSTALL_RESULT);
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
-            PendingIntent pi = PendingIntent.getActivity(activity, sessionId, callbackIntent, flags);
-            session.commit(pi.getIntentSender());
-            session.close();
-        } catch (Exception ex) {
-            Toast.makeText(activity, "Update failed: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+        if (!activity.getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(activity,
+                    "Enable 'Install unknown apps' for OpenPixel Deck, then tap Update again.",
+                    Toast.LENGTH_LONG).show();
+            Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + activity.getPackageName()));
+            activity.startActivity(permIntent);
+            return;
         }
+
+        Toast.makeText(activity, "Installing update...", Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            PackageInstaller.Session session = null;
+            try {
+                PackageInstaller installer = appCtx.getPackageManager().getPackageInstaller();
+
+                // Clean up any stale/unfinished sessions from prior attempts
+                try {
+                    List<PackageInstaller.SessionInfo> existing = installer.getMySessions();
+                    if (existing != null) {
+                        for (PackageInstaller.SessionInfo info : existing) {
+                            try { installer.abandonSession(info.getSessionId()); } catch (Exception ignored) { }
+                        }
+                    }
+                } catch (Exception ignored) { }
+
+                PackageInstaller.SessionParams params =
+                        new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(appCtx.getPackageName());
+                params.setSize(apkFile.length());
+                params.setInstallReason(PackageManager.INSTALL_REASON_USER);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+                }
+
+                int sessionId = installer.createSession(params);
+                session = installer.openSession(sessionId);
+
+                try (InputStream in = new FileInputStream(apkFile);
+                     OutputStream out = session.openWrite("openpixel_update.apk", 0, apkFile.length())) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    session.fsync(out);
+                }
+
+                Intent callbackIntent = new Intent(appCtx, ApkInstallReceiver.class);
+                callbackIntent.setAction(ACTION_INSTALL_RESULT);
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                PendingIntent pi = PendingIntent.getBroadcast(appCtx, sessionId, callbackIntent, flags);
+                session.commit(pi.getIntentSender());
+                session.close();
+                session = null;
+            } catch (Exception ex) {
+                if (session != null) {
+                    try { session.abandon(); } catch (Exception ignored) { }
+                    try { session.close(); } catch (Exception ignored) { }
+                }
+                final String msg = ex.getMessage();
+                new Handler(Looper.getMainLooper()).post(() ->
+                        Toast.makeText(appCtx, "Update failed: " + msg, Toast.LENGTH_LONG).show());
+            }
+        }, "ApkInstaller").start();
     }
 
     /**
-     * Handles PackageInstaller callbacks delivered to MainActivity.onNewIntent().
+     * Kept for backward compatibility with MainActivity.onNewIntent().
      */
     public static boolean handleInstallIntent(Activity activity, Intent intent) {
         if (intent == null || !ACTION_INSTALL_RESULT.equals(intent.getAction())) return false;
-        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
-                activity.startActivity(confirm);
-            }
-        } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            Toast.makeText(activity, "NotchPixel Deck updated!", Toast.LENGTH_SHORT).show();
-        } else if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
-            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            Toast.makeText(activity, "Update error: " + (msg != null ? msg : status), Toast.LENGTH_LONG).show();
-        }
+        new ApkInstallReceiver().onReceive(activity, intent);
         return true;
     }
 
@@ -214,7 +259,7 @@ public final class ApkAutoUpdater {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(12000);
-        conn.setRequestProperty("User-Agent", "NotchPixelDeck-Android");
+        conn.setRequestProperty("User-Agent", "OpenPixelDeck-Android");
         conn.setRequestProperty("Accept", "application/vnd.github+json");
         if (conn.getResponseCode() != 200) return null;
         StringBuilder sb = new StringBuilder();
@@ -228,15 +273,31 @@ public final class ApkAutoUpdater {
     }
 
     private static boolean downloadApk(String urlStr, File outFile, String tag, Callback cb) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "NotchPixelDeck-Android");
-        if (conn.getResponseCode() != 200) {
-            conn.disconnect();
-            return false;
+        String currentUrl = urlStr;
+        HttpURLConnection conn = null;
+        for (int hop = 0; hop < 6; hop++) {
+            conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "OpenPixelDeck-Android");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                conn = null;
+                if (loc == null || loc.isEmpty()) return false;
+                currentUrl = loc;
+                continue;
+            }
+            if (code != 200) {
+                conn.disconnect();
+                return false;
+            }
+            break;
         }
+        if (conn == null) return false;
+
         long total = conn.getContentLengthLong();
         long read = 0;
         int lastPct = -1;

@@ -1478,33 +1478,49 @@ namespace OpenPixel.Services
                     : sender;
 
                 long nowMs = ConfigManager.GetTickMs();
+                // Automatically copy the verification code to clipboard right away (SMS & Email) so user can just Ctrl+V!
+                bool copiedNow = false;
+                try
+                {
+                    WindowsSystemHooks.SuppressNextClipboardUpdate(1500);
+                    var th = new System.Threading.Thread(() =>
+                    {
+                        try { System.Windows.Forms.Clipboard.SetText(code); copiedNow = true; } catch { }
+                    });
+                    th.SetApartmentState(System.Threading.ApartmentState.STA);
+                    th.Start();
+                    th.Join(500);
+                }
+                catch { }
+
                 lock (state.SyncRoot)
                 {
+                    state.SetToastPreviewImage(null);
                     state.ToastPopupType = TopPopupType.VerificationCode;
                     state.ToastAppName = sender;
                     state.ToastTitle = headerLabel;
                     state.ToastSubtitle = string.IsNullOrEmpty(source) ? "Verification code" : source;
                     state.ToastOtpCode = code;
-                    state.ToastOtpCopied = false;
-                    state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
+                    state.ToastOtpCopied = true;
+                    state.ToastAccent = Color.FromArgb(255, 48, 209, 88);
                     state.ToastIsReminder = false;
                     state.ToastStartMs = nowMs;
-                    state.ToastExpireMs = nowMs + 18_000;
+                    state.ToastExpireMs = nowMs + 14_000;
                     state.ToastActive = true;
                 }
                 WindowsSystemHooks.PushNotification(
                     state,
                     sender,
                     $"{headerLabel} \u00B7 {code}",
-                    "Verification code received from phone",
-                    Color.FromArgb(255, 43, 228, 234),
+                    copiedNow ? "Copied to clipboard automatically" : "Verification code received from phone",
+                    Color.FromArgb(255, 48, 209, 88),
                     processId: 0,
                     showNotchToast: false);
                 WindowsSystemHooks.RequestUiWake();
-                return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
+                return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true,\"copied\":true}"), "");
             }
 
-            // 10c. Phone Notification Mirroring: display any phone notification right on the PC notch
+            // 10c. Phone Notification Mirroring: display any phone notification (with optional image/GIF thumbnail) right on the PC notch
             if (path.Equals("/deck/notify", StringComparison.OrdinalIgnoreCase))
             {
                 string app = ExtractParam("app").Trim();
@@ -1514,6 +1530,32 @@ namespace OpenPixel.Services
                 if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(body))
                     return ("400 Bad Request", "application/json", Encoding.UTF8.GetBytes("{\"error\":\"Empty notification\"}"), "");
 
+                Bitmap previewBmp = null;
+                int bodySep = rawRequest != null ? rawRequest.IndexOf("\r\n\r\n", StringComparison.Ordinal) : -1;
+                string rawBody = bodySep >= 0 ? rawRequest.Substring(bodySep + 4).Trim() : "";
+                string imgB64 = !string.IsNullOrWhiteSpace(rawBody) ? rawBody : ExtractParam("img").Trim();
+                if (!string.IsNullOrEmpty(imgB64) && imgB64.Length <= 512 * 1024)
+                {
+                    try
+                    {
+                        byte[] imgBytes = Convert.FromBase64String(imgB64);
+                        using var ms = new MemoryStream(imgBytes, writable: false);
+                        using var raw = Image.FromStream(ms);
+                        var copy = new Bitmap(48, 48, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                        using (var g = Graphics.FromImage(copy))
+                        {
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            float sc = MathF.Max(48.0f / Math.Max(1, raw.Width), 48.0f / Math.Max(1, raw.Height));
+                            float dw = raw.Width * sc;
+                            float dh = raw.Height * sc;
+                            g.DrawImage(raw, (48.0f - dw) * 0.5f, (48.0f - dh) * 0.5f, dw, dh);
+                        }
+                        previewBmp = copy;
+                    }
+                    catch { previewBmp = null; }
+                }
+
+                lock (state.SyncRoot) { state.SetToastPreviewImage(previewBmp); }
                 WindowsSystemHooks.PushNotification(
                     state,
                     app,

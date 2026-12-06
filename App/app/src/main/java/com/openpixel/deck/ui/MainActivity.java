@@ -260,9 +260,16 @@ public final class MainActivity extends Activity {
             @Override public void onUpdateReady(String versionTag, File apkFile) {
                 stagedUpdateApk = apkFile;
                 runOnUiThread(() -> {
-                    if (tvUpdateBanner == null) return;
-                    tvUpdateBanner.setText("Update " + versionTag + " ready \u00B7 Tap to install");
-                    tvUpdateBanner.setVisibility(View.VISIBLE);
+                    if (tvUpdateBanner != null) {
+                        tvUpdateBanner.setText("Update " + versionTag + " ready \u00B7 Tap to install");
+                        tvUpdateBanner.setVisibility(View.VISIBLE);
+                    }
+                    // Automatic self-update whenever 'Install unknown apps' is already enabled
+                    try {
+                        if (getPackageManager().canRequestPackageInstalls()) {
+                            ApkAutoUpdater.installApk(MainActivity.this, apkFile);
+                        }
+                    } catch (Exception ignored) { }
                 });
             }
             @Override public void onError(String message) {
@@ -2105,34 +2112,29 @@ public final class MainActivity extends Activity {
         btnOtpEnable.setOnClickListener(v -> {
             if (!OtpNotificationListenerService.isEnabled(this)) {
                 new AlertDialog.Builder(this)
-                        .setTitle("Enable Notification Access")
-                        .setMessage("Android 13+ marks Notification Access as a 'Restricted setting' for apps installed outside Google Play.\n\n"
-                                + "To enable it in 2 quick steps:\n"
-                                + "1. Tap 'Open App Info' below -> tap the ⋮ menu (top-right) -> tap 'Allow restricted settings'.\n"
-                                + "2. Come back and tap 'Notification Access' to switch OpenPixel Deck ON.")
-                        .setPositiveButton("1. Open App Info", (d, w) -> {
+                        .setTitle("Enable Notification & Code Sync")
+                        .setMessage("Android hides 'Allow restricted settings' until you tap OpenPixel Deck in Notification Access first.\n\n"
+                                + "Follow these 3 quick steps:\n"
+                                + "1. Tap '1. Notification Access' below → tap OpenPixel Deck (dismiss the 'Restricted setting' popup).\n"
+                                + "2. Come back and tap '2. App Info' → scroll to the very bottom (Android 15/16 & Samsung) OR tap the top-right ⋮ menu (Android 13/14) → enable 'Allow restricted settings'.\n"
+                                + "3. Tap '1. Notification Access' again and switch OpenPixel Deck ON.")
+                        .setPositiveButton("1. Notification Access", (d, w) -> {
+                            try {
+                                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                            } catch (Exception ignored) { }
+                        })
+                        .setNeutralButton("2. App Info", (d, w) -> {
                             try {
                                 Intent appInfo = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                         android.net.Uri.fromParts("package", getPackageName(), null));
                                 startActivity(appInfo);
                             } catch (Exception ignored) { }
                         })
-                        .setNeutralButton("2. Notification Access", (d, w) -> {
-                            try {
-                                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                            } catch (Exception ignored) { }
-                        })
                         .setNegativeButton("Cancel", null)
                         .show();
             } else {
-                try {
-                    startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                } catch (Exception ignored) { }
-            }
-            if (checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) {
-                try {
-                    requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS}, REQ_SMS);
-                } catch (Exception ignored) { }
+                OtpNotificationListenerService.syncExistingNotifications(this, true);
+                Toast.makeText(this, "Syncing phone notifications & codes to PC notch...", Toast.LENGTH_SHORT).show();
             }
         });
         LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -2162,6 +2164,19 @@ public final class MainActivity extends Activity {
         otpCard.addView(otpBtnRow);
 
         tabPc.addView(otpCard);
+
+        // Build version footer at the very end of the PC tab (shows "Dev Build #<num>" for dev builds)
+        TextView tvVersionFooter = new TextView(this);
+        tvVersionFooter.setText(com.openpixel.deck.BuildMeta.DISPLAY_LABEL);
+        Type.style(tvVersionFooter, 11.5f, Type.MEDIUM, 0.02f);
+        tvVersionFooter.setTextColor(mutedInk());
+        tvVersionFooter.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        verLp.topMargin = Math.round(dp(18));
+        verLp.bottomMargin = Math.round(dp(24));
+        tabPc.addView(tvVersionFooter, verLp);
+
         refreshOtpRelayUi();
         refreshPairingSummary();
     }
@@ -2169,18 +2184,17 @@ public final class MainActivity extends Activity {
     private void refreshOtpRelayUi() {
         if (tvOtpStatus == null || btnOtpEnable == null) return;
         boolean notifOn = OtpNotificationListenerService.isEnabled(this);
-        boolean smsOn = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
         if (notifOn) {
-            tvOtpStatus.setText("Active · Automatically detects SMS & all email verification codes (Gmail, Outlook, Yahoo, Proton, etc.) with no login required"
-                    + (smsOn ? " + direct SMS backup." : "."));
+            tvOtpStatus.setText("Active · Automatically syncs phone notifications & SMS/email verification codes (including unread ones) straight to your PC notch.");
             tvOtpStatus.setTextColor(Color.rgb(48, 209, 88));
-            btnOtpEnable.setText(smsOn ? "Permissions Active" : "Add Direct SMS");
+            btnOtpEnable.setText("Sync Now");
             btnOtpEnable.setTextColor(surfaceInk());
             btnOtpEnable.setBackground(pillDrawable(Color.argb(24, 48, 209, 88), Color.argb(72, 48, 209, 88), 14));
+            OtpNotificationListenerService.syncExistingNotifications(this, false);
         } else {
-            tvOtpStatus.setText("Off · Grant Notification Access once so OpenPixel automatically relays verification codes from all your email accounts & SMS to your PC notch.");
+            tvOtpStatus.setText("Off · Grant Notification Access once so OpenPixel automatically syncs phone notifications & verification codes to your PC notch.");
             tvOtpStatus.setTextColor(mutedInk());
-            btnOtpEnable.setText("Enable Auto Codes");
+            btnOtpEnable.setText("Enable Sync");
             btnOtpEnable.setTextColor(Color.rgb(12, 12, 14));
             btnOtpEnable.setBackground(pillDrawable(Color.rgb(239, 237, 232), Color.TRANSPARENT, 14));
         }

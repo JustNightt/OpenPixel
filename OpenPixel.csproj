@@ -19,6 +19,10 @@
     <ApplicationIcon>assets\brand\OpenPixel.ico</ApplicationIcon>
     <!-- Keep JIT execution identical between dev builds and single-file self-contained releases -->
     <PublishReadyToRun>false</PublishReadyToRun>
+    <!-- Return freed heap segments promptly to Windows so idle RAM stays low -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
 
   <!-- version.txt is the single source of truth for the Windows app, the assembly

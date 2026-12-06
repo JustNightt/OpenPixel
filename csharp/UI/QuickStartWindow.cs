@@ -184,6 +184,8 @@ namespace OpenPixel.UI
             _caretTimer.Stop();
             _actionsOpen = false;
             if (Visible) Hide();
+            _renderer.TrimIdleMemory();
+            MemoryTrimmer.RequestTrim();
         }
 
         protected override void OnDeactivate(EventArgs e)

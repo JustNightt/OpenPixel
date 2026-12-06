@@ -34,6 +34,7 @@ namespace OpenPixel.Core
         public const float HDiscord = 268.0f;
         public const float HFiles = 300.0f;
         public const float HWallpapers = 300.0f;
+        public const float HMemory = 252.0f;
     }
 
     public enum IslandShape { Island = 0, Notch = 1 }
@@ -99,7 +100,8 @@ namespace OpenPixel.Core
         AiUsage = 14,
         Discord = 15,
         Files = 16,
-        Wallpapers = 17
+        Wallpapers = 17,
+        Memory = 18
     }
 
     public enum ClipboardCategory
@@ -426,6 +428,7 @@ namespace OpenPixel.Core
             PanelId.Discord => DipMetrics.HDiscord,
             PanelId.Files => DipMetrics.HFiles,
             PanelId.Wallpapers => DipMetrics.HWallpapers,
+            PanelId.Memory => DipMetrics.HMemory,
             _ => DipMetrics.HMusic
         };
     }

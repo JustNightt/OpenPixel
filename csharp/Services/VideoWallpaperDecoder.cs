@@ -35,6 +35,7 @@ namespace OpenPixel.Services
         private static readonly Guid MF_MT_INTERLACE_MODE = new("e2724bb8-e676-4806-b4b2-a8d6efb44ccd");
         private static readonly Guid MFVideoFormat_RGB32 = new("00000016-0000-0010-8000-00AA00389B71");
         private static readonly Guid MFVideoFormat_NV12 = new("3231564E-0000-0010-8000-00AA00389B71");
+        private static readonly Guid MF_LOW_LATENCY = new("9C27891A-ED7A-40E1-88E8-B22727A024EE");
 
         [DllImport("mfreadwrite.dll", CharSet = CharSet.Unicode)]
         private static extern int MFCreateSourceReaderFromURL(string pwszURL, MediaFoundationInterop.IMFAttributes pAttributes, out IMFSourceReader ppSourceReader);
@@ -147,6 +148,7 @@ namespace OpenPixel.Services
                 _height = 0;
                 _hasVideo = false;
             }
+            MemoryTrimmer.RequestTrim(collect: true, minIntervalMs: 3000);
         }
 
         // Paints the latest decoded frame into the destination rectangle.
@@ -160,15 +162,35 @@ namespace OpenPixel.Services
                 {
                     g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
                     g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                    if (matrix != null)
+                    var state = _rotationDeg != 0 ? g.Save() : null;
+                    Rectangle drawDst = destination;
+                    if (_rotationDeg != 0)
                     {
-                        using var attributes = new ImageAttributes();
-                        attributes.SetColorMatrix(matrix);
-                        g.DrawImage(_front, destination, 0, 0, _front.Width, _front.Height, GraphicsUnit.Pixel, attributes);
+                        float cx = destination.X + destination.Width * 0.5f;
+                        float cy = destination.Y + destination.Height * 0.5f;
+                        g.TranslateTransform(cx, cy);
+                        g.RotateTransform(_rotationDeg);
+                        if (_rotationDeg == 90 || _rotationDeg == 270)
+                            drawDst = new Rectangle(-destination.Height / 2, -destination.Width / 2, destination.Height, destination.Width);
+                        else
+                            drawDst = new Rectangle(-destination.Width / 2, -destination.Height / 2, destination.Width, destination.Height);
                     }
-                    else
+                    try
                     {
-                        g.DrawImage(_front, destination, new Rectangle(0, 0, _front.Width, _front.Height), GraphicsUnit.Pixel);
+                        if (matrix != null)
+                        {
+                            using var attributes = new ImageAttributes();
+                            attributes.SetColorMatrix(matrix);
+                            g.DrawImage(_front, drawDst, 0, 0, _front.Width, _front.Height, GraphicsUnit.Pixel, attributes);
+                        }
+                        else
+                        {
+                            g.DrawImage(_front, drawDst, new Rectangle(0, 0, _front.Width, _front.Height), GraphicsUnit.Pixel);
+                        }
+                    }
+                    finally
+                    {
+                        if (state != null) g.Restore(state);
                     }
                     return true;
                 }
@@ -347,12 +369,15 @@ namespace OpenPixel.Services
             MediaFoundationInterop.IMFAttributes attributes = null;
             try
             {
-                if (MediaFoundationInterop.MFCreateAttributes(out attributes, 3) >= 0 && attributes != null)
+                if (MediaFoundationInterop.MFCreateAttributes(out attributes, 4) >= 0 && attributes != null)
                 {
                     Guid videoProcessing = MfInteropGuid.SourceReaderEnableVideoProcessing;
                     attributes.SetUINT32(ref videoProcessing, 1);
                     Guid hwTransforms = MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS;
                     attributes.SetUINT32(ref hwTransforms, 1);
+                    // Prevent MediaFoundation from buffering 15-30 decoded 1080p/4K frames in RAM (hundreds of MB!)
+                    Guid lowLatency = MF_LOW_LATENCY;
+                    attributes.SetUINT32(ref lowLatency, 1);
                 }
 
                 int hr = MFCreateSourceReaderFromURL(_path, attributes, out reader);
@@ -591,10 +616,7 @@ namespace OpenPixel.Services
                     target.UnlockBits(data);
                 }
 
-                if (_rotationDeg == 90) target.RotateFlip(RotateFlipType.Rotate90FlipNone);
-                else if (_rotationDeg == 180) target.RotateFlip(RotateFlipType.Rotate180FlipNone);
-                else if (_rotationDeg == 270) target.RotateFlip(RotateFlipType.Rotate270FlipNone);
-
+                // Rotation is applied at draw time via Graphics.RotateTransform (zero per-frame Bitmap reallocation!)
                 lock (_frameLock)
                 {
                     if (_back == null || _front == null) return;

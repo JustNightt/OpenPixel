@@ -1542,6 +1542,22 @@ namespace OpenPixel.Rendering
             return "";
         }
 
+        public bool TryGetHoverRegion(float dipX, float dipY, out string id, out RectangleF rect)
+        {
+            for (int i = _hitRegions.Count - 1; i >= 0; --i)
+            {
+                if (_hitRegions[i].Rect.Contains(dipX, dipY))
+                {
+                    id = _hitRegions[i].Id;
+                    rect = _hitRegions[i].Rect;
+                    return true;
+                }
+            }
+            id = "";
+            rect = RectangleF.Empty;
+            return false;
+        }
+
         public bool DispatchClick(float dipX, float dipY)
         {
             for (int i = _hitRegions.Count - 1; i >= 0; --i)
@@ -1626,6 +1642,16 @@ namespace OpenPixel.Rendering
             }
             _surfaceW = 0;
             _surfaceH = 0;
+        }
+
+        /// <summary>
+        /// Releases the layered DIB surface and Skia glass caches when a window is hidden.
+        /// BeginLayeredFrame transparently recreates them on the next Show/Render.
+        /// </summary>
+        public void TrimIdleMemory()
+        {
+            _skiaGlass.TrimIdleMemory();
+            ReleaseSurface();
         }
 
         public void Dispose()
