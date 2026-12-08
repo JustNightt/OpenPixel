@@ -281,7 +281,7 @@ public final class PinnedDeckClient {
         try (DatagramSocket sock = new DatagramSocket()) {
             sock.setBroadcast(true);
             sock.setSoTimeout(900);
-            byte[] req = "NOTCHPIXEL_DECK_DISCOVER".getBytes(StandardCharsets.UTF_8);
+            byte[] req = "OPENPIXEL_DECK_DISCOVER".getBytes(StandardCharsets.UTF_8);
             sock.send(new DatagramPacket(req, req.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT));
             byte[] buf = new byte[1024];
             DatagramPacket resp = new DatagramPacket(buf, buf.length);

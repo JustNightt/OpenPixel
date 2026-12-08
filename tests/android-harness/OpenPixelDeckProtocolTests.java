@@ -31,10 +31,10 @@ import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSocket;
 
 /**
- * Real JVM unit and protocol tests exercising NotchPixel Deck Java classes.
+ * Real JVM unit and protocol tests exercising OpenPixel Deck Java classes.
  * Outputs deterministic [PASS] / [FAIL] lines for AndroidHarnessRunner.
  */
-public final class NotchPixelDeckProtocolTests {
+public final class OpenPixelDeckProtocolTests {
     private static final List<String> PASSED = new ArrayList<>();
     private static final List<String> FAILED = new ArrayList<>();
 
@@ -42,14 +42,14 @@ public final class NotchPixelDeckProtocolTests {
         AndroidTestShim.ensureInitialized();
         String filter = (args != null && args.length > 0 && !args[0].isBlank()) ? args[0].trim() : null;
 
-        runTest("testWakeOnLanValidAndInvalidMacs", filter, NotchPixelDeckProtocolTests::testWakeOnLanValidAndInvalidMacs);
-        runTest("testWakeOnLanMagicPacketLayoutBytes", filter, NotchPixelDeckProtocolTests::testWakeOnLanMagicPacketLayoutBytes);
-        runTest("testQrUriParsingBothSchemes", filter, NotchPixelDeckProtocolTests::testQrUriParsingBothSchemes);
-        runTest("testQrUriParsingRejectsMalformedAndUnsupportedSchemes", filter, NotchPixelDeckProtocolTests::testQrUriParsingRejectsMalformedAndUnsupportedSchemes);
-        runTest("testUdpDiscoveryJsonParsingRequiredFields", filter, NotchPixelDeckProtocolTests::testUdpDiscoveryJsonParsingRequiredFields);
-        runTest("testSecurePairingStoreEncryptsPersistsAndClearsOnRemoval", filter, NotchPixelDeckProtocolTests::testSecurePairingStoreEncryptsPersistsAndClearsOnRemoval);
-        runTest("testPinnedDeckClientPairFetchAndPinningMismatchRejection", filter, NotchPixelDeckProtocolTests::testPinnedDeckClientPairFetchAndPinningMismatchRejection);
-        runTest("testPinnedDeckClientSubnetRediscoveryUpdatesIp", filter, NotchPixelDeckProtocolTests::testPinnedDeckClientSubnetRediscoveryUpdatesIp);
+        runTest("testWakeOnLanValidAndInvalidMacs", filter, OpenPixelDeckProtocolTests::testWakeOnLanValidAndInvalidMacs);
+        runTest("testWakeOnLanMagicPacketLayoutBytes", filter, OpenPixelDeckProtocolTests::testWakeOnLanMagicPacketLayoutBytes);
+        runTest("testQrUriParsing", filter, OpenPixelDeckProtocolTests::testQrUriParsing);
+        runTest("testQrUriParsingRejectsMalformedAndUnsupportedSchemes", filter, OpenPixelDeckProtocolTests::testQrUriParsingRejectsMalformedAndUnsupportedSchemes);
+        runTest("testUdpDiscoveryJsonParsingRequiredFields", filter, OpenPixelDeckProtocolTests::testUdpDiscoveryJsonParsingRequiredFields);
+        runTest("testSecurePairingStoreEncryptsPersistsAndClearsOnRemoval", filter, OpenPixelDeckProtocolTests::testSecurePairingStoreEncryptsPersistsAndClearsOnRemoval);
+        runTest("testPinnedDeckClientPairFetchAndPinningMismatchRejection", filter, OpenPixelDeckProtocolTests::testPinnedDeckClientPairFetchAndPinningMismatchRejection);
+        runTest("testPinnedDeckClientSubnetRediscoveryUpdatesIp", filter, OpenPixelDeckProtocolTests::testPinnedDeckClientSubnetRediscoveryUpdatesIp);
 
         System.out.println("SUMMARY: " + PASSED.size() + " passed, " + FAILED.size() + " failed");
         if (!FAILED.isEmpty() || PASSED.isEmpty()) {
@@ -135,10 +135,10 @@ public final class NotchPixelDeckProtocolTests {
         }
     }
 
-    private static void testQrUriParsingBothSchemes() {
-        String notchUri = "notchpixel-deck://pair?ip=192.168.1.42&port=47825&code=482913&fp=abcdef0123456789&mac=AA:BB:CC:DD:EE:FF&name=My%20Workstation";
-        AndroidTestShim.ParsedPairingUri p1 = AndroidTestShim.parsePairingUri(notchUri);
-        assertEquals("notchpixel-deck", p1.scheme, "Scheme notchpixel-deck");
+    private static void testQrUriParsing() {
+        String pairUri = "openpixel-deck://pair?ip=192.168.1.42&port=47825&code=482913&fp=abcdef0123456789&mac=AA:BB:CC:DD:EE:FF&name=My%20Workstation";
+        AndroidTestShim.ParsedPairingUri p1 = AndroidTestShim.parsePairingUri(pairUri);
+        assertEquals("openpixel-deck", p1.scheme, "Scheme openpixel-deck");
         assertEquals("192.168.1.42", p1.ip, "IP");
         assertEquals(47825, p1.port, "Port");
         assertEquals("482913", p1.code, "Code");
@@ -164,7 +164,7 @@ public final class NotchPixelDeckProtocolTests {
 
         boolean rejectedWrongHost = false;
         try {
-            AndroidTestShim.parsePairingUri("notchpixel-deck://exec?cmd=bad");
+            AndroidTestShim.parsePairingUri("openpixel-deck://exec?cmd=bad");
         } catch (IllegalArgumentException ex) {
             rejectedWrongHost = true;
         }
@@ -310,7 +310,7 @@ public final class NotchPixelDeckProtocolTests {
                     "-keystore", p12.toString(),
                     "-storepass", "testpass",
                     "-keypass", "testpass",
-                    "-dname", "CN=127.0.0.1,O=NotchPixelTest"
+                    "-dname", "CN=127.0.0.1,O=OpenPixelTest"
             );
             pb.redirectErrorStream(true);
             Process p = pb.start();

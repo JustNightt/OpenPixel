@@ -7,8 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Pure-Java parser for NotchPixel Deck & OpenPixel Deck pairing URIs:
- *   notchpixel-deck://pair?ip=...&port=...&code=...&cert=...
+ * Pure-Java parser for OpenPixel Deck pairing URIs:
  *   openpixel-deck://pair?host=...&port=...&code=...&fp=...&mac=...&name=...
  */
 public final class PairingUriParser {
@@ -41,7 +40,7 @@ public final class PairingUriParser {
         int schemeSep = s.indexOf("://");
         if (schemeSep <= 0) return null;
         String scheme = s.substring(0, schemeSep).toLowerCase(Locale.US);
-        if (!"notchpixel-deck".equals(scheme) && !"openpixel-deck".equals(scheme)) {
+        if (!"openpixel-deck".equals(scheme)) {
             return null;
         }
 

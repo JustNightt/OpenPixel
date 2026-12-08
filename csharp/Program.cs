@@ -757,7 +757,7 @@ namespace OpenPixel
                 moving |= _state.FadeSpring.Step(dt, in SpringPresets.Fade, speed, red);
                 moving |= _state.PanelSpring.Step(dt, in SpringPresets.Panel, speed, red);
 
-                // Match notchpixel.com island.js: fade outgoing tab out quickly, swap ShownPanel,
+                // Match the reference island.js: fade outgoing tab out quickly, swap ShownPanel,
                 // smoothly spring both CardWidthSpring and CardHeightSpring in lockstep, and fade in.
                 if (_state.ActivePanel != _state.ShownPanel && _state.PanelSpring.Value < 18.0f)
                 {
@@ -1957,7 +1957,7 @@ namespace OpenPixel
 
         // Renders the island offscreen in every state the hero demo shows — the resting
         // pill, music playing and paused, and every tab — and writes one PNG per state
-        // so each frame can be compared with notchpixel.com directly.
+        // so each frame can be compared with the reference design directly.
         private static int RunHudSnapshots(string dir)
         {
             var state = GlobalAppState.Instance;

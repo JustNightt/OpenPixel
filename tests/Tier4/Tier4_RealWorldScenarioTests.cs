@@ -8,12 +8,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier4;
+namespace OpenPixel.E2E.Tests.Tier4;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier4_RealWorldScenarioTests
 {
     private readonly E2ETestSessionFixture _fixture;
@@ -130,7 +130,7 @@ public sealed class Tier4_RealWorldScenarioTests
             Assert.Equal(200, (await client.SendTileAsync("ci_build", "Dotnet Build", "PASS", "0 errors, 0 warnings")).StatusCode);
             Assert.Equal(200, (await client.SendAgentAsync("Free Buff", "Almost done", "Finalizing tests", progress: 92, almostDone: true)).StatusCode);
             Assert.Equal(200, (await client.SendAgentAsync("Free Buff", "Needs input", "Approve PR merge?", progress: 98, almostDone: true, needsInput: true)).StatusCode);
-            Assert.Equal(200, (await client.SendNotifyAsync("Build Succeeded", "All checks green", "NotchPixel CI")).StatusCode);
+            Assert.Equal(200, (await client.SendNotifyAsync("Build Succeeded", "All checks green", "OpenPixel CI")).StatusCode);
 
             await Task.Delay(350);
             Assert.False(session.Process.HasExited);
@@ -164,7 +164,7 @@ public sealed class Tier4_RealWorldScenarioTests
             using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 2200, readinessTimeoutMs: 10000);
             await session.WaitForVisibleWindowsAsync(minCount: 1, timeoutMs: 8000);
 
-            using (var game = ProcessAndWindowDriver.CreateDummyFullscreenWindow("NotchPixel_Scenario3_Game"))
+            using (var game = ProcessAndWindowDriver.CreateDummyFullscreenWindow("OpenPixel_Scenario3_Game"))
             {
                 game.BringToFront();
                 await Task.Delay(600);
@@ -268,7 +268,7 @@ public sealed class Tier4_RealWorldScenarioTests
             using (var s1 = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1800, readinessTimeoutMs: 10000))
             {
                 await s1.WaitForVisibleWindowsAsync(minCount: 1, timeoutMs: 8000);
-                using var normal = ProcessAndWindowDriver.CreateDummyNormalWindow(new Rectangle(100, 100, 600, 400), "NotchPixel_Scenario5_App");
+                using var normal = ProcessAndWindowDriver.CreateDummyNormalWindow(new Rectangle(100, 100, 600, 400), "OpenPixel_Scenario5_App");
                 normal.BringToFront();
                 await Task.Delay(350);
                 Assert.False(s1.Process.HasExited);
@@ -299,7 +299,7 @@ public sealed class Tier4_RealWorldScenarioTests
             string file1 = Path.Combine(tempDir, "截图_α.png");
             string file2 = Path.Combine(tempDir, "notes_β.txt");
             File.WriteAllBytes(file1, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
-            File.WriteAllText(file2, "NotchPixel QR phone transfer test payload");
+            File.WriteAllText(file2, "OpenPixel QR phone transfer test payload");
 
             // Verify QR generator produces valid matrix for local Wi-Fi shelf transfer URL
             CliExecutionResult qr = await ProcessAndWindowDriver.RunCliAsync(
@@ -323,7 +323,7 @@ public sealed class Tier4_RealWorldScenarioTests
             // Confirm shelf HTTP endpoint serves UTF-8 HTML and handles out-of-range downloads gracefully
             HttpCallResult shelf = await client.GetShelfHtmlAsync();
             Assert.Equal(200, shelf.StatusCode);
-            Assert.Contains("NotchPixel Shelf", shelf.Body);
+            Assert.Contains("OpenPixel Shelf", shelf.Body);
             var (dlCode, _, _) = await client.DownloadShelfFileAsync(0);
             Assert.True(dlCode is 200 or 404);
             Assert.False(session.Process.HasExited);
@@ -433,7 +433,7 @@ public sealed class Tier4_RealWorldScenarioTests
                 s["ShowObsRecPill"] = true;
                 s["StreamChatEnabled"] = true;
                 s["ShowIslandChatPopups"] = true;
-                s["TwitchChannel"] = "notchpixel_live";
+                s["TwitchChannel"] = "openpixel_live";
                 s["YoutubeLiveId"] = "live_stream_e2e";
                 s["BottomTaskbarEnabled"] = false;
             });
@@ -560,9 +560,9 @@ public sealed class Tier4_RealWorldScenarioTests
         }
     }
 
-    // Scenario 12: End-to-End Android NotchPixel Deck Pairing, Reconnect, WOL & Power Gating (F24)
+    // Scenario 12: End-to-End Android OpenPixel Deck Pairing, Reconnect, WOL & Power Gating (F24)
     [Fact]
-    public async Task Scenario12_EndToEndAndroidNotchPixelDeck_PairingReconnectWolAndPowerGating()
+    public async Task Scenario12_EndToEndAndroidOpenPixelDeck_PairingReconnectWolAndPowerGating()
     {
         // 1. Android project hygiene & APK signature verification
         Assert.Empty(AndroidHarnessRunner.FindIosArtifactsInApp());
@@ -590,7 +590,7 @@ public sealed class Tier4_RealWorldScenarioTests
 
         UdpDiscoveryResponse? disc = await client.SendDiscoveryProbeAsync("OPENPIXEL_DECK_DISCOVER", timeoutMs: 2000);
         Assert.NotNull(disc);
-        string qrPayload = $"notchpixel-deck://pair?ip=127.0.0.1&port={mockDeck.TlsPort}&code={mockDeck.PairingCode}&fp={disc!.CertFingerprint}&mac={mockDeck.MacAddress}&name={Uri.EscapeDataString(mockDeck.PcName)}";
+        string qrPayload = $"openpixel-deck://pair?ip=127.0.0.1&port={mockDeck.TlsPort}&code={mockDeck.PairingCode}&fp={disc!.CertFingerprint}&mac={mockDeck.MacAddress}&name={Uri.EscapeDataString(mockDeck.PcName)}";
         Assert.True(LoopbackAndDeckClient.TryParsePairingUri(qrPayload, out DeckPairingUri? parsed, out string? parseErr), parseErr);
         Assert.Equal(mockDeck.CertFingerprintSha256, parsed!.CertFingerprint);
 
@@ -618,7 +618,7 @@ public sealed class Tier4_RealWorldScenarioTests
         {
             Directory.CreateDirectory(TestWorkspace.LocalAppDataOpenPixelDir);
             string pinsPath = Path.Combine(TestWorkspace.LocalAppDataOpenPixelDir, "clipboard_pins.json");
-            const string urlPin = "https://notchpixel.com/guides/dynamic-island-for-windows";
+            const string urlPin = "https://openpixel.com/guides/dynamic-island-for-windows";
             File.WriteAllText(pinsPath, JsonSerializer.Serialize(new[]
             {
                 new

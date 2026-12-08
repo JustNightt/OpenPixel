@@ -8,10 +8,10 @@ using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Infrastructure;
+namespace OpenPixel.E2E.Tests.Infrastructure;
 
-[CollectionDefinition("NotchPixelE2E", DisableParallelization = true)]
-public sealed class NotchPixelE2ECollection : ICollectionFixture<E2ETestSessionFixture>
+[CollectionDefinition("OpenPixelE2E", DisableParallelization = true)]
+public sealed class OpenPixelE2ECollection : ICollectionFixture<E2ETestSessionFixture>
 {
 }
 
@@ -137,7 +137,7 @@ public static class TestWorkspace
 
     public static string CreateIsolatedTempDir(string prefix = "npx")
     {
-        string path = Path.Combine(Path.GetTempPath(), "NotchPixelE2E", $"{prefix}_{Guid.NewGuid():N}");
+        string path = Path.Combine(Path.GetTempPath(), "OpenPixelE2E", $"{prefix}_{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
         return path;
     }

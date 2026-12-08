@@ -23,6 +23,8 @@
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in **C# / .NET 10 + Rust** (`openpixel_native` + `PublishReadyToRun`) for ultra-fast cold boot times, crisp high-framerate animations, and lower CPU usage, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
 
+> **OpenPixel is not affiliated with, endorsed by, or associated with Notch Pixel in any way.** It is an independent, free, direct alternative built from scratch.
+
 > **Automatic Updates Built-In (`v0.5.138+`):** Install the Windows setup or Android APK **once**. Both apps check GitHub Releases and update themselves in place from then on—there is no need to manually download future installers or APKs.
 
 ## Contents

@@ -15,7 +15,7 @@ pinned TLS connection.
 | `App/` | Android deck (APK) + `build_apk.ps1`, `test_deck_protocol.ps1` | Active |
 | `src/` | Older, second C++/Direct2D implementation (`CMakeLists.txt`; `build/` holds only a CMake cache). | **Legacy — not built, not modified.** The E2E suite and `--self-test` target the C# app only. |
 
-`tests/NotchPixel.E2E.Tests.csproj` is an xUnit suite that drives the built
+`tests/OpenPixel.E2E.Tests.csproj` is an xUnit suite that drives the built
 `OpenPixel.exe` (CLI flags, window snapshots, loopback HTTP, deck TLS mock).
 
 ## Build and run
@@ -66,7 +66,7 @@ Configuration and runtime state live under `%LOCALAPPDATA%\OpenPixel\`
 | `./OpenPixel.exe --video-test [path]` | Writes a synthetic clip and decodes it end-to-end. |
 | `./OpenPixel.exe --video-test-file <path>` | Decodes an existing `.mp4`/`.mkv` and reports dimensions. |
 | `./OpenPixel.exe --render-test [png]` | Renders the Day Clock typography to a PNG for visual comparison. |
-| `dotnet test tests/NotchPixel.E2E.Tests.csproj` | Full end-to-end suite. |
+| `dotnet test tests/OpenPixel.E2E.Tests.csproj` | Full end-to-end suite. |
 | `powershell -File App/test_deck_protocol.ps1` | Android deck protocol harness. |
 
 ## Known constraints

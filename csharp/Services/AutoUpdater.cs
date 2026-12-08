@@ -171,7 +171,7 @@ namespace OpenPixel.Services
                         string lower = name.ToLowerInvariant();
                         if (lower.EndsWith(".zip") && !lower.Contains("android") && !lower.Contains("apk"))
                         {
-                            if (string.IsNullOrEmpty(zipUrl) || lower.Contains("openpixel") || lower.Contains("notchpixel") || lower.Contains("win"))
+                            if (string.IsNullOrEmpty(zipUrl) || lower.Contains("openpixel") || lower.Contains("win"))
                             {
                                 zipUrl = url;
                                 zipName = name;
@@ -179,7 +179,7 @@ namespace OpenPixel.Services
                         }
                         else if (lower.EndsWith(".exe"))
                         {
-                            if (string.IsNullOrEmpty(exeUrl) || lower.Contains("openpixel") || lower.Contains("notchpixel"))
+                            if (string.IsNullOrEmpty(exeUrl) || lower.Contains("openpixel"))
                             {
                                 exeUrl = url;
                                 exeName = name;

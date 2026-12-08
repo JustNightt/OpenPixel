@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace NotchPixel.E2E.Tests.Infrastructure;
+namespace OpenPixel.E2E.Tests.Infrastructure;
 
 public sealed record ApkInspectionResult(
     string ApkPath,
@@ -191,7 +191,7 @@ public static class AndroidHarnessRunner
 
             string harnessDir = Path.Combine(TestWorkspace.RepoRoot, "tests", "android-harness");
             CopyIntoPackageTree(Path.Combine(harnessDir, "AndroidTestShim.java"), srcDir, "com/openpixel/deck/harness");
-            CopyIntoPackageTree(Path.Combine(harnessDir, "NotchPixelDeckProtocolTests.java"), srcDir, "com/openpixel/deck/harness");
+            CopyIntoPackageTree(Path.Combine(harnessDir, "OpenPixelDeckProtocolTests.java"), srcDir, "com/openpixel/deck/harness");
 
             string appJavaBase = Path.Combine(TestWorkspace.AppDirectory, "app", "src", "main", "java", "com", "openpixel", "deck");
             CopyIntoPackageTree(Path.Combine(appJavaBase, "network", "WakeOnLanSender.java"), srcDir, "com/openpixel/deck/network");
@@ -230,7 +230,7 @@ public static class AndroidHarnessRunner
             string filterArg = string.IsNullOrWhiteSpace(filterTestMethod) ? string.Empty : $" \"{filterTestMethod}\"";
             CliExecutionResult runRes = await ProcessAndWindowDriver.RunProcessAsync(
                 JavaPath,
-                $"-cp \"{classesDir}\" com.openpixel.deck.harness.NotchPixelDeckProtocolTests{filterArg}",
+                $"-cp \"{classesDir}\" com.openpixel.deck.harness.OpenPixelDeckProtocolTests{filterArg}",
                 timeoutMs,
                 tempRoot).ConfigureAwait(false);
 
@@ -397,7 +397,7 @@ public static class AndroidHarnessRunner
         WriteJava("android/os/Build.java", """
             package android.os;
             public class Build {
-                public static String MODEL = "NotchPixelE2E-Android";
+                public static String MODEL = "OpenPixelE2E-Android";
                 public static class VERSION {
                     public static String RELEASE = "15";
                 }

@@ -546,7 +546,7 @@ namespace OpenPixel.Rendering
                     var info = new SkiaSharp.SKImageInfo(sz, sz, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
                     using var skRaw = SkiaSharp.SKImage.FromPixels(info, srcBd.Scan0, srcBd.Stride);
                     using var skSurf = SkiaSharp.SKSurface.Create(info, dstBd.Scan0, dstBd.Stride);
-                    // saturate(1.7) + smooth Gaussian blur matching notchpixel.com island.js
+                    // saturate(1.7) + smooth Gaussian blur matching the reference island.js
                     float[] sat17 =
                     {
                         1.55f, -0.50f, -0.05f, 0f, 0f,
@@ -608,7 +608,7 @@ namespace OpenPixel.Rendering
 
             if (blurArt != null && expandedRibbed)
             {
-                // Exact notchpixel.com island.js effect: 6 squeezed/distorted vertical ribbed cover strips
+                // Exact reference island.js effect: 6 squeezed/distorted vertical ribbed cover strips
                 // swaying gently across the music card background!
                 const int cols = 6;
                 float sway = MathF.Sin(timeSec / 2.6f) * 0.8f;
@@ -705,7 +705,7 @@ namespace OpenPixel.Rendering
             }
             _g.InterpolationMode = prevInterp;
 
-            // Balanced legibility scrims (matching notchpixel.com island.js dark scrims so text & visualizer pop)
+            // Balanced legibility scrims (matching the reference island.js dark scrims so text & visualizer pop)
             int scrimL = expandedRibbed ? 115 : 88;
             int scrimM = expandedRibbed ? 62 : 52;
             int scrimR = expandedRibbed ? 96 : 82;

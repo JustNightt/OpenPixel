@@ -6,12 +6,12 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier1;
+namespace OpenPixel.E2E.Tests.Tier1;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier1_R3_WidgetsAndTilesTests
 {
     private readonly E2ETestSessionFixture _fixture;

@@ -458,7 +458,7 @@ namespace OpenPixel.Core
         public SettingsCategory ActiveSettingsCat = SettingsCategory.Appearance;
         public string SettingsSearchQuery = "";
 
-        // Music card interactive animation state (matching notchpixel.com island.js)
+        // Music card interactive animation state (matching the reference island.js)
         public float SwapAtSec = -1000.0f;
         public int SwapDir = 1;
         public float PrevKickSec = -1000.0f;
@@ -688,47 +688,8 @@ namespace OpenPixel.Core
     {
         public static long GetTickMs() => Environment.TickCount64;
 
-        // The app shipped as NotchPixel before it was renamed: carry that old profile
-        // (settings, pinned certificate, diagnostic log) over the first time it starts.
-        private static bool _legacyAppDataMigrated = false;
-
-        private static void MigrateLegacyAppDataOnce()
-        {
-            if (_legacyAppDataMigrated) return;
-            _legacyAppDataMigrated = true;
-            try
-            {
-                MigrateLegacyFolder(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-                MigrateLegacyFolder(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
-            }
-            catch { }
-        }
-
-        private static void MigrateLegacyFolder(string root)
-        {
-            if (string.IsNullOrEmpty(root)) return;
-            string legacy = Path.Combine(root, "NotchPixel");
-            string current = Path.Combine(root, "OpenPixel");
-            if (!Directory.Exists(legacy) || Directory.Exists(current)) return;
-            try
-            {
-                Directory.Move(legacy, current);
-            }
-            catch
-            {
-                try
-                {
-                    Directory.CreateDirectory(current);
-                    foreach (string file in Directory.GetFiles(legacy))
-                        File.Copy(file, Path.Combine(current, Path.GetFileName(file)), true);
-                }
-                catch { }
-            }
-        }
-
         public static string GetAppDataDirectory()
         {
-            MigrateLegacyAppDataOnce();
             try
             {
                 string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -806,7 +767,6 @@ namespace OpenPixel.Core
 
         public static string GetDiagnosticLogPath()
         {
-            MigrateLegacyAppDataOnce();
             try
             {
                 string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);

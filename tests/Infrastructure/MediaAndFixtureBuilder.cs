@@ -13,7 +13,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace NotchPixel.E2E.Tests.Infrastructure;
+namespace OpenPixel.E2E.Tests.Infrastructure;
 
 public static class MediaAndFixtureBuilder
 {
@@ -344,8 +344,8 @@ public static class MediaAndFixtureBuilder
         {
             WriteEbmlUint(ms, new byte[] { 0x2A, 0xD7, 0xB1 }, 1000000); // TimecodeScale = 1ms
             WriteEbmlFloat64(ms, new byte[] { 0x44, 0x89 }, Math.Max(100, durationMs));
-            WriteEbmlString(ms, new byte[] { 0x4D, 0x80 }, "NotchPixelE2E");
-            WriteEbmlString(ms, new byte[] { 0x57, 0x41 }, "NotchPixelE2E");
+            WriteEbmlString(ms, new byte[] { 0x4D, 0x80 }, "OpenPixelE2E");
+            WriteEbmlString(ms, new byte[] { 0x57, 0x41 }, "OpenPixelE2E");
         });
 
         byte[] videoElem = EbmlElement(new byte[] { 0xE0 }, ms =>
@@ -715,7 +715,7 @@ public static class MediaAndFixtureBuilder
 
         public MockDeckTlsServer(bool enableUdpDiscovery = true)
         {
-            _cert = CreateEphemeralSelfSignedCert("CN=NotchPixelTestDeck");
+            _cert = CreateEphemeralSelfSignedCert("CN=OpenPixelTestDeck");
             CertFingerprintSha256 = Convert.ToHexString(SHA256.HashData(_cert.RawData)).ToLowerInvariant();
 
             _tlsListener = new TcpListener(IPAddress.Loopback, 0);

@@ -10,12 +10,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier3;
+namespace OpenPixel.E2E.Tests.Tier3;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier3_CrossFeaturePairwiseTests
 {
     private readonly E2ETestSessionFixture _fixture;
@@ -109,7 +109,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
             using var client = new LoopbackAndDeckClient();
             Assert.True(await client.WaitForLoopbackReadyAsync(5000));
 
-            using (var fullscreen = ProcessAndWindowDriver.CreateDummyFullscreenWindow("NotchPixel_T3_Fullscreen_Mkv"))
+            using (var fullscreen = ProcessAndWindowDriver.CreateDummyFullscreenWindow("OpenPixel_T3_Fullscreen_Mkv"))
             {
                 fullscreen.BringToFront();
                 await Task.Delay(700);
@@ -151,7 +151,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
             var initialWindows = await session.WaitForVisibleWindowsAsync(minCount: 1, timeoutMs: 8000);
             Assert.NotEmpty(initialWindows);
 
-            using (var fullscreen = ProcessAndWindowDriver.CreateDummyFullscreenWindow("NotchPixel_T3_Fullscreen_Game"))
+            using (var fullscreen = ProcessAndWindowDriver.CreateDummyFullscreenWindow("OpenPixel_T3_Fullscreen_Game"))
             {
                 fullscreen.BringToFront();
                 await Task.Delay(700);
@@ -210,7 +210,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
                     Assert.Equal(ProcessAndWindowDriver.WDA_EXCLUDEFROMCAPTURE, w.DisplayAffinity);
                 }
 
-                using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow("NotchPixel_T3_GameStrip_Off");
+                using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow("OpenPixel_T3_GameStrip_Off");
                 fs.BringToFront();
                 await Task.Delay(500);
                 Assert.False(session.Process.HasExited);
@@ -228,7 +228,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
 
             using (var session2 = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 2000, readinessTimeoutMs: 10000))
             {
-                using var fs2 = ProcessAndWindowDriver.CreateDummyFullscreenWindow("NotchPixel_T3_GameStrip_Slim");
+                using var fs2 = ProcessAndWindowDriver.CreateDummyFullscreenWindow("OpenPixel_T3_GameStrip_Slim");
                 fs2.BringToFront();
                 await Task.Delay(500);
                 var wins2 = session2.GetOwnedWindows(visibleOnly: true);
@@ -276,7 +276,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
             Assert.Contains("\"endpoint\":\"notify\"", notifyRes.Body);
 
             // Deck TLS server should reject unauthenticated /deck/state cleanly (401) or public guard (403), never crashing OpenPixel
-            if (ProcessAndWindowDriver.GetBoundNotchPixelPorts().Contains(47825))
+            if (ProcessAndWindowDriver.GetBoundOpenPixelPorts().Contains(47825))
             {
                 TlsCallResult unauthState = await client.GetStateAsync("unpaired-token");
                 Assert.True(unauthState.StatusCode is 401 or 403, $"Expected 401 or 403, got {unauthState.StatusCode}");
@@ -597,7 +597,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
             var owned = await session.WaitForVisibleWindowsAsync(minCount: 1, timeoutMs: 8000);
             Assert.NotEmpty(owned);
 
-            using var normal = ProcessAndWindowDriver.CreateDummyNormalWindow(new Rectangle(50, 50, 720, 460), "NotchPixel_T3_NormalWindow");
+            using var normal = ProcessAndWindowDriver.CreateDummyNormalWindow(new Rectangle(50, 50, 720, 460), "OpenPixel_T3_NormalWindow");
             normal.BringToFront();
             await Task.Delay(400);
 
@@ -692,7 +692,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
 
             HttpCallResult shelfHtml = await client.GetShelfHtmlAsync();
             Assert.Equal(200, shelfHtml.StatusCode);
-            Assert.Contains("NotchPixel Shelf", shelfHtml.Body);
+            Assert.Contains("OpenPixel Shelf", shelfHtml.Body);
             Assert.Contains("charset='utf-8'", shelfHtml.Body, StringComparison.OrdinalIgnoreCase);
 
             // Missing index returns clean 404 without crashing server
@@ -795,7 +795,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
                 s["ShowObsRecPill"] = true;
                 s["StreamChatEnabled"] = true;
                 s["ShowIslandChatPopups"] = true;
-                s["TwitchChannel"] = "notchpixel_test";
+                s["TwitchChannel"] = "openpixel_test";
                 s["BottomTaskbarEnabled"] = false;
             });
 
@@ -913,7 +913,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
         }
     }
 
-    // 21. Android NotchPixel Deck APK (main.apk) + Zero iOS check + apksigner verification
+    // 21. Android OpenPixel Deck APK (main.apk) + Zero iOS check + apksigner verification
     [Fact]
     public async Task Pair21_AndroidDeckApk_ZeroIosArtifactsAndApkSignerVerified()
     {
@@ -1008,7 +1008,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
             using (var sessionOff = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1800, readinessTimeoutMs: 10000))
             {
                 using var clientOff = new LoopbackAndDeckClient();
-                if (ProcessAndWindowDriver.GetBoundNotchPixelPorts().Contains(47825))
+                if (ProcessAndWindowDriver.GetBoundOpenPixelPorts().Contains(47825))
                 {
                     TlsCallResult res = await clientOff.SendPowerAsync("any-token", "lock");
                     Assert.True(res.StatusCode is 401 or 403, $"Expected 401 or 403 when PcDeckEnabled=false, got {res.StatusCode}");
@@ -1022,7 +1022,7 @@ public sealed class Tier3_CrossFeaturePairwiseTests
             using (var sessionOn = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1800, readinessTimeoutMs: 10000))
             {
                 using var clientOn = new LoopbackAndDeckClient();
-                if (ProcessAndWindowDriver.GetBoundNotchPixelPorts().Contains(47825))
+                if (ProcessAndWindowDriver.GetBoundOpenPixelPorts().Contains(47825))
                 {
                     TlsCallResult res = await clientOn.SendPowerAsync("unpaired-invalid-token", "shutdown");
                     Assert.True(res.StatusCode is 401 or 403, $"Expected 401 (unpaired) or 403 (public Wi-Fi guard), got {res.StatusCode}");

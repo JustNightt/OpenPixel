@@ -9,12 +9,12 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier1;
+namespace OpenPixel.E2E.Tests.Tier1;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier1_R5_IslandMediaProductivityTests
 {
     private const uint WM_CLOSE = 0x0010;
@@ -540,8 +540,8 @@ public sealed class Tier1_R5_IslandMediaProductivityTests
             {
                 ["Id"] = 1002,
                 ["Category"] = 2, // Links
-                ["Text"] = "https://notchpixel.com/updates",
-                ["Preview"] = "https://notchpixel.com/updates",
+                ["Text"] = "https://openpixel.com/updates",
+                ["Preview"] = "https://openpixel.com/updates",
                 ["SourceInfo"] = "Link",
                 ["IsPinned"] = true,
                 ["IsCurrent"] = false,
@@ -576,7 +576,7 @@ public sealed class Tier1_R5_IslandMediaProductivityTests
         Assert.True(File.Exists(pinsPath), "clipboard_pins.json must persist across restarts.");
         string savedJson = File.ReadAllText(pinsPath);
         Assert.Contains("Pinned E2E Text Token", savedJson);
-        Assert.Contains("https://notchpixel.com/updates", savedJson);
+        Assert.Contains("https://openpixel.com/updates", savedJson);
         Assert.Contains("git status -sb", savedJson);
     }
 
@@ -614,7 +614,7 @@ public sealed class Tier1_R5_IslandMediaProductivityTests
         try
         {
             await using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1800);
-            string marker = $"NotchPixel_E2E_Clip_{Guid.NewGuid():N}";
+            string marker = $"OpenPixel_E2E_Clip_{Guid.NewGuid():N}";
             RunInSta(() =>
             {
                 Clipboard.SetText(marker);
@@ -689,7 +689,7 @@ public sealed class Tier1_R5_IslandMediaProductivityTests
         var res = await client.GetShelfHtmlAsync();
         Assert.Equal(200, res.StatusCode);
         Assert.Contains("<!DOCTYPE html>", res.Body, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("NotchPixel Shelf", res.Body, StringComparison.Ordinal);
+        Assert.Contains("OpenPixel Shelf", res.Body, StringComparison.Ordinal);
     }
 
     [Fact]

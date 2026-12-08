@@ -6,7 +6,7 @@ import android.util.TypedValue;
 import android.widget.TextView;
 
 /**
- * The deck's type scale using the embedded Geist font family (matching NotchPixel Deck).
+ * The deck's type scale using the embedded Geist font family (matching OpenPixel Deck).
  */
 public final class Type {
 

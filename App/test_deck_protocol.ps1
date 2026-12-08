@@ -8,7 +8,7 @@ $Java = Join-Path $JavaBin "java.exe"
 
 if (-not (Test-Path $Javac)) { throw "JBR javac not found at $Javac" }
 
-$TempDir = Join-Path $env:TEMP ("NotchPixel_M6_Test_" + [Guid]::NewGuid().ToString("N"))
+$TempDir = Join-Path $env:TEMP ("OpenPixel_M6_Test_" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 
 try {
@@ -144,16 +144,15 @@ internal static class Program
             string code = LocalNetworkServers.GenerateTwoMinutePairingCode(state);
             string qrUri = LocalNetworkServers.BuildDeckPairingQrPayload(state);
             var qrMat = QrCodeEncoder.Encode(qrUri);
-            Check("BuildDeckPairingQrPayload uses notchpixel-deck:// and encodes <= Version 10",
-                qrUri.StartsWith("notchpixel-deck://pair?") && Encoding.UTF8.GetByteCount(qrUri) <= 213 && qrMat.Version <= 10);
+            Check("BuildDeckPairingQrPayload uses openpixel-deck:// and encodes <= Version 10",
+                qrUri.StartsWith("openpixel-deck://pair?") && Encoding.UTF8.GetByteCount(qrUri) <= 213 && qrMat.Version <= 10);
 
             // 3. UDP Discovery JSON contract
-            bool udpBuilt = LocalNetworkServers.TryBuildUdpDiscoveryReply(state, "NOTCHPIXEL_DECK_DISCOVER", out string udpJson);
-            bool udpLegacyBuilt = LocalNetworkServers.TryBuildUdpDiscoveryReply(state, "OPENPIXEL_DECK_DISCOVER", out string udpLegacyJson);
+            bool udpBuilt = LocalNetworkServers.TryBuildUdpDiscoveryReply(state, "OPENPIXEL_DECK_DISCOVER", out string udpJson);
             using var udpDoc = JsonDocument.Parse(udpJson);
             var root = udpDoc.RootElement;
             Check("TryBuildUdpDiscoveryReply uses exact keys certFingerprint & pcName (not cert/pc)",
-                udpBuilt && udpLegacyBuilt
+                udpBuilt
                 && root.TryGetProperty("ip", out _)
                 && root.TryGetProperty("tlsPort", out _)
                 && root.TryGetProperty("certFingerprint", out _)
@@ -278,7 +277,7 @@ internal static class Program
             using (var udp = new UdpClient())
             {
                 udp.Client.ReceiveTimeout = 1500;
-                byte[] disc = Encoding.UTF8.GetBytes("NOTCHPIXEL_DECK_DISCOVER");
+                byte[] disc = Encoding.UTF8.GetBytes("OPENPIXEL_DECK_DISCOVER");
                 udp.Send(disc, disc.Length, new IPEndPoint(IPAddress.Loopback, 47826));
                 IPEndPoint remote = new(IPAddress.Any, 0);
                 byte[] reply = udp.Receive(ref remote);

@@ -547,7 +547,7 @@ namespace OpenPixel.Services
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.codebuff.com/api/v1/usage");
                 req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
-                req.Content = new StringContent("{\"fingerprintId\":\"notchpixel-usage\"}", System.Text.Encoding.UTF8, "application/json");
+                req.Content = new StringContent("{\"fingerprintId\":\"openpixel-usage\"}", System.Text.Encoding.UTF8, "application/json");
                 using var res = await Http.SendAsync(req).ConfigureAwait(false);
                 if (!res.IsSuccessStatusCode) return;
 

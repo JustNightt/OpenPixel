@@ -14,7 +14,7 @@ using SkiaSharp;
 namespace OpenPixel.Rendering
 {
     // ========================================================================
-    // Fast, Lightweight SkiaSharp Backdrop Blur Engine (matching notchpixel.com)
+    // Fast, Lightweight SkiaSharp Backdrop Blur Engine (matching the reference design)
     // - ZERO heavy per-pixel SDF shaders or refraction distortion.
     // - Downsampled Gaussian blur + saturation boost + clean theme tinting
     //   + crisp subtle top-edge sheen for minimal CPU/GPU usage.

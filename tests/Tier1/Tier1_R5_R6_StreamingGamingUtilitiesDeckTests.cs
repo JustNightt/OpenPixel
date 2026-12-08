@@ -11,12 +11,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier1;
+namespace OpenPixel.E2E.Tests.Tier1;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
 {
     private const uint WM_CLOSE = 0x0010;
@@ -149,7 +149,7 @@ public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
         SettingsJsonHelper.ResetToCleanSettings(o =>
         {
             o["BottomTaskbarEnabled"] = false;
-            o["TwitchChannel"] = "notchpixel_live";
+            o["TwitchChannel"] = "openpixel_live";
             o["YoutubeLiveId"] = "yt_live_abc123";
             o["StreamChatEnabled"] = true;
             o["ShowIslandChatPopups"] = true;
@@ -160,7 +160,7 @@ public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
         Assert.False(session.Process.HasExited);
         Assert.True(await CloseGracefullyAsync(session));
 
-        Assert.Equal("notchpixel_live", SettingsJsonHelper.GetValue<string>("TwitchChannel"));
+        Assert.Equal("openpixel_live", SettingsJsonHelper.GetValue<string>("TwitchChannel"));
         Assert.Equal("yt_live_abc123", SettingsJsonHelper.GetValue<string>("YoutubeLiveId"));
         Assert.True(SettingsJsonHelper.GetValue<bool>("StreamChatEnabled"));
         Assert.True(SettingsJsonHelper.GetValue<bool>("ShowIslandChatPopups"));
@@ -271,7 +271,7 @@ public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
             o["GameStripShowRam"] = true;
             o["GameStripShowTemps"] = false;
             o["GameStripShowNet"] = true;
-            o["GameRulesAllowList"] = new JsonArray("cs2.exe", "NotchPixelE2E_Game.exe");
+            o["GameRulesAllowList"] = new JsonArray("cs2.exe", "OpenPixelE2E_Game.exe");
         });
 
         await using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1500);
@@ -279,7 +279,7 @@ public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
 
         var rules = SettingsJsonHelper.GetValue<List<string>>("GameRulesAllowList");
         Assert.NotNull(rules);
-        Assert.Contains("NotchPixelE2E_Game.exe", rules);
+        Assert.Contains("OpenPixelE2E_Game.exe", rules);
         Assert.False(SettingsJsonHelper.GetValue<bool>("GameStripShowTemps"));
     }
 
@@ -291,11 +291,11 @@ public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
             o["BottomTaskbarEnabled"] = false;
             o["GameOverlayMasterEnabled"] = true;
             o["GameOverlayMode"] = 1;
-            o["GameRulesAllowList"] = new JsonArray("testhost.exe", "dotnet.exe", "NotchPixel.E2E.Tests.exe");
+            o["GameRulesAllowList"] = new JsonArray("testhost.exe", "dotnet.exe", "OpenPixel.E2E.Tests.exe");
         });
 
         await using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1600);
-        using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "NotchPixelE2E_F22_Game");
+        using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "OpenPixelE2E_F22_Game");
         fs.BringToFront();
         await Task.Delay(700);
 
@@ -469,7 +469,7 @@ public sealed class Tier1_R5_R6_StreamingGamingUtilitiesDeckTests
     }
 
     // =========================================================================
-    // F24: Android Companion (NotchPixel Deck -> main.apk) — 7 Tests
+    // F24: Android Companion (OpenPixel Deck -> main.apk) — 7 Tests
     // =========================================================================
 
     [Fact]

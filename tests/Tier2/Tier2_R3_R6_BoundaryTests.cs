@@ -10,12 +10,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier2;
+namespace OpenPixel.E2E.Tests.Tier2;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier2_R3_R6_BoundaryTests
 {
     private const uint WM_CLOSE = 0x0010;
@@ -836,7 +836,7 @@ public sealed class Tier2_R3_R6_BoundaryTests
     [Fact]
     public async Task F20_B05_QrTestCli_LongPairingUri_ProducesValidMatrix()
     {
-        string longUri = "notchpixel-deck://pair?ip=192.168.100.254&port=47825&code=987654&cert=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        string longUri = "openpixel-deck://pair?ip=192.168.100.254&port=47825&code=987654&cert=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         var res = await ProcessAndWindowDriver.RunCliAsync($"--qr-test \"{longUri}\"", timeoutMs: 12000);
         Assert.Equal(0, res.ExitCode);
         using var doc = JsonDocument.Parse(res.StdOut.Trim());
@@ -1006,11 +1006,11 @@ public sealed class Tier2_R3_R6_BoundaryTests
             o["BottomTaskbarEnabled"] = false;
             o["GameOverlayMasterEnabled"] = true;
             o["GameOverlayMode"] = 1;
-            o["GameRulesAllowList"] = new JsonArray("testhost.exe", "dotnet.exe", "NotchPixel.E2E.Tests.exe");
+            o["GameRulesAllowList"] = new JsonArray("testhost.exe", "dotnet.exe", "OpenPixel.E2E.Tests.exe");
         });
 
         await using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1600);
-        using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "NotchPixelE2E_F22_B05");
+        using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "OpenPixelE2E_F22_B05");
         fs.Minimize();
         await Task.Delay(300);
         fs.BringToFront();
@@ -1132,7 +1132,7 @@ public sealed class Tier2_R3_R6_BoundaryTests
     }
 
     // =========================================================================
-    // F24 Boundaries: Android NotchPixel Deck Protocol & Security — 7 Tests
+    // F24 Boundaries: Android OpenPixel Deck Protocol & Security — 7 Tests
     // =========================================================================
 
     [Fact]
@@ -1144,9 +1144,9 @@ public sealed class Tier2_R3_R6_BoundaryTests
             "   ",
             "not-a-uri",
             "http://pair?ip=192.168.1.2&port=47825&code=123456&cert=abcd",
-            "notchpixel-deck://wronghost?ip=192.168.1.2&port=47825&code=123456&cert=abcd",
-            "notchpixel-deck://pair?ip=192.168.1.2&port=0&code=123456&cert=abcd",
-            "notchpixel-deck://pair?ip=192.168.1.2&port=70000&code=123456&cert=abcd",
+            "openpixel-deck://wronghost?ip=192.168.1.2&port=47825&code=123456&cert=abcd",
+            "openpixel-deck://pair?ip=192.168.1.2&port=0&code=123456&cert=abcd",
+            "openpixel-deck://pair?ip=192.168.1.2&port=70000&code=123456&cert=abcd",
             "openpixel-deck://pair?ip=192.168.1.2&port=abc&code=123456&cert=abcd"
         };
 
@@ -1159,14 +1159,14 @@ public sealed class Tier2_R3_R6_BoundaryTests
     }
 
     [Fact]
-    public void F24_B02_PairingUri_AcceptsBothNotchPixelAndOpenPixelSchemes()
+    public void F24_B02_PairingUri_AcceptsOpenPixelScheme()
     {
         string fp = new string('a', 64);
         Assert.True(LoopbackAndDeckClient.TryParsePairingUri(
-            $"notchpixel-deck://pair?ip=192.168.1.10&port=47825&code=123456&cert={fp}&mac=AA:BB:CC:DD:EE:FF&name=MyPC",
+            $"openpixel-deck://pair?ip=192.168.1.10&port=47825&code=123456&cert={fp}&mac=AA:BB:CC:DD:EE:FF&name=MyPC",
             out var p1, out _));
         Assert.NotNull(p1);
-        Assert.Equal("notchpixel-deck", p1.Scheme);
+        Assert.Equal("openpixel-deck", p1.Scheme);
         Assert.Equal("192.168.1.10", p1.HostIp);
         Assert.Equal(47825, p1.Port);
         Assert.Equal("123456", p1.Code);
@@ -1205,7 +1205,7 @@ public sealed class Tier2_R3_R6_BoundaryTests
         await using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 1700);
         using var client = new LoopbackAndDeckClient();
 
-        foreach (string badPayload in new[] { "GARBAGE_PROBE", "{}", "NOTCHPIXEL_WRONG" })
+        foreach (string badPayload in new[] { "GARBAGE_PROBE", "{}", "OPENPIXEL_WRONG" })
         {
             var resp = await client.SendDiscoveryProbeAsync(badPayload, timeoutMs: 400);
             Assert.Null(resp);

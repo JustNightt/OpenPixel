@@ -564,7 +564,7 @@ namespace OpenPixel.UI
                         _renderer.FillRoundedRect(box, cardR, bg);
                     }
                     _renderer.G.Clip = prevClip;
-                    // Crisp diagonal glass rim shine matching NotchPixel widgets
+                    // Crisp diagonal glass rim shine matching OpenPixel widgets
                     Color rimTop = isLightSurface ? Color.FromArgb(56, 12, 12, 14) : Color.FromArgb(useGlass ? 92 : 64, 255, 255, 255);
                     Color rimBot = isLightSurface ? Color.FromArgb(20, 12, 12, 14) : Color.FromArgb(useGlass ? 32 : 20, 255, 255, 255);
                     using var rimGrad = new LinearGradientBrush(box, rimTop, rimBot, 45.0f);
@@ -948,7 +948,7 @@ namespace OpenPixel.UI
 
         private void DrawWorldClock(DateTime now, Color ink, Color muted)
         {
-            // Exact match to NotchPixel glass Clock widget: "2:54 PM | SAT" over "🌐 London   10:54 PM +8h"
+            // Exact match to OpenPixel glass Clock widget: "2:54 PM | SAT" over "🌐 London   10:54 PM +8h"
             float k = ScalePercent / 100.0f;
             float pad = 18.0f * k;
             Color roseAccent = Color.FromArgb(255, 232, 120, 152);
@@ -988,7 +988,7 @@ namespace OpenPixel.UI
 
         private void DrawCalendar(DateTime now, Color ink, Color muted, Color faint, Color accent)
         {
-            // Exact match to NotchPixel glass Today widget: "28 SAT/NOV" + "Week 48" + 7-day strip with vertical rose today pill
+            // Exact match to OpenPixel glass Today widget: "28 SAT/NOV" + "Week 48" + 7-day strip with vertical rose today pill
             float k = ScalePercent / 100.0f;
             float padX = 16.0f * k;
             float innerW = Width - padX * 2.0f;
@@ -1392,7 +1392,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawPcStats(Color ink, Color muted, Color faint)
         {
-            // Exact match to NotchPixel glass Stats widget: Rose CPU, Purple GPU, Orange RAM sparklines + temps + network
+            // Exact match to OpenPixel glass Stats widget: Rose CPU, Purple GPU, Orange RAM sparklines + temps + network
             float k = ScalePercent / 100.0f;
             TelemetryHistory.Copy("cpu", _sparkCpu);
             TelemetryHistory.Copy("gpu", _sparkGpu);

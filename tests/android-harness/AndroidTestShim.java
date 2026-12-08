@@ -90,7 +90,7 @@ public final class AndroidTestShim {
     }
 
     // -------------------------------------------------------------------------
-    // QR URI Parser supporting notchpixel-deck:// and openpixel-deck://
+    // QR URI Parser supporting openpixel-deck://
     // -------------------------------------------------------------------------
 
     public static final class ParsedPairingUri {
@@ -120,7 +120,7 @@ public final class AndroidTestShim {
         }
         URI uri = URI.create(rawUri.trim());
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
-        if (!"notchpixel-deck".equals(scheme) && !"openpixel-deck".equals(scheme)) {
+        if (!"openpixel-deck".equals(scheme)) {
             throw new IllegalArgumentException("Unsupported scheme: " + scheme);
         }
         if (!"pair".equalsIgnoreCase(uri.getHost())) {

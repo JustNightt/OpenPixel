@@ -292,7 +292,7 @@ public final class PadCanvasView extends View {
         surfacePaint.setColor(lightSurface ? Color.argb(210, 250, 252, 255) : Color.argb(32, 255, 255, 255));
         canvas.drawRoundRect(bounds, rad, rad, surfacePaint);
 
-        // Signature NotchPixel Deck radial cyan-white dot-matrix touch indicator
+        // Signature OpenPixel Deck radial cyan-white dot-matrix touch indicator
         int ar = Color.red(accentColor), ag = Color.green(accentColor), ab = Color.blue(accentColor);
         float clusterX = activeCursorX >= 0f ? activeCursorX : w * 0.62f;
         float clusterY = activeCursorY >= 0f ? activeCursorY : h * 0.54f;

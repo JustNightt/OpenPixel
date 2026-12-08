@@ -260,7 +260,7 @@ public final class LiquidBottomBarView extends View {
                 },
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
 
-        // Signature NotchPixel Deck bright frosted active pill with subtle top sheen
+        // Signature OpenPixel Deck bright frosted active pill with subtle top sheen
         float pad = 5f * getResources().getDisplayMetrics().density;
         pillPaint.setShader(new LinearGradient(0, pad, 0, h - pad,
                 new int[]{

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "NotchPixelDeck"
+rootProject.name = "OpenPixelDeck"
 include(":app")

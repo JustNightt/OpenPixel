@@ -331,7 +331,7 @@ namespace OpenPixel.UI
 
                 // 2. Full-Bleed Album-Art Backdrop:
                 //    - Resting notch: soft blurred wash of the song's colors (never plain black!)
-                //    - Expanded Music card: 6-strip distorted/ribbed album-art backdrop swaying gently like notchpixel.com
+                //    - Expanded Music card: 6-strip distorted/ribbed album-art backdrop swaying gently like the reference design
                 if (s.CardBackground == CardBackgroundMode.AlbumColours && state.Media.HasSession && !collapsedShape)
                 {
                     bool isExpandedMusic = state.IslandOpen && state.ShownPanel == PanelId.Music;
@@ -2054,7 +2054,7 @@ namespace OpenPixel.UI
                         break;
                     }
 
-                    // 3-column × 2-row Web Drawer site grid matching notchpixel.com (step_65_shot_1.png):
+                    // 3-column × 2-row Web Drawer site grid matching the reference layout (step_65_shot_1.png):
                     // brand-tinted horizontal gradient cards, left icon badge, title + domain,
                     // hover 'x' remove icon, and dashed "+ Add a site" slot in the next cell.
                     int siteCount = Math.Min(5, state.PinnedSites.Count);
@@ -4008,7 +4008,7 @@ namespace OpenPixel.UI
             }
         }
 
-        // The clipboard's file line truncates at the tail ("notchpixel-dem…"), the way
+        // The clipboard's file line truncates at the tail ("openpixel-dem…"), the way
         // the demo's sample card does, rather than preserving the extension.
         private static string EndEllipsis(string name, int maxLength)
         {
@@ -4299,7 +4299,7 @@ namespace OpenPixel.UI
 
                 case "weather":
                 {
-                    // Exact match to NotchPixel glass Weather widget: clean Liquid Glass, huge temp + outline cloud, thin divider, Cloudy + H/L
+                    // Exact match to OpenPixel glass Weather widget: clean Liquid Glass, huge temp + outline cloud, thin divider, Cloudy + H/L
                     r.DrawTextStr($"{s.WeatherTempC}\u00B0", new RectangleF(t.X + 12, t.Y + 4, 78, 34), 24.0f, true, theme.TextPrimary);
                     r.DrawLucideIcon("cloud", t.Right - 24, t.Y + 21, 19.0f, theme.TextPrimary, 1.6f);
                     r.DrawLine(t.X + 12, t.Bottom - 23, t.Right - 12, t.Bottom - 23, Color.FromArgb(32, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
@@ -4387,7 +4387,7 @@ namespace OpenPixel.UI
 
                 case "clock":
                 {
-                    // Exact match to NotchPixel glass Clock widget: "2:54 PM | SAT" over "🌐 London   10:54 PM +8h"
+                    // Exact match to OpenPixel glass Clock widget: "2:54 PM | SAT" over "🌐 London   10:54 PM +8h"
                     DateTime dt = DateTime.Now;
                     Color roseAccent = Color.FromArgb(255, 232, 120, 152);
                     string time = s.Use24HourClock ? dt.ToString("HH:mm") : dt.ToString("h:mm");

@@ -420,7 +420,7 @@ public final class MainActivity extends Activity {
         outerFrame.addView(ambientBackdrop, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Full-bleed blurred album-art backdrop for NotchPixel Deck's signature "Frosted" look
+        // Full-bleed blurred album-art backdrop for OpenPixel Deck's signature "Frosted" look
         ambientArtBg = new ImageView(this);
         ambientArtBg.setScaleType(ImageView.ScaleType.CENTER_CROP);
         ambientArtBg.setAlpha(0.55f);
@@ -439,7 +439,7 @@ public final class MainActivity extends Activity {
         outerFrame.addView(rootLayout, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Sleek NotchPixel Deck top dynamic-island status pill (● Desk PC / ● Recording 0:13)
+        // Sleek OpenPixel Deck top dynamic-island status pill (● Desk PC / ● Recording 0:13)
         topPillWrap = new LinearLayout(this);
         topPillWrap.setOrientation(LinearLayout.HORIZONTAL);
         topPillWrap.setGravity(Gravity.CENTER);
@@ -1102,7 +1102,7 @@ public final class MainActivity extends Activity {
         padLp.bottomMargin = Math.round(dp(10));
         tabPad.addView(padCanvas, padLp);
 
-        // Signature NotchPixel Deck mouse action bar: [ Left ] [ Right ] [ Keyboard ]
+        // Signature OpenPixel Deck mouse action bar: [ Left ] [ Right ] [ Keyboard ]
         LinearLayout clickRow = new LinearLayout(this);
         clickRow.setOrientation(LinearLayout.HORIZONTAL);
         clickRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1569,7 +1569,7 @@ public final class MainActivity extends Activity {
         tabModes = new LinearLayout(this);
         tabModes.setOrientation(LinearLayout.VERTICAL);
 
-        // Signature NotchPixel Deck frosted 4-way segmented pill: [ Game | Present | Movie | Work ]
+        // Signature OpenPixel Deck frosted 4-way segmented pill: [ Game | Present | Movie | Work ]
         modeSegContainer = new LinearLayout(this);
         modeSegContainer.setOrientation(LinearLayout.HORIZONTAL);
         modeSegContainer.setBackground(pillDrawable(Color.argb(38, 255, 255, 255), Color.argb(46, 255, 255, 255), 16));

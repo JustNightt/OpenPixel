@@ -11,7 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace NotchPixel.E2E.Tests.Infrastructure;
+namespace OpenPixel.E2E.Tests.Infrastructure;
 
 public sealed record CliExecutionResult(
     int ExitCode,
@@ -48,7 +48,7 @@ public static class ProcessAndWindowDriver
     private const long WS_EX_TOPMOST = 0x00000008L;
     private const uint GW_HWNDNEXT = 2;
 
-    private static readonly int[] DefaultNotchPixelPorts = { 47823, 47824, 47825, 47826 };
+    private static readonly int[] DefaultOpenPixelPorts = { 47823, 47824, 47825, 47826 };
 
     public static Task<CliExecutionResult> RunCliAsync(
         string args,
@@ -155,13 +155,13 @@ public static class ProcessAndWindowDriver
             .ToArray();
     }
 
-    public static IReadOnlyList<int> GetBoundNotchPixelPorts()
+    public static IReadOnlyList<int> GetBoundOpenPixelPorts()
     {
         var props = IPGlobalProperties.GetIPGlobalProperties();
         var tcp = props.GetActiveTcpListeners().Select(ep => ep.Port);
         var udp = props.GetActiveUdpListeners().Select(ep => ep.Port);
         var active = new HashSet<int>(tcp.Concat(udp));
-        return DefaultNotchPixelPorts.Where(active.Contains).ToArray();
+        return DefaultOpenPixelPorts.Where(active.Contains).ToArray();
     }
 
     public static void TerminateAllOpenPixelInstances()
@@ -189,11 +189,11 @@ public static class ProcessAndWindowDriver
         string? extraArgs = null)
     {
         IReadOnlyList<int> preExisting = GetRunningOpenPixelPids();
-        if (ensureExclusivePorts && (preExisting.Count > 0 || GetBoundNotchPixelPorts().Count > 0))
+        if (ensureExclusivePorts && (preExisting.Count > 0 || GetBoundOpenPixelPorts().Count > 0))
         {
             TerminateAllOpenPixelInstances();
             var portDeadline = DateTime.UtcNow.AddMilliseconds(3000);
-            while (DateTime.UtcNow < portDeadline && GetBoundNotchPixelPorts().Count > 0)
+            while (DateTime.UtcNow < portDeadline && GetBoundOpenPixelPorts().Count > 0)
             {
                 await Task.Delay(100).ConfigureAwait(false);
             }
@@ -809,7 +809,7 @@ public static class ProcessAndWindowDriver
     // -------------------------------------------------------------------------
 
     public static DummyTestWindow CreateDummyFullscreenWindow(
-        string title = "NotchPixelE2E_FullscreenDummy",
+        string title = "OpenPixelE2E_FullscreenDummy",
         int screenIndex = 0)
     {
         Screen[] screens = Screen.AllScreens;
@@ -819,7 +819,7 @@ public static class ProcessAndWindowDriver
 
     public static DummyTestWindow CreateDummyNormalWindow(
         Rectangle? bounds = null,
-        string title = "NotchPixelE2E_NormalDummy",
+        string title = "OpenPixelE2E_NormalDummy",
         bool topMost = false)
     {
         Rectangle area = bounds ?? new Rectangle(120, 120, 640, 420);

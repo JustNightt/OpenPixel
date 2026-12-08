@@ -174,16 +174,16 @@ public final class DeckJvmTestRunner {
     }
 
     private static void testQrDecoder() {
-        String notchUri = "notchpixel-deck://pair?ip=192.168.1.42&port=47825&code=123456&cert=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        String pairUri = "openpixel-deck://pair?ip=192.168.1.42&port=47825&code=123456&cert=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         String openUri = "openpixel-deck://pair?ip=10.0.0.8&port=47825&code=654321&cert=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
         int[] ecLevels = {QrVersionTables.EC_M, QrVersionTables.EC_L, QrVersionTables.EC_Q, QrVersionTables.EC_H};
         String[] ecNames = {"M", "L", "Q", "H"};
         for (int i = 0; i < ecLevels.length; i++) {
-            boolean[][] m = QrTestEncoder.encode(notchUri, ecLevels[i], QrTestEncoder.MODE_BYTE, false);
+            boolean[][] m = QrTestEncoder.encode(pairUri, ecLevels[i], QrTestEncoder.MODE_BYTE, false);
             QrTestEncoder.LumaFrame frame = QrTestEncoder.renderToLuma(m, 6, 24, 15, 240, 0.0, 0.0, false);
             String dec = QrDecoder.decodeLuma(frame.yPlane, frame.width, frame.height);
-            check("QR decode NotchPixel pairing URI with ECC " + ecNames[i], notchUri.equals(dec));
+            check("QR decode OpenPixel pairing URI with ECC " + ecNames[i], pairUri.equals(dec));
         }
 
         // Rotations 0, 90, 180, 270
@@ -205,23 +205,23 @@ public final class DeckJvmTestRunner {
                 openUri.equals(QrDecoder.decodeLuma(inv.yPlane, inv.width, inv.height)));
 
         // Injected Reed-Solomon byte errors in QR image
-        boolean[][] errMat = QrTestEncoder.encodeWithInjectedByteErrors(notchUri, QrVersionTables.EC_M, 4);
+        boolean[][] errMat = QrTestEncoder.encodeWithInjectedByteErrors(pairUri, QrVersionTables.EC_M, 4);
         QrTestEncoder.LumaFrame errFrame = QrTestEncoder.renderToLuma(errMat, 6, 24, 10, 245, 0.0, 0.0, false);
         check("QR decode recovers from 4 injected byte errors via Reed-Solomon",
-                notchUri.equals(QrDecoder.decodeLuma(errFrame.yPlane, errFrame.width, errFrame.height)));
+                pairUri.equals(QrDecoder.decodeLuma(errFrame.yPlane, errFrame.width, errFrame.height)));
 
         // Numeric, Alphanumeric, ECI UTF-8, and Version 12 large payload
         boolean[][] numMat = QrTestEncoder.encode("01234567899876543210", QrVersionTables.EC_M, QrTestEncoder.MODE_NUMERIC, false);
         check("QR decode Numeric mode (v1)", "01234567899876543210".equals(QrDecoder.decodeMatrix(numMat)));
 
-        boolean[][] alphaMat = QrTestEncoder.encode("NOTCHPIXEL DECK 192.168.1.42", QrVersionTables.EC_Q, QrTestEncoder.MODE_ALPHANUMERIC, false);
-        check("QR decode Alphanumeric mode", "NOTCHPIXEL DECK 192.168.1.42".equals(QrDecoder.decodeMatrix(alphaMat)));
+        boolean[][] alphaMat = QrTestEncoder.encode("OPENPIXEL DECK 192.168.1.42", QrVersionTables.EC_Q, QrTestEncoder.MODE_ALPHANUMERIC, false);
+        check("QR decode Alphanumeric mode", "OPENPIXEL DECK 192.168.1.42".equals(QrDecoder.decodeMatrix(alphaMat)));
 
-        String utf8Sample = "NotchPixel Deck \u2014 caf\u00E9";
+        String utf8Sample = "OpenPixel Deck \u2014 caf\u00E9";
         boolean[][] eciMat = QrTestEncoder.encode(utf8Sample, QrVersionTables.EC_M, QrTestEncoder.MODE_BYTE, true);
         check("QR decode ECI + UTF-8 mode", utf8Sample.equals(QrDecoder.decodeMatrix(eciMat)));
 
-        StringBuilder longPay = new StringBuilder(notchUri);
+        StringBuilder longPay = new StringBuilder(pairUri);
         while (longPay.length() < 245) longPay.append("&pad=0123456789");
         boolean[][] v12Mat = QrTestEncoder.encode(longPay.toString(), QrVersionTables.EC_M, QrTestEncoder.MODE_BYTE, false);
         QrTestEncoder.LumaFrame v12Frame = QrTestEncoder.renderToLuma(v12Mat, 5, 20, 15, 240, 0.0, 0.0, false);
@@ -231,8 +231,8 @@ public final class DeckJvmTestRunner {
 
     private static void testPairingUriParser() {
         PairingUriParser.PairingPayload p1 = PairingUriParser.parse(
-                "notchpixel-deck://pair?ip=192.168.1.42&port=47825&code=123456&cert=AA:BB:CC:DD");
-        check("PairingUriParser parses notchpixel-deck:// & normalizes cert fp",
+                "openpixel-deck://pair?ip=192.168.1.42&port=47825&code=123456&cert=AA:BB:CC:DD");
+        check("PairingUriParser parses openpixel-deck:// & normalizes cert fp",
                 p1 != null && p1.isValidForPairing()
                         && "192.168.1.42".equals(p1.ip)
                         && p1.port == 47825
@@ -249,7 +249,7 @@ public final class DeckJvmTestRunner {
                         && "StudioPC".equals(p2.pcName));
 
         check("PairingUriParser rejects http:// scheme", PairingUriParser.parse("https://example.com?ip=1.2.3.4&code=123456") == null);
-        PairingUriParser.PairingPayload shortCode = PairingUriParser.parse("notchpixel-deck://pair?ip=1.2.3.4&code=123");
+        PairingUriParser.PairingPayload shortCode = PairingUriParser.parse("openpixel-deck://pair?ip=1.2.3.4&code=123");
         check("PairingUriParser rejects short pairing code", shortCode != null && !shortCode.isValidForPairing());
     }
 
@@ -298,7 +298,7 @@ public final class DeckJvmTestRunner {
                 javaBin, "-genkeypair", "-alias", "deck", "-keyalg", "RSA", "-keysize", "2048",
                 "-storetype", "PKCS12", "-keystore", p12File.getAbsolutePath(),
                 "-storepass", "testpass", "-keypass", "testpass",
-                "-dname", "CN=TestPC.notchpixel.local", "-validity", "30");
+                "-dname", "CN=TestPC.openpixel.local", "-validity", "30");
         pb.redirectErrorStream(true);
         Process proc = pb.start();
         proc.getInputStream().readAllBytes();
@@ -404,8 +404,8 @@ public final class DeckJvmTestRunner {
                         } else if (target.startsWith("/deck/devices")) {
                             JSONArray arr = new JSONArray().put(new JSONObject()
                                     .put("deviceId", "dev1")
-                                    .put("deviceName", "NotchPixelTestPhone")
-                                    .put("model", "NotchPixelTestPhone")
+                                    .put("deviceName", "OpenPixelTestPhone")
+                                    .put("model", "OpenPixelTestPhone")
                                     .put("osVersion", "Android 15")
                                     .put("appVersion", "1.0.5")
                                     .put("ipAddress", "127.0.0.1")
@@ -443,7 +443,7 @@ public final class DeckJvmTestRunner {
                         DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                         udpRef.receive(pkt);
                         String msg = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
-                        if (msg.startsWith("NOTCHPIXEL_DECK_DISCOVER") || msg.startsWith("OPENPIXEL_DECK_DISCOVER")) {
+                        if (msg.startsWith("OPENPIXEL_DECK_DISCOVER")) {
                             String reply = new JSONObject()
                                     .put("ip", "127.0.0.1")
                                     .put("tlsPort", tlsPort)

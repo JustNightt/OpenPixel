@@ -15,7 +15,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace NotchPixel.E2E.Tests.Infrastructure;
+namespace OpenPixel.E2E.Tests.Infrastructure;
 
 public sealed record HttpCallResult(
     int StatusCode,
@@ -336,7 +336,7 @@ public sealed class LoopbackAndDeckClient : IDisposable
     }
 
     // -------------------------------------------------------------------------
-    // QR Pairing URI Parser (notchpixel-deck:// & openpixel-deck://)
+    // QR Pairing URI Parser (openpixel-deck://)
     // -------------------------------------------------------------------------
 
     public static bool TryParsePairingUri(string uriText, out DeckPairingUri? parsed, out string? error)
@@ -356,7 +356,7 @@ public sealed class LoopbackAndDeckClient : IDisposable
         }
 
         string scheme = uri.Scheme.ToLowerInvariant();
-        if (scheme != "notchpixel-deck" && scheme != "openpixel-deck")
+        if (scheme != "openpixel-deck")
         {
             error = $"Unsupported URI scheme '{uri.Scheme}'.";
             return false;

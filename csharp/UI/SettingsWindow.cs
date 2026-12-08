@@ -150,7 +150,7 @@ namespace OpenPixel.UI
             SettingsCategory.Accessibility => "text scale contrast reduce motion notice duration",
             SettingsCategory.Appearance => "theme liquid glass acrylic blur accent corner radius pill size visualizer",
             SettingsCategory.Island => "monitor edge placement hover delay auto hide screenshot privacy",
-            SettingsCategory.Taskbar => "notchpixel taskbar every screen own apps hide maximized window previews win key number",
+            SettingsCategory.Taskbar => "openpixel taskbar every screen own apps hide maximized window previews win key number",
             SettingsCategory.Panels => "notifications volume clipboard history timestamps tab",
             SettingsCategory.Widgets => "day clock desktop size colour color wheel hex calendar focus timer weather stats todo world clock photos batteries",
             SettingsCategory.Wallpaper => "live video wallpaper mp4 mkv mov webm hue saturation brightness contrast colours",
@@ -1549,7 +1549,7 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Taskbar:
                     {
-                        Section("NOTCHPIXEL TASKBAR", paneX, ref py, contentTheme);
+                        Section("OPENPIXEL TASKBAR", paneX, ref py, contentTheme);
                         FlatToggleRow(
                             "OpenPixel taskbar",
                             "A notch along the bottom of your main screen in place of Windows' taskbar, in the island's look: Start, your pinned and open apps, the song playing and the timer, the tray, quick settings and the clock. Right-click an app to pin it. Windows' taskbar comes back as it was when you turn this off or OpenPixel closes.",
@@ -2277,7 +2277,7 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.About:
                     {
-                        Section($"NOTCHPIXEL {AutoUpdater.CurrentVersion}", paneX, ref py, contentTheme);
+                        Section($"OPENPIXEL {AutoUpdater.CurrentVersion}", paneX, ref py, contentTheme);
                         float aboutH = CardHeight(26.0f, 56.0f, 42.0f);
                         Card(py, aboutH, paneX, paneW, cardBg, hairline);
                         float cy = py + 16.0f;
@@ -2358,7 +2358,7 @@ namespace OpenPixel.UI
 
         private void RenderAppearancePreview(float x, float w, float y, ThemeSpec theme, AppSettings settings)
         {
-            // Deep navy-to-violet wallpaper backdrop matching notchpixel.com Settings preview
+            // Deep navy-to-violet wallpaper backdrop matching the Settings reference preview
             var banner = new RectangleF(x, y, w, 144.0f);
             using (var bGrad = new LinearGradientBrush(banner, Color.FromArgb(255, 24, 48, 98), Color.FromArgb(255, 86, 30, 94), 16.0f))
             {
@@ -3403,7 +3403,7 @@ namespace OpenPixel.UI
             float gap = 3.0f;
             float btnW = (innerW - (items.Length - 1) * gap) / items.Length;
 
-            // Encased capsule track matching notchpixel.com Settings segmented pills
+            // Encased capsule track matching the Settings segmented pills
             var trackRect = new RectangleF(segL, y + 2, segW, 28);
             _renderer.FillRoundedRect(trackRect, 14, theme.IsLight ? Color.FromArgb(14, 12, 12, 14) : Color.FromArgb(255, 20, 20, 22));
             _renderer.DrawRoundedRect(trackRect, 14, theme.IsLight ? Color.FromArgb(24, 12, 12, 14) : Color.FromArgb(24, 255, 255, 255), 1.0f);

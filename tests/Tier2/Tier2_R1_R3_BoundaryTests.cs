@@ -9,12 +9,12 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier2;
+namespace OpenPixel.E2E.Tests.Tier2;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier2_R1_R3_BoundaryTests
 {
     private readonly E2ETestSessionFixture _fixture;
@@ -823,7 +823,7 @@ public sealed class Tier2_R1_R3_BoundaryTests
         using var client = new LoopbackAndDeckClient();
         Assert.True(await client.WaitForLoopbackReadyAsync(8000));
 
-        HttpCallResult nRes = await client.SendNotifyAsync("构建完成 🚀", "Тест passed αβγ", "NotchPixel-CLI");
+        HttpCallResult nRes = await client.SendNotifyAsync("构建完成 🚀", "Тест passed αβγ", "OpenPixel-CLI");
         Assert.Equal(200, nRes.StatusCode);
 
         HttpCallResult tRes = await client.SendTileAsync("unicode_1", "データ", "99%", "状態OK");

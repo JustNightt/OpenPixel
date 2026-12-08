@@ -101,8 +101,8 @@ Add-Type -AssemblyName System.IO.Compression
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "[5/6] Packaging APK and zipaligning..."
-$UnalignedApk = Join-Path $BuildDir "NotchPixelDeck-unaligned.apk"
-$AlignedApk = Join-Path $BuildDir "NotchPixelDeck-aligned.apk"
+$UnalignedApk = Join-Path $BuildDir "OpenPixelDeck-unaligned.apk"
+$AlignedApk = Join-Path $BuildDir "OpenPixelDeck-aligned.apk"
 $FinalApk = Join-Path $BuildDir "main.apk"
 $RootApk = Join-Path $AppRoot "main.apk"
 Copy-Item -Force $ResApk $UnalignedApk

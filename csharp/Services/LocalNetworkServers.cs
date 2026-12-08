@@ -72,19 +72,6 @@ namespace OpenPixel.Services
             new[] { typeof(double) },
             null);
 
-        // The app used to ship notchpixel_deck.pfx; adopt it so the pinned TLS
-        // identity survives the rename and already-paired phones keep trusting us.
-        private static void TryAdoptLegacyCertificate(string certPath)
-        {
-            try
-            {
-                if (File.Exists(certPath)) return;
-                string legacy = Path.Combine(ConfigManager.GetAppDataDirectory(), "notchpixel_deck.pfx");
-                if (File.Exists(legacy)) File.Copy(legacy, certPath, false);
-            }
-            catch { }
-        }
-
         private static readonly object _certLock = new();
 
         public static X509Certificate2 EnsurePcTlsCertificate(GlobalAppState state)
@@ -95,7 +82,6 @@ namespace OpenPixel.Services
                 try
                 {
                 string certPath = Path.Combine(ConfigManager.GetAppDataDirectory(), "openpixel_deck.pfx");
-                TryAdoptLegacyCertificate(certPath);
                 if (File.Exists(certPath))
                 {
                     try
@@ -339,8 +325,7 @@ namespace OpenPixel.Services
         {
             replyJson = "";
             if (state == null || string.IsNullOrEmpty(msg)) return false;
-            if (!msg.StartsWith("OPENPIXEL_DECK_DISCOVER", StringComparison.Ordinal) &&
-                !msg.StartsWith("NOTCHPIXEL_DECK_DISCOVER", StringComparison.Ordinal))
+            if (!msg.StartsWith("OPENPIXEL_DECK_DISCOVER", StringComparison.Ordinal))
             {
                 return false;
             }

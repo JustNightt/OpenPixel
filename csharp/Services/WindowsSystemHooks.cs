@@ -1686,7 +1686,7 @@ namespace OpenPixel.Services
                 g.FillEllipse(cBr, cx - petalR * 0.42f, cy - petalR * 0.42f, petalR * 0.84f, petalR * 0.84f);
             }
 
-            // Matches notchpixel.com's signature green botanical "Static Bloom" artwork
+            // Matches the reference's signature green botanical "Static Bloom" artwork
             DrawFlower(86, 86, 26, Color.FromArgb(255, 174, 232, 136), Color.FromArgb(255, 16, 46, 34));
             DrawFlower(176, 78, 25, Color.FromArgb(255, 250, 230, 118), Color.FromArgb(255, 16, 46, 34));
             DrawFlower(68, 174, 24, Color.FromArgb(255, 116, 214, 152), Color.FromArgb(255, 16, 46, 34));

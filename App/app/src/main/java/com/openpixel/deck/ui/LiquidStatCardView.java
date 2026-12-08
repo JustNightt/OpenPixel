@@ -9,7 +9,7 @@ import android.os.SystemClock;
 import android.view.View;
 
 /**
- * Frosted telemetry stat card matching NotchPixel Deck's PC tab:
+ * Frosted telemetry stat card matching OpenPixel Deck's PC tab:
  * centered bold percentage (e.g. "45%") above compact label ("CPU" / "GPU · 61°C" / "RAM").
  */
 public final class LiquidStatCardView extends View {

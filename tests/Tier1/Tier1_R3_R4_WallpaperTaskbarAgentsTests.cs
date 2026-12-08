@@ -9,12 +9,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using NotchPixel.E2E.Tests.Infrastructure;
+using OpenPixel.E2E.Tests.Infrastructure;
 using Xunit;
 
-namespace NotchPixel.E2E.Tests.Tier1;
+namespace OpenPixel.E2E.Tests.Tier1;
 
-[Collection("NotchPixelE2E")]
+[Collection("OpenPixelE2E")]
 public sealed class Tier1_R3_R4_WallpaperTaskbarAgentsTests
 {
     private const uint WM_CLOSE = 0x0010;
@@ -214,7 +214,7 @@ public sealed class Tier1_R3_R4_WallpaperTaskbarAgentsTests
                 w.Bounds.Height >= primaryBounds.Height - 20);
             Assert.NotNull(wallpaperWin);
 
-            using var normalWin = ProcessAndWindowDriver.CreateDummyNormalWindow(title: "NotchPixelE2E_F13_Normal");
+            using var normalWin = ProcessAndWindowDriver.CreateDummyNormalWindow(title: "OpenPixelE2E_F13_Normal");
             normalWin.BringToFront();
             await Task.Delay(300);
 
@@ -223,7 +223,7 @@ public sealed class Tier1_R3_R4_WallpaperTaskbarAgentsTests
             Assert.True(normalZ >= 0 && wallZ >= 0, $"Invalid Z-order indices normal={normalZ}, wallpaper={wallZ}.");
             Assert.True(normalZ < wallZ, $"Wallpaper (z={wallZ}) must remain below normal window (z={normalZ}).");
 
-            using var fsWin = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "NotchPixelE2E_F13_FS");
+            using var fsWin = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "OpenPixelE2E_F13_FS");
             fsWin.BringToFront();
             await Task.Delay(400);
             Assert.Equal(fsWin.Hwnd, ProcessAndWindowDriver.GetForegroundWindowHandle());
@@ -377,13 +377,13 @@ public sealed class Tier1_R3_R4_WallpaperTaskbarAgentsTests
             SettingsJsonHelper.ResetToCleanSettings(o =>
             {
                 o["BottomTaskbarEnabled"] = true;
-                o["GameRulesAllowList"] = new JsonArray("testhost.exe", "dotnet.exe", "NotchPixel.E2E.Tests.exe");
+                o["GameRulesAllowList"] = new JsonArray("testhost.exe", "dotnet.exe", "OpenPixel.E2E.Tests.exe");
             });
 
             await using var session = await ProcessAndWindowDriver.StartGuiSessionAsync(startupWaitMs: 2000);
             await session.WaitForVisibleWindowsAsync(minCount: 2, timeoutMs: 6000);
 
-            using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "NotchPixelE2E_F14_Game");
+            using var fs = ProcessAndWindowDriver.CreateDummyFullscreenWindow(title: "OpenPixelE2E_F14_Game");
             fs.BringToFront();
             await Task.Delay(600);
 
@@ -495,7 +495,7 @@ public sealed class Tier1_R3_R4_WallpaperTaskbarAgentsTests
             {
                 status = "Needs input",
                 step = "E2E Free Buff file watcher check",
-                workspace = "NotchPixel New",
+                workspace = "OpenPixel New",
                 progress = 85,
                 almost_done = true,
                 needs_input = true
