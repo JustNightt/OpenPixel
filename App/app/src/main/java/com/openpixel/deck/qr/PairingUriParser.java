@@ -40,7 +40,7 @@ public final class PairingUriParser {
         int schemeSep = s.indexOf("://");
         if (schemeSep <= 0) return null;
         String scheme = s.substring(0, schemeSep).toLowerCase(Locale.US);
-        if (!"openpixel-deck".equals(scheme)) {
+        if (!"openpixel-deck".equals(scheme) && !"notchpixel-deck".equals(scheme)) {
             return null;
         }
 

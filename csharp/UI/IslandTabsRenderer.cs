@@ -195,8 +195,11 @@ namespace OpenPixel.UI
             state.CardWidthSpring.SetTarget(targetCardW, s.ReduceMotion);
             state.CardHeightSpring.SetTarget(targetCardH, s.ReduceMotion);
 
-            float cardW = Math.Max(DipMetrics.PillW, state.CardWidthSpring.Value) * (s.OpenSizePercent / 100.0f);
-            float cardH = Math.Max(DipMetrics.PillH, state.CardHeightSpring.Value) * (s.OpenSizePercent / 100.0f);
+            float textFit = s.TextScale < 0.99f
+                ? Math.Clamp(0.84f + (s.TextScale - 0.70f) * 0.53f, 0.84f, 1.0f)
+                : 1.0f;
+            float cardW = Math.Max(DipMetrics.PillW, state.CardWidthSpring.Value) * (s.OpenSizePercent / 100.0f) * textFit;
+            float cardH = Math.Max(DipMetrics.PillH, state.CardHeightSpring.Value) * (s.OpenSizePercent / 100.0f) * textFit;
 
             outW = pillW + (cardW - pillW) * openT;
             outH = pillH + (cardH - pillH) * openT;
@@ -3283,14 +3286,14 @@ namespace OpenPixel.UI
                     float tileW = (rightW - tileGap * 2.0f) / 3.0f;
                     float tileH = (pillH - tileGap) * 0.5f;
 
-                    (string label, string sub, string icon, bool active, bool isAlert, Action act)[] toggles =
+                    (string label, string sub, string icon, bool active, bool isAlert, bool isGreen, Action act)[] toggles =
                     {
-                        ("Wi-Fi", state.WifiEnabled ? "On" : "Off", "wifi", state.WifiEnabled, false, () => WindowsSystemHooks.SetWifiEnabled(state, !state.WifiEnabled)),
-                        ("Bluetooth", state.BluetoothEnabled ? "On" : "Off", "bluetooth", state.BluetoothEnabled, false, () => WindowsSystemHooks.SetBluetoothEnabled(state, !state.BluetoothEnabled)),
-                        ("Night light", state.NightLightEnabled ? "On" : "Off", "moon", state.NightLightEnabled, false, () => { state.NightLightEnabled = !state.NightLightEnabled; WindowsSystemHooks.SetNightLightEnabled(state.NightLightEnabled); }),
-                        ("Focus", state.FocusModeEnabled ? "On" : "Off", "bell-off", state.FocusModeEnabled, false, () => WindowsSystemHooks.SetFocusModeEnabled(state, !state.FocusModeEnabled)),
-                        ("Sound", state.MasterOutputMuted ? "Muted" : "On", state.MasterOutputMuted ? "volume-x" : "volume-2", state.MasterOutputMuted, state.MasterOutputMuted, () => WindowsSystemHooks.ToggleMasterOutputMute(state, showPopup: false)),
-                        ("Mic", state.GlobalMicMuted ? "Muted" : "Live", "mic", state.GlobalMicMuted, state.GlobalMicMuted, () => WindowsSystemHooks.ToggleGlobalMicMute(state))
+                        ("Wi-Fi", state.WifiEnabled ? "On" : "Off", "wifi", state.WifiEnabled, false, false, () => WindowsSystemHooks.SetWifiEnabled(state, !state.WifiEnabled)),
+                        ("Bluetooth", state.BluetoothEnabled ? "On" : "Off", "bluetooth", state.BluetoothEnabled, false, false, () => WindowsSystemHooks.SetBluetoothEnabled(state, !state.BluetoothEnabled)),
+                        ("Night light", state.NightLightEnabled ? "On" : "Off", "moon", state.NightLightEnabled, false, false, () => { state.NightLightEnabled = !state.NightLightEnabled; WindowsSystemHooks.SetNightLightEnabled(state.NightLightEnabled); }),
+                        ("Focus", state.FocusModeEnabled ? "On" : "Off", "bell-off", state.FocusModeEnabled, false, false, () => WindowsSystemHooks.SetFocusModeEnabled(state, !state.FocusModeEnabled)),
+                        ("Sound", state.MasterOutputMuted ? "Muted" : "On", state.MasterOutputMuted ? "volume-x" : "volume-2", state.MasterOutputMuted, state.MasterOutputMuted, false, () => WindowsSystemHooks.ToggleMasterOutputMute(state, showPopup: false)),
+                        ("Mic", state.GlobalMicMuted ? "Muted" : "Live", state.GlobalMicMuted ? "mic-off" : "mic", !state.GlobalMicMuted, state.GlobalMicMuted, !state.GlobalMicMuted, () => WindowsSystemHooks.ToggleGlobalMicMute(state))
                     };
 
                     for (int i = 0; i < 6; ++i)
@@ -3302,13 +3305,18 @@ namespace OpenPixel.UI
                         var bRect = new RectangleF(bx, by - 1.2f * tHov, tileW, tileH);
                         bool act = toggles[i].active;
                         bool isAlert = toggles[i].isAlert;
+                        bool isGreen = toggles[i].isGreen;
                         Color cardCol = isAlert
                             ? Color.FromArgb((int)(220 + 20 * tHov), 74, 22, 24)
-                            : (act ? Color.FromArgb((int)(228 + 20 * tHov), 19, 45, 73) : Color.FromArgb((int)(24 + 18 * tHov), 255, 255, 255));
+                            : (isGreen
+                                ? Color.FromArgb((int)(224 + 20 * tHov), 18, 62, 34)
+                                : (act ? Color.FromArgb((int)(228 + 20 * tHov), 19, 45, 73) : Color.FromArgb((int)(24 + 18 * tHov), 255, 255, 255)));
                         Color circleCol = isAlert
                             ? Color.FromArgb(255, 255, 69, 58)
-                            : (act ? Color.FromArgb(255, 10, 132, 255) : Color.FromArgb(38, 255, 255, 255));
-                        Color iconCol = (act || isAlert) ? Color.White : theme.TextPrimary;
+                            : (isGreen
+                                ? Color.FromArgb(255, 48, 209, 88)
+                                : (act ? Color.FromArgb(255, 10, 132, 255) : Color.FromArgb(38, 255, 255, 255)));
+                        Color iconCol = (act || isAlert || isGreen) ? Color.White : theme.TextPrimary;
 
                         r.FillRoundedRect(bRect, 15.0f, cardCol);
                         r.FillCircle(bRect.X + 20.0f, bRect.Y + 20.0f, 12.5f, circleCol);
@@ -3777,7 +3785,15 @@ namespace OpenPixel.UI
             float deepHov = EaseHover(state, "mem-deep", r.IsHovered(deepBtn, state.PointerDipX, state.PointerDipY));
             r.FillRoundedRect(deepBtn, 10.0f, Color.FromArgb((int)(28 + 22 * deepHov), theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
             r.DrawRoundedRect(deepBtn, 10.0f, Color.FromArgb(52, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
-            r.DrawTextStr(snap.IsElevated ? "Deep" : "Deep 🛡", deepBtn, 9.0f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+            if (!snap.IsElevated)
+            {
+                r.DrawLucideIcon("shield", deepBtn.X + 16.0f, deepBtn.Y + deepBtn.Height * 0.5f, 11.5f, theme.Accent, 1.6f);
+                r.DrawTextStr("Deep", new RectangleF(deepBtn.X + 24.0f, deepBtn.Y, deepBtn.Width - 26.0f, deepBtn.Height), 9.0f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+            }
+            else
+            {
+                r.DrawTextStr("Deep", deepBtn, 9.0f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+            }
             r.AddHitRegion("mem-deep", deepBtn, () =>
             {
                 MemoryOptimizerService.DeepCleanElevatedAsync();
@@ -3793,8 +3809,8 @@ namespace OpenPixel.UI
             r.DrawRoundedRect(autoBtn, 8.0f, autoOn
                 ? Color.FromArgb(110, 52, 211, 122)
                 : Color.FromArgb(30, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
-            r.DrawTextStr("Keep RAM low constantly", new RectangleF(autoBtn.X + 10.0f, autoBtn.Y, autoBtn.Width - 46.0f, autoBtn.Height), 8.5f, true, theme.TextPrimary);
-            r.DrawTextStr(autoOn ? "ON" : "OFF", new RectangleF(autoBtn.Right - 36.0f, autoBtn.Y, 28.0f, autoBtn.Height), 8.4f, true,
+            r.DrawTextStr("Keep RAM low", new RectangleF(autoBtn.X + 10.0f, autoBtn.Y, autoBtn.Width - 48.0f, autoBtn.Height), 8.5f, true, theme.TextPrimary);
+            r.DrawTextStr(autoOn ? "ON" : "OFF", new RectangleF(autoBtn.Right - 40.0f, autoBtn.Y, 32.0f, autoBtn.Height), 8.4f, true,
                 autoOn ? Color.FromArgb(255, 72, 224, 138) : theme.TextMuted, hAlign: StringAlignment.Far);
             r.AddHitRegion("mem-auto", autoBtn, () =>
             {
@@ -3803,8 +3819,8 @@ namespace OpenPixel.UI
             });
 
             // ── Right column: Top RAM-Hungry Apps with 1-Click Per-App Trim ──
-            r.DrawTextStr("TOP MEMORY APPS", new RectangleF(rightX, bodyTop + 4.0f, rightW - 96.0f, 16.0f), 7.8f, true, theme.TextMuted);
-            r.DrawTextStr("Active app safe", new RectangleF(rightX + rightW - 96.0f, bodyTop + 4.0f, 96.0f, 16.0f), 7.6f, false, theme.TextFaint, hAlign: StringAlignment.Far);
+            r.DrawTextStr("TOP MEMORY APPS", new RectangleF(rightX, bodyTop + 4.0f, rightW - 92.0f, 16.0f), 7.8f, true, theme.TextMuted);
+            r.DrawTextStr("Active safe", new RectangleF(rightX + rightW - 92.0f, bodyTop + 4.0f, 92.0f, 16.0f), 7.6f, false, theme.TextFaint, hAlign: StringAlignment.Far);
 
             float rowY = bodyTop + 24.0f;
             float rowH = 38.0f;
@@ -3840,6 +3856,57 @@ namespace OpenPixel.UI
             // Subtle capability footer
             r.DrawTextStr("Working Sets · Standby · Modified · File Cache · Combine",
                 new RectangleF(rightX, bodyTop + 144.0f, rightW, 18.0f), 7.5f, false, theme.TextFaint, hAlign: StringAlignment.Center);
+
+            // ── Bottom Section: Safe Storage Optimizer (Temp, Crash Logs & Shader Cache Only) ──
+            float storTop = bodyTop + 162.0f;
+            r.DrawLine(bodyLeft, storTop - 5.0f, bodyLeft + bodyW, storTop - 5.0f,
+                Color.FromArgb(30, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
+
+            var stor = StorageOptimizerService.GetSnapshot(autoScanIfStale: true);
+            var storCard = new RectangleF(bodyLeft, storTop + 2.0f, bodyW, 72.0f);
+            r.FillRoundedRect(storCard, 12.0f, Color.FromArgb(18, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+            r.DrawRoundedRect(storCard, 12.0f, Color.FromArgb(26, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
+
+            float storBtnAreaW = 148.0f;
+            float storInfoX = storCard.X + 12.0f;
+            float storInfoW = Math.Max(140.0f, storCard.Width - storBtnAreaW - 22.0f);
+
+            string driveFreeStr = stor.DriveTotalBytes > 0
+                ? $"  ·  {MemoryOptimizerService.FormatBytes(stor.DriveFreeBytes)} free"
+                : "";
+            r.DrawTextStr($"Storage Optimizer{driveFreeStr}", new RectangleF(storInfoX, storCard.Y + 9.0f, storInfoW, 18.0f),
+                9.8f, true, theme.TextPrimary);
+
+            string storStatus = !string.IsNullOrEmpty(stor.StatusText)
+                ? stor.StatusText
+                : "Ready to scan temporary files";
+            Color storStatusCol = stor.LastFreedBytes > 0 && !stor.IsScanning && !stor.IsCleaning
+                ? Color.FromArgb(255, 72, 224, 138)
+                : (stor.ReclaimableBytes > 100 * 1024 * 1024 ? Color.FromArgb(255, 255, 196, 68) : theme.TextMuted);
+            r.DrawTextStr(storStatus, new RectangleF(storInfoX, storCard.Y + 29.0f, storInfoW, 16.0f),
+                8.5f, true, storStatusCol);
+
+            r.DrawTextStr("Temp, crash logs & shader cache only · Cookies & files safe",
+                new RectangleF(storInfoX, storCard.Y + 49.0f, storInfoW, 15.0f), 7.6f, false, theme.TextFaint);
+
+            // Right-side Scan + Clean buttons
+            float storBtnY = storCard.Y + 22.0f;
+            var scanBtn = new RectangleF(storCard.Right - storBtnAreaW - 10.0f, storBtnY, 58.0f, 32.0f);
+            float scanHov = EaseHover(state, "stor-scan", r.IsHovered(scanBtn, state.PointerDipX, state.PointerDipY));
+            r.FillRoundedRect(scanBtn, 9.0f, Color.FromArgb((int)(26 + 22 * scanHov), theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+            r.DrawRoundedRect(scanBtn, 9.0f, Color.FromArgb(46, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
+            r.DrawTextStr(stor.IsScanning ? "..." : "Scan", scanBtn, 8.8f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+            r.AddHitRegion("stor-scan", scanBtn, () => StorageOptimizerService.ScanAsync());
+
+            var storCleanBtn = new RectangleF(scanBtn.Right + 6.0f, storBtnY, 84.0f, 32.0f);
+            float scHov = EaseHover(state, "stor-clean", r.IsHovered(storCleanBtn, state.PointerDipX, state.PointerDipY));
+            Color scBase = Color.FromArgb(255, 48, 209, 88);
+            Color scBg = stor.IsCleaning
+                ? Color.FromArgb(120, scBase.R, scBase.G, scBase.B)
+                : LerpCol(scBase, Color.White, scHov * 0.16f);
+            r.FillRoundedRect(storCleanBtn, 9.0f, scBg);
+            r.DrawTextStr(stor.IsCleaning ? "Cleaning..." : "Clean Temp", storCleanBtn, 8.8f, true, Color.FromArgb(255, 10, 22, 14), hAlign: StringAlignment.Center);
+            r.AddHitRegion("stor-clean", storCleanBtn, () => StorageOptimizerService.CleanAsync());
         }
 
         // The shelf's tiles are illustrations at 58x58: a photo with its horizon, a
@@ -4098,9 +4165,23 @@ namespace OpenPixel.UI
                 _ => WidgetType.DayClock
             };
 
-            // Clicking any island widget tile pins/unpins it on the desktop (registered before inner buttons so controls still win)
+            // Dedicated top-right desktop-pin toggle button (so clicking inside Calendar/Focus/Todo/etc.
+            // interacts with the widget instead of accidentally removing your desktop widget!)
             if (onToggleDesktopWidget != null)
-                r.AddHitRegion($"island-wtile-{widgetId}", t, () => onToggleDesktopWidget(mappedType));
+            {
+                var pinBtn = new RectangleF(t.Right - 24.0f, t.Y + 6.0f, 18.0f, 18.0f);
+                float pinHov = EaseHover(state, $"island-wpin-{widgetId}", r.IsHovered(pinBtn, state.PointerDipX, state.PointerDipY));
+                bool isPinned = AuxiliaryWindows.HasDesktopWidget(mappedType);
+                if (pinHov > 0.01f || isPinned)
+                {
+                    r.FillRoundedRect(pinBtn, 6.0f, isPinned
+                        ? Color.FromArgb((int)(48 + 30 * pinHov), theme.Accent.R, theme.Accent.G, theme.Accent.B)
+                        : Color.FromArgb((int)(24 * pinHov), theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+                }
+                r.DrawLucideIcon("pin", pinBtn.X + 9.0f, pinBtn.Y + 9.0f, 9.5f,
+                    isPinned ? theme.Accent : Color.FromArgb((int)(120 + 115 * pinHov), theme.TextMuted.R, theme.TextMuted.G, theme.TextMuted.B), 1.5f);
+                r.AddHitRegion($"island-wpin-{widgetId}", pinBtn, () => onToggleDesktopWidget(mappedType));
+            }
 
             switch (widgetId)
             {

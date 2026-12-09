@@ -8,6 +8,8 @@ using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 using OpenPixel.Core;
 using OpenPixel.Rendering;
 using OpenPixel.Services;
@@ -69,11 +71,25 @@ namespace OpenPixel.UI
             }
         }
 
+        private static readonly Dictionary<WidgetType, WidgetPinRecord> _lastWidgetLayout = new();
+
+        public static bool HasDesktopWidget(WidgetType type) => _widgets.Exists(w => !w.IsDisposed && w.WidgetType == type);
+
         public static void ToggleDesktopWidget(GlobalAppState state, WidgetType type)
         {
             DesktopWidgetForm existing = _widgets.Find(w => w.WidgetType == type);
             if (existing != null)
             {
+                // Remember exact position, scale, style & per-widget color so re-enabling restores its spot!
+                _lastWidgetLayout[type] = new WidgetPinRecord
+                {
+                    Type = (int)type,
+                    X = existing.ScreenX,
+                    Y = existing.ScreenY,
+                    ScalePercent = existing.ScalePercent,
+                    StyleMode = existing.StyleMode,
+                    CustomAccentArgb = existing.CustomColorArgb != 0 ? existing.CustomColorArgb : existing.CustomAccent.ToArgb()
+                };
                 _widgets.Remove(existing);
                 existing.Close();
                 existing.Dispose();
@@ -82,7 +98,21 @@ namespace OpenPixel.UI
                 return;
             }
 
-            var form = new DesktopWidgetForm(state, type, 48 + _widgets.Count * 40, 96 + _widgets.Count * 30);
+            int x = 48 + _widgets.Count * 40;
+            int y = 96 + _widgets.Count * 30;
+            WidgetPinRecord saved = _lastWidgetLayout.TryGetValue(type, out var rec) ? rec : null;
+            if (saved != null)
+            {
+                x = saved.X;
+                y = saved.Y;
+            }
+
+            var form = new DesktopWidgetForm(state, type, x, y);
+            if (saved != null)
+            {
+                if (saved.StyleMode != 0) form.StyleMode = saved.StyleMode;
+                if (saved.ScalePercent != 100 && saved.ScalePercent >= 50) form.ApplyScale(saved.ScalePercent, keepTopLeft: true);
+            }
             _widgets.Add(form);
             form.Show();
             form.AttachAndRender();
@@ -90,9 +120,10 @@ namespace OpenPixel.UI
             state.Settings.PinnedWidgets.Add(new WidgetPinRecord
             {
                 Type = (int)type,
-                X = form.Left,
-                Y = form.Top,
-                ScalePercent = form.ScalePercent
+                X = form.ScreenX,
+                Y = form.ScreenY,
+                ScalePercent = form.ScalePercent,
+                StyleMode = form.StyleMode
             });
             ConfigManager.SaveAtomic(state);
         }
@@ -353,25 +384,118 @@ namespace OpenPixel.UI
             }
         }
 
+        public static void ClearPerWidgetColorOverrides()
+        {
+            foreach (DesktopWidgetForm w in _widgets)
+            {
+                if (!w.IsDisposed)
+                {
+                    w.CustomColorArgb = 0;
+                    w.ForceRenderNow();
+                }
+            }
+        }
+
+        private static Process _wallpaperProc;
+        private static string _wallpaperProcPath = "";
+        private static readonly object _wallpaperLock = new();
+
         public static void UpdateLiveVideoWallpaper(GlobalAppState state)
         {
             if (state.Settings.LiveVideoWallpaperEnabled)
             {
                 string path = state.Settings.LiveVideoWallpaperPath ?? "";
-                if (_wallpaperForm == null || _wallpaperForm.IsDisposed)
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+                lock (_wallpaperLock)
                 {
-                    _wallpaperForm = new LiveVideoWallpaperForm(state);
-                    _wallpaperForm.Show();
+                    if (_wallpaperProc != null && !_wallpaperProc.HasExited &&
+                        string.Equals(_wallpaperProcPath, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
                 }
-                _wallpaperForm.UpdateSource(path);
-                _wallpaperForm.StepAndRenderFrame();
+                StopLiveVideoWallpaper();
+
+                // Launch Live Video Wallpaper as a completely separate "OpenPlayer" process in Task Manager
+                // ("OpenPlayer.exe --wallpaper <parentPid> <path>") so you can inspect its exact CPU/RAM independently!
+                try
+                {
+                    string exe = Environment.ProcessPath;
+                    if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                    {
+                        // Place OpenPlayer.exe right next to OpenPixel.exe so it shares OpenPixel.dll & WebView2 DLLs
+                        // in dev builds AND works identically in single-file release builds!
+                        string exeDir = Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory;
+                        string playerExe = Path.Combine(exeDir, "OpenPlayer.exe");
+                        try
+                        {
+                            var srcInfo = new FileInfo(exe);
+                            var dstInfo = File.Exists(playerExe) ? new FileInfo(playerExe) : null;
+                            if (dstInfo == null || dstInfo.Length != srcInfo.Length || dstInfo.LastWriteTimeUtc != srcInfo.LastWriteTimeUtc)
+                            {
+                                File.Copy(exe, playerExe, overwrite: true);
+                            }
+                        }
+                        catch
+                        {
+                            // If exeDir is read-only (e.g. Program Files), fall back to launching exe directly
+                            playerExe = exe;
+                        }
+
+                        var psi = new ProcessStartInfo(playerExe)
+                        {
+                            UseShellExecute = false,
+                            CreateNoWindow = false,
+                            WorkingDirectory = exeDir
+                        };
+                        psi.ArgumentList.Add("--wallpaper");
+                        psi.ArgumentList.Add(Environment.ProcessId.ToString());
+                        psi.ArgumentList.Add(path);
+                        Process proc = Process.Start(psi);
+                        lock (_wallpaperLock)
+                        {
+                            _wallpaperProc = proc;
+                            _wallpaperProcPath = path;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ConfigManager.LogDiagnostic("live-wallpaper spawn failed: " + ex.Message);
+                }
             }
-            else if (_wallpaperForm != null && !_wallpaperForm.IsDisposed)
+            else
             {
-                _wallpaperForm.Close();
-                _wallpaperForm.Dispose();
-                _wallpaperForm = null;
+                StopLiveVideoWallpaper();
             }
+        }
+
+        public static void StopLiveVideoWallpaper()
+        {
+            Process proc;
+            lock (_wallpaperLock)
+            {
+                proc = _wallpaperProc;
+                _wallpaperProc = null;
+                _wallpaperProcPath = "";
+            }
+            if (proc != null)
+            {
+                try
+                {
+                    if (!proc.HasExited) proc.Kill();
+                    proc.Dispose();
+                }
+                catch { }
+            }
+            DesktopLayer.RestoreStaticWallpaper();
+            try
+            {
+                string frameFile = Path.Combine(ConfigManager.GetAppDataDirectory(), "live_wallpaper_frame.jpg");
+                if (File.Exists(frameFile)) File.Delete(frameFile);
+            }
+            catch { }
+            SkiaLiquidGlass.InvalidateWallpaperCache();
         }
 
         public static void HideWindowsNativeTaskbar()
@@ -486,7 +610,7 @@ namespace OpenPixel.UI
         {
             foreach (DesktopWidgetForm w in _widgets) { try { w.Close(); w.Dispose(); } catch { } }
             _widgets.Clear();
-            try { _wallpaperForm?.Close(); _wallpaperForm?.Dispose(); } catch { }
+            StopLiveVideoWallpaper();
             try { _taskbarForm?.Close(); _taskbarForm?.Dispose(); } catch { }
             try { _lyricsDrawer?.Close(); _lyricsDrawer?.Dispose(); } catch { }
             try { _chatDrawer?.Close(); _chatDrawer?.Dispose(); } catch { }
@@ -501,34 +625,47 @@ namespace OpenPixel.UI
     }
 
     // ========================================================================
-    // Live video wallpaper
+    // Live video wallpaper — WebView2 Hardware Direct3D11 / DirectComposition
+    // (Same GPU swapchain architecture Lively Wallpaper uses on Windows 11 24H2+
+    //  so DWM composites live video reliably inside Progman behind desktop icons!)
     // ========================================================================
     public sealed class LiveVideoWallpaperForm : Form
     {
-        [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int val, int size);
 
         private readonly GlobalAppState _state;
-        private readonly VideoWallpaperDecoder _decoder = new();
-        private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
+        private readonly WebView2 _webView;
+        private readonly System.Windows.Forms.Timer _timer = new() { Interval = 150 };
         private string _path = "";
-        private float _phase;
-        private long _lastPaintMs;
-        private long _pausedSinceMs;
-        private bool _decoderReleasedForIdle;
+        private string _loadedPath = "";
         private Rectangle _lastAttachedScreen;
+        private bool _webReady;
+        private bool _webInitStarted;
         private bool _paused;
+        private bool _lastSentPaused;
 
         public LiveVideoWallpaperForm(GlobalAppState state)
         {
             _state = state;
+            Text = "OpenPlayer";
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
+            BackColor = Color.Black;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
-            DoubleBuffered = true;
             Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             Bounds = new Rectangle(scr.Left, scr.Top, scr.Width, scr.Height);
+
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = Color.Black,
+                Enabled = false // strictly click-through to desktop icons
+            };
+            Controls.Add(_webView);
+
             _timer.Tick += (_, _) => StepAndRenderFrame();
             _timer.Start();
         }
@@ -538,25 +675,18 @@ namespace OpenPixel.UI
             get
             {
                 var cp = base.CreateParams;
-                // Non-layered TOOLWINDOW|NOACTIVATE (click-through handled via WM_NCHITTEST HTTRANSPARENT):
-                // renders reliably inside WorkerW on Windows 10 & Windows 11 (23H2/24H2/25H2)
-                // AND stays visible in screenshots, OBS, Discord, and Liquid Glass captures!
-                cp.ExStyle |= 0x00000080 | 0x08000000;
+                // Non-layered WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE:
+                // Chromium WebView2 creates its own native Direct3D11/DirectComposition visual!
+                cp.ExStyle |= 0x00000020 | 0x00000080 | 0x08000000;
                 return cp;
             }
         }
 
         protected override bool ShowWithoutActivation => true;
 
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            DesktopLayer.Attach(Handle, asWallpaper: true);
-        }
-
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x0084) // WM_NCHITTEST -> HTTRANSPARENT so clicks always pass through to desktop icons
+            if (m.Msg == 0x0084) // WM_NCHITTEST -> HTTRANSPARENT so desktop icons stay 100% clickable
             {
                 m.Result = new IntPtr(-1);
                 return;
@@ -572,25 +702,134 @@ namespace OpenPixel.UI
             base.WndProc(ref m);
         }
 
+        private async void EnsureWebViewInitializedAsync()
+        {
+            if (_webInitStarted || IsDisposed) return;
+            _webInitStarted = true;
+            try
+            {
+                string dataFolder = Path.Combine(ConfigManager.GetAppDataDirectory(), "WebView2Wallpaper");
+                Directory.CreateDirectory(dataFolder);
+                // Lean Chromium flags: hardware GPU video decode only, no background networking/extensions/sync/audio
+                var opts = new CoreWebView2EnvironmentOptions(
+                    "--autoplay-policy=no-user-gesture-required " +
+                    "--disable-features=PreloadMediaEngagementData,MediaEngagementBypassAutoplayPolicies,Translate,OptimizationHints,MediaRouter " +
+                    "--disable-extensions --disable-background-networking --disable-sync --disable-default-apps " +
+                    "--disable-component-update --renderer-process-limit=1 --mute-audio");
+                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, dataFolder, opts);
+                if (IsDisposed) return;
+                await _webView.EnsureCoreWebView2Async(env);
+                if (IsDisposed || _webView.CoreWebView2 == null) return;
+
+                _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+                _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                _webView.CoreWebView2.Settings.IsZoomControlEnabled = false;
+                _webView.CoreWebView2.IsMuted = true;
+                try { _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; } catch { }
+                _webView.CoreWebView2.WebMessageReceived += OnLiveFrameMessage;
+                _webReady = true;
+                ConfigManager.LogDiagnostic("live-wallpaper WebView2 DirectComposition ready");
+
+                if (!string.IsNullOrEmpty(_path))
+                    LoadVideoIntoWebView(_path);
+            }
+            catch (Exception ex)
+            {
+                ConfigManager.LogDiagnostic("live-wallpaper WebView2 init failed: " + ex.Message);
+            }
+        }
+
         public void UpdateSource(string path)
         {
             path ??= "";
-            if (path == _path) return;
             _path = path;
+            if (!_webInitStarted && IsHandleCreated)
+                EnsureWebViewInitializedAsync();
+            if (_webReady && !string.Equals(_loadedPath, _path, StringComparison.OrdinalIgnoreCase))
+                LoadVideoIntoWebView(_path);
+        }
 
-            if (path.Length > 0 && File.Exists(path))
+        private void LoadVideoIntoWebView(string path)
+        {
+            if (!_webReady || _webView.CoreWebView2 == null || IsDisposed) return;
+            _loadedPath = path;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
-                _decoder.Start(path);
+                _webView.CoreWebView2.NavigateToString("<html><body style='margin:0;background:#000'></body></html>");
+                return;
             }
-            else
+            try
             {
-                _decoder.Stop();
+                string dir = Path.GetDirectoryName(path) ?? "";
+                string file = Path.GetFileName(path);
+                _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                    "openpixel.wallpaper", dir, CoreWebView2HostResourceAccessKind.Allow);
+
+                string url = "https://openpixel.wallpaper/" + Uri.EscapeDataString(file);
+                var s = _state.Settings;
+                float hue = ((s.WallpaperHue % 360.0f) + 360.0f) % 360.0f;
+                float sat = Math.Clamp(s.WallpaperSaturation, 0.0f, 200.0f);
+                float bright = Math.Clamp(s.WallpaperBrightness, 20.0f, 200.0f);
+                float contrast = Math.Clamp(s.WallpaperContrast, 20.0f, 200.0f);
+                string filter = $"hue-rotate({hue:F0}deg) saturate({sat:F0}%) brightness({bright:F0}%) contrast({contrast:F0}%)";
+
+                // Dual-video ping-pong buffer: standby video sits pre-decoded at t=0 in GPU VRAM and
+                // crossfades seamlessly 0.14s before the active video ends -> 100% gapless infinite loop!
+                string html =
+                    "<!DOCTYPE html><html><head><style>" +
+                    "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;}" +
+                    $"video{{position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;display:block;filter:{filter};transition:opacity 90ms linear;}}" +
+                    "#v1{z-index:2;opacity:1;}#v2{z-index:1;opacity:0;}" +
+                    "</style></head><body>" +
+                    $"<video id='v1' src='{url}' autoplay muted playsinline preload='auto'></video>" +
+                    $"<video id='v2' src='{url}' muted playsinline preload='auto'></video>" +
+                    "<script>" +
+                    "let a=document.getElementById('v1'),b=document.getElementById('v2'),paused=false,swapping=false;" +
+                    "a.muted=true;b.muted=true;a.play().catch(()=>{});" +
+                    "function tick(){" +
+                    "  if(!paused&&!swapping&&a.duration&&isFinite(a.duration)&&a.duration>0.5&&a.currentTime>=a.duration-0.14){" +
+                    "    swapping=true;b.currentTime=0;b.play().catch(()=>{});" +
+                    "    b.style.zIndex='3';b.style.opacity='1';" +
+                    "    const prev=a;a=b;b=prev;" +
+                    "    setTimeout(()=>{b.style.zIndex='1';b.style.opacity='0';b.pause();b.currentTime=0;a.style.zIndex='2';swapping=false;},110);" +
+                    "  }" +
+                    "  requestAnimationFrame(tick);" +
+                    "}" +
+                    "requestAnimationFrame(tick);" +
+                    "window.__opSetPaused=function(p){paused=!!p;if(paused){a.pause();b.pause();}else{a.play().catch(()=>{});}};" +
+                    "const cv=document.createElement('canvas');cv.width=480;cv.height=270;const cx=cv.getContext('2d');" +
+                    "function snap(){try{if(!paused&&a.readyState>=2){cx.filter=getComputedStyle(a).filter||'none';cx.drawImage(a,0,0,480,270);const d=cv.toDataURL('image/jpeg',0.68);if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage(d);}}catch(e){}}" +
+                    "setTimeout(snap,450);setInterval(snap,1200);" +
+                    "</script></body></html>";
+
+                _webView.CoreWebView2.NavigateToString(html);
+                ConfigManager.LogDiagnostic($"live-wallpaper WebView2 playing: {file}");
             }
+            catch (Exception ex)
+            {
+                ConfigManager.LogDiagnostic("live-wallpaper WebView2 load error: " + ex.Message);
+            }
+        }
+
+        private void OnLiveFrameMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                string msg = e.TryGetWebMessageAsString();
+                if (string.IsNullOrEmpty(msg) || !msg.StartsWith("data:image/jpeg;base64,", StringComparison.Ordinal)) return;
+                byte[] jpg = Convert.FromBase64String(msg.Substring("data:image/jpeg;base64,".Length));
+                string dir = ConfigManager.GetAppDataDirectory();
+                string tmp = Path.Combine(dir, "live_wallpaper_frame.tmp");
+                string dst = Path.Combine(dir, "live_wallpaper_frame.jpg");
+                File.WriteAllBytes(tmp, jpg);
+                File.Move(tmp, dst, overwrite: true);
+            }
+            catch { }
         }
 
         public bool TryGetAverageColor(out Color color)
         {
-            if (_decoder.HasVideo && _decoder.TryGetAverageColor(out color)) return true;
             color = Color.Black;
             return false;
         }
@@ -605,19 +844,54 @@ namespace OpenPixel.UI
 
         private bool IsCoveredByMaximizedWindow()
         {
-            IntPtr fg = Win32Layered.GetForegroundWindow();
-            if (fg == IntPtr.Zero) return false;
-            Win32Layered.GetWindowThreadProcessId(fg, out uint pid);
-            if (pid == (uint)Environment.ProcessId) return false;
-            if (!IsZoomed(fg)) return false;
-            return true;
+            try
+            {
+                Rectangle wallMon = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+                long monArea = (long)Math.Max(1, wallMon.Width) * Math.Max(1, wallMon.Height);
+                uint ownPid = (uint)Environment.ProcessId;
+                IntPtr cur = GetTopWindow(IntPtr.Zero);
+                int guard = 0;
+                while (cur != IntPtr.Zero && ++guard < 60)
+                {
+                    if (Win32Layered.IsWindowVisible(cur) && !IsIconic(cur))
+                    {
+                        bool cloaked = DwmGetWindowAttribute(cur, 14, out int cVal, sizeof(int)) == 0 && cVal != 0;
+                        if (!cloaked)
+                        {
+                            Win32Layered.GetWindowThreadProcessId(cur, out uint pid);
+                            if (pid != ownPid && pid != 0)
+                            {
+                                var cls = new System.Text.StringBuilder(64);
+                                Win32Layered.GetClassNameW(cur, cls, cls.Capacity);
+                                string cn = cls.ToString();
+                                if (!cn.Equals("Progman", StringComparison.OrdinalIgnoreCase) &&
+                                    !cn.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) &&
+                                    !cn.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) &&
+                                    !cn.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) &&
+                                    !cn.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (Win32Layered.GetWindowRect(cur, out var wr))
+                                    {
+                                        var r = Rectangle.FromLTRB(wr.left, wr.top, wr.right, wr.bottom);
+                                        var inter = Rectangle.Intersect(wallMon, r);
+                                        if (inter.Width > 0 && inter.Height > 0 &&
+                                            (long)inter.Width * inter.Height >= (long)(monArea * 0.90))
+                                            return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cur = Win32Layered.GetWindow(cur, 2);
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static long _externalCheckMs;
         private static bool _externalRunning;
 
-        // Lively / Wallpaper Engine own the desktop layer themselves; running ours
-        // on top of them would flicker between the two renderers.
         private static bool ExternalWallpaperToolRunning()
         {
             if (Environment.TickCount64 - _externalCheckMs < 10000) return _externalRunning;
@@ -634,44 +908,11 @@ namespace OpenPixel.UI
             return _externalRunning;
         }
 
-        private long _lastVideoSeq = -1;
-
         public void StepAndRenderFrame()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            long now = Environment.TickCount64;
-            int minInterval = _paused ? 400 : 20;
-            if (now - _lastPaintMs < minInterval) return;
-            _lastPaintMs = now;
+            if (!_webInitStarted) EnsureWebViewInitializedAsync();
 
-            _paused = ShouldPause();
-            if (_paused)
-            {
-                _decoder.Pause();
-                if (_pausedSinceMs == 0) _pausedSinceMs = now;
-                else if (!_decoderReleasedForIdle && now - _pausedSinceMs > 60000 && _path.Length > 0)
-                {
-                    _decoderReleasedForIdle = true;
-                    _decoder.Stop();
-                    MemoryTrimmer.RequestTrim();
-                }
-            }
-            else
-            {
-                _pausedSinceMs = 0;
-                if (_decoderReleasedForIdle && _path.Length > 0 && File.Exists(_path))
-                {
-                    _decoderReleasedForIdle = false;
-                    _decoder.Start(_path);
-                }
-                _decoder.Resume();
-            }
-
-            if (_state.IsFullscreenGameActive)
-            {
-                if (Visible) Hide();
-                return;
-            }
             Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             if (!Visible)
             {
@@ -684,111 +925,19 @@ namespace OpenPixel.UI
                 DesktopLayer.Attach(Handle, asWallpaper: true);
                 _lastAttachedScreen = scr;
             }
-            long seq = _decoder.FrameSequence;
-            if (!_decoder.HasVideo || seq != _lastVideoSeq)
+
+            _paused = ShouldPause();
+            if (_webReady && _webView.CoreWebView2 != null && _paused != _lastSentPaused)
             {
-                _lastVideoSeq = seq;
-                Invalidate();
+                _lastSentPaused = _paused;
+                try
+                {
+                    _ = _webView.CoreWebView2.ExecuteScriptAsync(_paused
+                        ? "window.__opSetPaused && window.__opSetPaused(true);"
+                        : "window.__opSetPaused && window.__opSetPaused(false);");
+                }
+                catch { }
             }
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e) { }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            bool drewFrame = _decoder.HasVideo &&
-                             _decoder.DrawFrame(g, new Rectangle(0, 0, Width, Height), BuildColorMatrix());
-            if (!drewFrame)
-            {
-                DrawFallbackGradient(g, Environment.TickCount64);
-            }
-            else
-            {
-                DrawHueTint(g);
-            }
-        }
-
-        private void DrawFallbackGradient(Graphics g, long now)
-        {
-            _phase += 0.08f;
-            float hueShift = _state.Settings.WallpaperHue;
-            int r1 = Math.Clamp((int)(16 + 14 * MathF.Sin(_phase + hueShift)), 6, 60);
-            int g1 = Math.Clamp((int)(24 + 20 * MathF.Cos(_phase * 0.7f)), 8, 80);
-            int b1 = Math.Clamp((int)(42 + 26 * MathF.Sin(_phase * 0.5f)), 16, 110);
-            int r2 = Math.Clamp((int)(38 + 20 * MathF.Cos(_phase * 0.9f)), 12, 90);
-            int g2 = Math.Clamp((int)(14 + 12 * MathF.Sin(_phase * 1.1f)), 6, 60);
-            int b2 = Math.Clamp((int)(52 + 24 * MathF.Cos(_phase * 0.6f)), 20, 110);
-
-            using (var grad = new LinearGradientBrush(
-                new PointF(0, 0), new PointF(Width, Height),
-                Color.FromArgb(255, r1, g1, b1),
-                Color.FromArgb(255, r2, g2, b2)))
-            {
-                g.FillRectangle(grad, 0, 0, Width, Height);
-            }
-
-            for (int i = 0; i < 4; ++i)
-            {
-                float ox = Width * (0.2f + 0.2f * i) + MathF.Sin(_phase * 1.3f + i) * 45.0f;
-                float oy = Height * 0.5f + MathF.Cos(_phase * 0.9f + i * 1.7f) * 35.0f;
-                float rad = 55.0f + i * 12.0f;
-                using var orbBr = new SolidBrush(Color.FromArgb(26, 94, 210, 255));
-                g.FillEllipse(orbBr, ox - rad, oy - rad, rad * 2.0f, rad * 2.0f);
-            }
-        }
-
-        // Brightness / contrast / saturation run as a single GDI+ colour matrix
-        // while the frame is blitted, so adjusting them costs no extra pass.
-        private ColorMatrix BuildColorMatrix()
-        {
-            AppSettings s = _state.Settings;
-            float sat = Math.Clamp(s.WallpaperSaturation, 0.0f, 200.0f) / 100.0f;
-            float bright = Math.Clamp(s.WallpaperBrightness, 20.0f, 200.0f) / 100.0f;
-            float contrast = Math.Clamp(s.WallpaperContrast, 20.0f, 200.0f) / 100.0f;
-            if (Math.Abs(sat - 1.0f) < 0.01f && Math.Abs(bright - 1.0f) < 0.01f && Math.Abs(contrast - 1.0f) < 0.01f)
-                return null;
-
-            float scale = bright * contrast;
-            float translate = 0.5f * (1.0f - contrast) * bright;
-            const float lr = 0.213f, lg = 0.715f, lb = 0.072f;
-            float inv = 1.0f - sat;
-
-            return new ColorMatrix(new[]
-            {
-                new[] { (lr * inv + sat) * scale, lr * inv * scale, lr * inv * scale, 0.0f, 0.0f },
-                new[] { lg * inv * scale, (lg * inv + sat) * scale, lg * inv * scale, 0.0f, 0.0f },
-                new[] { lb * inv * scale, lb * inv * scale, (lb * inv + sat) * scale, 0.0f, 0.0f },
-                new[] { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f },
-                new[] { translate, translate, translate, 0.0f, 1.0f }
-            });
-        }
-
-        // Hue is a translucent wash on top of the corrected frame: it shifts the
-        // perceived colour without a per-pixel pass on every decoded frame.
-        private void DrawHueTint(Graphics g)
-        {
-            float hue = ((_state.Settings.WallpaperHue % 360.0f) + 360.0f) % 360.0f;
-            if (hue < 1.0f) return;
-            Color tint = HsvToRgb(hue, 0.85f, 1.0f);
-            using var brush = new SolidBrush(Color.FromArgb(26, tint));
-            g.FillRectangle(brush, 0, 0, Width, Height);
-        }
-
-        private static Color HsvToRgb(float hueDegrees, float saturation, float value)
-        {
-            float c = value * saturation;
-            float h = hueDegrees / 60.0f;
-            float x = c * (1.0f - Math.Abs(h % 2.0f - 1.0f));
-            float m = value - c;
-            float r, g, b;
-            if (h < 1.0f) { r = c; g = x; b = 0; }
-            else if (h < 2.0f) { r = x; g = c; b = 0; }
-            else if (h < 3.0f) { r = 0; g = c; b = x; }
-            else if (h < 4.0f) { r = 0; g = x; b = c; }
-            else if (h < 5.0f) { r = x; g = 0; b = c; }
-            else { r = c; g = 0; b = x; }
-            return Color.FromArgb(255, (int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255));
         }
 
         protected override void Dispose(bool disposing)
@@ -798,7 +947,8 @@ namespace OpenPixel.UI
                 _timer.Stop();
                 _timer.Dispose();
                 try { if (IsHandleCreated) DesktopLayer.Detach(Handle); } catch { }
-                _decoder.Dispose();
+                DesktopLayer.RestoreStaticWallpaper();
+                try { _webView?.Dispose(); } catch { }
             }
             base.Dispose(disposing);
         }
@@ -860,6 +1010,8 @@ namespace OpenPixel.UI
         private bool _dragHoverShowDesktop;
         private StartMenuForm _startMenu;
         private TaskbarHoverPopupForm _hoverPopup;
+        private TrayOverflowPopupForm _trayOverflowPopup;
+        private int _chevronScreenX;
         private string _lastHoverKey = "";
         private bool _trayExpanded;
         private long _lastAnimMs;
@@ -1397,10 +1549,13 @@ namespace OpenPixel.UI
             }
 
             var chevron = new RectangleF(cursor, cy - 12, 22, 24);
+            _chevronScreenX = Left + (int)(chevron.X + chevron.Width * 0.5f);
             float chevHov = Animate("tb-chev", _renderer.IsHovered(chevron, _mouseX, _mouseY) ? 1.0f : 0.0f);
-            if (chevHov > 0.01f) _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(34 * chevHov), 255, 255, 255));
-            _hoverZones.Add((chevron, _trayExpanded ? "Hide extra tray icons" : "Show hidden icons", null));
-            _renderer.DrawTextStr(_trayExpanded ? "\u203A" : "\u2039", chevron, 15.0f, true, theme.TextMuted, hAlign: StringAlignment.Center);
+            if (chevHov > 0.01f || _trayExpanded)
+                _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(_trayExpanded ? 46 : 34 * chevHov), 255, 255, 255));
+            _hoverZones.Add((chevron, _trayExpanded ? "Hide hidden icons" : "Show hidden icons", null));
+            _renderer.DrawLucideIcon(_trayExpanded ? "chevron-down" : "chevron-up", chevron.X + chevron.Width * 0.5f, cy, 13.5f,
+                _trayExpanded ? theme.TextPrimary : theme.TextMuted, 1.85f);
             _renderer.AddHitRegion("tb-overflow", chevron, ToggleTrayOverflow);
             cursor += 24;
 
@@ -1489,24 +1644,33 @@ namespace OpenPixel.UI
 
         private void ToggleTrayOverflow()
         {
-            _trayExpanded = !_trayExpanded;
-            RenderNow();
-            if (_trayExpanded)
+            if (_trayExpanded && _trayOverflowPopup != null && _trayOverflowPopup.Visible)
             {
-                try
-                {
-                    IntPtr overflow = Win32Layered.FindWindowW("NotifyIconOverflowWindow", null);
-                    if (overflow != IntPtr.Zero)
-                    {
-                        Rectangle monitor = TargetMonitor().Bounds;
-                        Win32Layered.SetWindowPos(overflow, new IntPtr(-1), monitor.Right - 340,
-                            monitor.Bottom - BarHeight - BottomMargin - 260, 0, 0, 0x0001 | 0x0002);
-                        Win32Layered.ShowWindow(overflow, 4);
-                        SetForegroundWindow(overflow);
-                    }
-                }
-                catch { }
+                _trayOverflowPopup.HidePopup();
+                return;
             }
+
+            _trayExpanded = true;
+            RenderNow();
+
+            try
+            {
+                if (_trayOverflowPopup == null || _trayOverflowPopup.IsDisposed)
+                {
+                    _trayOverflowPopup = new TrayOverflowPopupForm(_state, () =>
+                    {
+                        if (_trayExpanded)
+                        {
+                            _trayExpanded = false;
+                            if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(RenderNow));
+                        }
+                    });
+                }
+                Rectangle monitor = TargetMonitor().Bounds;
+                int anchorX = _chevronScreenX > 0 ? _chevronScreenX : (Left + Width - 180);
+                _trayOverflowPopup.ShowAt(anchorX, Top, monitor);
+            }
+            catch { }
         }
 
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);

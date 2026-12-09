@@ -184,8 +184,11 @@ namespace OpenPixel.Core
         public long TodayOutput { get; set; }
         public long WeekInput { get; set; }
         public long WeekOutput { get; set; }
+        public long AllTimeInput { get; set; }
+        public long AllTimeOutput { get; set; }
         public double TodayCostUsd { get; set; }
         public double WeekCostUsd { get; set; }
+        public double AllTimeCostUsd { get; set; }
         public string Error { get; set; } = "";
         public string OpenRouterBalance { get; set; } = "";
         public string FreebuffBalance { get; set; } = "";

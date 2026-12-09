@@ -464,11 +464,10 @@ namespace OpenPixel.Services
                     }
                 }
 
-                if (CoreAudioInterop.TryGetDefaultEndpointState(isCapture: true, out _, out _, out bool micMuted))
+                if (CoreAudioInterop.TryGetEffectiveMicMuted(out bool micMuted))
                 {
-                    // Guard against Windows reporting a stale/secondary capture endpoint as muted while
-                    // live audio is actively coming through the user's real microphone!
-                    if (micMuted && CoreAudioInterop.TryGetCapturePeakLevel() > 0.015f)
+                    // If any live audio peak is detected on capture, mic is definitely live (not muted).
+                    if (micMuted && CoreAudioInterop.TryGetCapturePeakLevel() > 0.01f)
                         micMuted = false;
                     lock (state.SyncRoot)
                     {
@@ -6102,6 +6101,51 @@ namespace OpenPixel.Services
             if (_enumerator != null) return _enumerator;
             Type t = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
             return t != null ? (IMMDeviceEnumerator)Activator.CreateInstance(t) : null;
+        }
+
+        /// <summary>
+        /// Checks BOTH default Console (0) and Communications (2) capture endpoints.
+        /// Reports muted ONLY when every checked default capture endpoint is muted —
+        /// preventing false "Muted" badges when an unused webcam/virtual mic is muted
+        /// while the user's active microphone is live.
+        /// </summary>
+        public static bool TryGetEffectiveMicMuted(out bool muted)
+        {
+            muted = false;
+            try
+            {
+                var enumerator = GetOrCreateEnumerator();
+                if (enumerator == null) return false;
+
+                bool foundAny = false;
+                bool anyUnmuted = false;
+                int[] roles = { 0, 2 }; // eConsole (Default Device) & eCommunications (Default Comm Device)
+                foreach (int role in roles)
+                {
+                    if (enumerator.GetDefaultAudioEndpoint(1, role, out IMMDevice dev) == 0 && dev != null)
+                    {
+                        try
+                        {
+                            Guid iid = IID_IAudioEndpointVolume;
+                            if (dev.Activate(ref iid, 23, IntPtr.Zero, out object obj) == 0 && obj is IAudioEndpointVolume epVol)
+                            {
+                                try
+                                {
+                                    epVol.GetMute(out bool epMuted);
+                                    foundAny = true;
+                                    if (!epMuted) anyUnmuted = true;
+                                }
+                                finally { Marshal.ReleaseComObject(epVol); }
+                            }
+                        }
+                        finally { Marshal.ReleaseComObject(dev); }
+                    }
+                }
+                if (!foundAny) return false;
+                muted = !anyUnmuted;
+                return true;
+            }
+            catch { return false; }
         }
 
         public static bool TryGetDefaultEndpointState(bool isCapture, out string deviceId, out float scalar, out bool muted)

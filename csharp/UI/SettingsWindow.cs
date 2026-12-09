@@ -197,8 +197,8 @@ namespace OpenPixel.UI
             catch { }
             _uiScale = Math.Min(UiScaleBase * dpi, 4.0f);
 
-            int w = Math.Min(Math.Max((int)(1000 * dpi), 720), (int)(work.Width * 0.94f));
-            int h = Math.Min(Math.Max((int)(740 * dpi), 540), (int)(work.Height * 0.92f));
+            int w = Math.Min(Math.Max((int)(860 * dpi), 680), (int)(work.Width * 0.90f));
+            int h = Math.Min(Math.Max((int)(620 * dpi), 500), (int)(work.Height * 0.88f));
             Bounds = new Rectangle(work.Left + (work.Width - w) / 2, work.Top + (work.Height - h) / 2, w, h);
         }
 
@@ -214,22 +214,36 @@ namespace OpenPixel.UI
 
         private bool _swallowing = false;
         private Rectangle _normalBounds = Rectangle.Empty;
+        private readonly List<(PanelId Pid, RectangleF GripRect, RectangleF RowRect, int OrderPos, string Name, string Sub)> _moduleDragSlots = new();
+        private PanelId? _dragModulePid;
+        private float _dragModuleOffsetY;
+        private float _dragModuleCurY;
+        private float _dragModuleTargetY;
+        private string _dragModuleName = "";
+        private string _dragModuleSub = "";
 
         public void DismissWithSwallow()
         {
             FlushPendingSave();
             _langDropdownOpen = false;
-            _swallowing = false;
             _draggingTitlebar = false;
             _draggingWheel = false;
             _draggingValBar = false;
+            _dragModulePid = null;
+            Cursor = Cursors.Default;
             _renderer.ClearActiveDrag();
             if (Capture) Capture = false;
-            if (Visible)
+            if (!Visible) return;
+            if (!_swallowing && Width >= 600 && Height >= 400) _normalBounds = Bounds;
+            if (_state.Settings.ReduceMotion)
             {
-                if (Width >= 600 && Height >= 400) _normalBounds = Bounds;
+                _swallowing = false;
                 Hide();
+                return;
             }
+            _swallowing = true;
+            _lastAnimMs = Environment.TickCount64;
+            if (!_animTimer.Enabled) _animTimer.Start();
         }
 
         public void ToggleVisibility()
@@ -241,13 +255,31 @@ namespace OpenPixel.UI
                 _draggingTitlebar = false;
                 _draggingWheel = false;
                 _draggingValBar = false;
+                _dragModulePid = null;
+                Cursor = Cursors.Default;
                 _renderer.ClearActiveDrag();
                 if (!_normalBounds.IsEmpty && _normalBounds.Width >= 600 && _normalBounds.Height >= 400)
                     Bounds = _normalBounds;
-                _windowReveal = 1.0f;
-                _lastAnimMs = 0;
+                else if (Width >= 600 && Height >= 400)
+                    _normalBounds = Bounds;
+
+                if (_state.Settings.ReduceMotion)
+                {
+                    _windowReveal = 1.0f;
+                    _contentFade = 1.0f;
+                }
+                else
+                {
+                    _windowReveal = 0.0f;
+                    _contentFade = 0.0f;
+                    if (!_normalBounds.IsEmpty)
+                        Location = new Point(_normalBounds.Left, _normalBounds.Top + 14);
+                }
+                _bgCacheBounds = Rectangle.Empty;
+                _lastAnimMs = Environment.TickCount64;
                 Show();
                 Activate();
+                if (!_animTimer.Enabled) _animTimer.Start();
                 RenderNow();
             }
         }
@@ -258,6 +290,12 @@ namespace OpenPixel.UI
             _draggingTitlebar = false;
             _draggingWheel = false;
             _draggingValBar = false;
+            if (_dragModulePid.HasValue)
+            {
+                _dragModulePid = null;
+                Cursor = Cursors.Default;
+                RequestRender();
+            }
             _renderer.ClearActiveDrag();
         }
 
@@ -541,30 +579,56 @@ namespace OpenPixel.UI
 
             bool moved = false;
 
-            float nav = Approach(_navY, _navTargetY, dt, 15.0f);
+            float nav = Approach(_navY, _navTargetY, dt, 11.5f);
             if (MathF.Abs(nav - _navTargetY) > 0.15f) moved = true; else nav = _navTargetY;
             _navY = nav;
 
-            float reveal = Approach(_windowReveal, 1.0f, dt, 13.0f);
-            if (MathF.Abs(reveal - 1.0f) > 0.004f) moved = true; else reveal = 1.0f;
+            float revealTarget = _swallowing ? 0.0f : 1.0f;
+            float revealRate = _swallowing ? 14.5f : 9.5f;
+            float reveal = Approach(_windowReveal, revealTarget, dt, revealRate);
+            if (MathF.Abs(reveal - revealTarget) > 0.012f) moved = true;
+            else reveal = revealTarget;
             _windowReveal = reveal;
+
+            if (!_normalBounds.IsEmpty && !_draggingTitlebar)
+            {
+                float inv = 1.0f - Math.Clamp(_windowReveal, 0.0f, 1.0f);
+                int slideY = _normalBounds.Top + (int)MathF.Round(inv * inv * 14.0f);
+                if (Top != slideY) Location = new Point(_normalBounds.Left, slideY);
+            }
+
+            if (_swallowing && _windowReveal <= 0.015f)
+            {
+                _swallowing = false;
+                if (!_normalBounds.IsEmpty) Bounds = _normalBounds;
+                Hide();
+                return;
+            }
 
             if (_contentFade < 1.0f)
             {
-                _contentFade = Math.Min(1.0f, _contentFade + dt * 5.0f);
+                _contentFade = Math.Min(1.0f, _contentFade + dt * 3.8f);
                 moved = true;
             }
 
-            float scroll = Approach(_scrollShown, _scrollTarget, dt, 17.0f);
+            if (_dragModulePid.HasValue)
+            {
+                float nextDragY = Approach(_dragModuleCurY, _dragModuleTargetY, dt, 18.0f);
+                if (MathF.Abs(nextDragY - _dragModuleTargetY) > 0.2f) moved = true;
+                else nextDragY = _dragModuleTargetY;
+                _dragModuleCurY = nextDragY;
+            }
+
+            float scroll = Approach(_scrollShown, _scrollTarget, dt, 13.0f);
             if (MathF.Abs(scroll - _scrollTarget) > 0.15f) moved = true; else scroll = _scrollTarget;
             _scrollShown = scroll;
 
             float barFadeTarget = _maxScroll > 1.0f && _scrollShown > 0.5f ? 1.0f : 0.35f;
-            _scrollBarFade = Approach(_scrollBarFade, barFadeTarget, dt, 10.0f);
+            _scrollBarFade = Approach(_scrollBarFade, barFadeTarget, dt, 9.0f);
 
-            moved |= EaseMap(_toggleValue, _toggleTarget, dt, 16.0f);
-            moved |= EaseMap(_segValue, _segTarget, dt, 18.0f);
-            moved |= EaseMap(_hoverValue, _hoverTarget, dt, 14.0f);
+            moved |= EaseMap(_toggleValue, _toggleTarget, dt, 11.5f);
+            moved |= EaseMap(_segValue, _segTarget, dt, 12.5f);
+            moved |= EaseMap(_hoverValue, _hoverTarget, dt, 12.0f);
 
             // Browser-style caret blink (~530ms cycle) without excessive repaints
             if (_searchFocused && now - _lastSearchPaintMs >= 260)
@@ -708,15 +772,15 @@ namespace OpenPixel.UI
                 Color outerEdge = s.Theme == SurfaceTheme.CandyGlass
                     ? Color.FromArgb(145, 255, 158, 207)
                     : (theme.IsLight ? Color.FromArgb(255, 210, 210, 214) : Color.FromArgb(255, 34, 34, 38));
-                bool useBlurBg = !_swallowing && (s.Theme == SurfaceTheme.LiquidGlass || s.Theme == SurfaceTheme.CandyGlass || s.Theme == SurfaceTheme.Acrylic);
-                bool activelyScrolling = MathF.Abs(_scrollShown - _scrollTarget) > 0.4f || _draggingTitlebar || _draggingWheel || _draggingValBar;
+                bool animatingWindow = _swallowing || _windowReveal < 0.99f || _dragModulePid.HasValue;
+                bool useBlurBg = !animatingWindow && (s.Theme == SurfaceTheme.LiquidGlass || s.Theme == SurfaceTheme.CandyGlass || s.Theme == SurfaceTheme.Acrylic);
+                bool activelyScrolling = MathF.Abs(_scrollShown - _scrollTarget) > 0.4f || _draggingTitlebar || _draggingWheel || _draggingValBar || animatingWindow;
                 float effectiveBlur = MathF.Max(16.0f, s.GlassBlurRadius);
                 long bgNow = Environment.TickCount64;
-                bool bgCacheValid = !_swallowing &&
-                                    _bgCacheBitmap != null &&
+                bool bgCacheValid = _bgCacheBitmap != null &&
                                     _bgCacheBitmap.Width == Width &&
                                     _bgCacheBitmap.Height == Height &&
-                                    (_draggingTitlebar || _bgCacheBounds == Bounds) &&
+                                    (_draggingTitlebar || animatingWindow || _bgCacheBounds == Bounds) &&
                                     _bgCacheTheme == s.Theme &&
                                     MathF.Abs(_bgCacheBlur - effectiveBlur) < 0.25f &&
                                     MathF.Abs(_bgCacheScale - _uiScale) < 0.001f &&
@@ -898,7 +962,7 @@ namespace OpenPixel.UI
                         _state.ActiveSettingsCat = capCat;
                         _scrollTarget = 0.0f;
                         _scrollShown = 0.0f;
-                        _contentFade = 1.0f;
+                        _contentFade = _state.Settings.ReduceMotion ? 1.0f : 0.0f;
                         _lastAnimMs = Environment.TickCount64;
                         _animTimer.Start();
                         RenderNow();
@@ -1176,7 +1240,7 @@ namespace OpenPixel.UI
                     case SettingsCategory.Island:
                     {
                         Section("PLACEMENT", paneX, ref py, contentTheme);
-                        float placementH = CardHeight(SegH, SegH, ToggleRowH, SliderH, ToggleRowH, ToggleRowH);
+                        float placementH = CardHeight(SegH, SegH, ToggleRowH, SliderH, SliderH, ToggleRowH, ToggleRowH);
                         Card(py, placementH, paneX, paneW, cardBg, hairline);
                         float cy = py + 14.0f;
                         Segmented("Edge", "Top centre or a side edge", paneX + 16, ref cy, paneW - 32,
@@ -1194,6 +1258,9 @@ namespace OpenPixel.UI
                         Slider("Hover open delay", $"{s.HoverOpenDelaySec:F2}s", paneX + 16, ref cy, paneW - 32,
                             s.HoverOpenDelaySec / 1.5f, "hoverdelay", contentTheme,
                             n => { s.HoverOpenDelaySec = Math.Clamp(MathF.Round(n * 15.0f) / 10.0f, 0.0f, 1.5f); NotifyChanged(); });
+                        Slider("Tab scroll speed", $"{s.TabScrollSpeed:F2}x", paneX + 16, ref cy, paneW - 32,
+                            Math.Clamp((s.TabScrollSpeed - 0.25f) / 1.75f, 0.0f, 1.0f), "tabscrollspeed", contentTheme,
+                            n => { s.TabScrollSpeed = Math.Clamp(MathF.Round((0.25f + n * 1.75f) * 20.0f) / 20.0f, 0.25f, 2.0f); NotifyChanged(); });
                         ToggleRow("Show song title in the closed island", "Track name between cover and bars", paneX + 16, ref cy, paneW - 32,
                             s.ShowSongTitleInClosedPill, "songtitle", contentTheme,
                             () => { s.ShowSongTitleInClosedPill = !s.ShowSongTitleInClosedPill; NotifyChanged(); });
@@ -1266,6 +1333,8 @@ namespace OpenPixel.UI
                         foreach (var pid in AppSettings.AllConfigurablePanels)
                             if (modLookup.ContainsKey(pid) && !orderedPids.Contains(pid)) orderedPids.Add(pid);
 
+                        _moduleDragSlots.Clear();
+
                         for (int mi = 0; mi < orderedPids.Count; mi++)
                         {
                             PanelId capPid = orderedPids[mi];
@@ -1273,70 +1342,130 @@ namespace OpenPixel.UI
                             int orderPos = s.PanelOrder.IndexOf(capPid);
                             bool on = orderPos >= 0;
                             float rowH = 52.0f;
+                            var rowRect = new RectangleF(paneX, py, paneW, rowH);
+                            var gripRect = new RectangleF(paneX, py + 8.0f, 24.0f, rowH - 16.0f);
+
+                            if (on)
+                            {
+                                _moduleDragSlots.Add((capPid, gripRect, rowRect, orderPos, info.Name, info.Sub));
+                            }
 
                             if (IsRowVisible(py, rowH + 8.0f))
                             {
-                                var rowRect = new RectangleF(paneX, py, paneW, rowH);
-                                float hover = GetHover($"ftog-mod-{capPid}", _renderer.IsHovered(rowRect, _mouseX, _mouseY));
-                                float rightPad = on ? 126.0f : 74.0f;
-                                _renderer.DrawTextStr(info.Name, new RectangleF(paneX, py + 6, paneW - rightPad, 20), 11.2f, true, Color.FromArgb(255, 245, 245, 247));
-                                _renderer.DrawTextStr(info.Sub, new RectangleF(paneX, py + 28, paneW - rightPad, 18), 9.3f, false, Color.FromArgb(255, 152, 152, 158));
+                                bool isBeingDragged = _dragModulePid.HasValue && _dragModulePid.Value == capPid;
+                                float hover = GetHover($"ftog-mod-{capPid}", !isBeingDragged && _renderer.IsHovered(rowRect, _mouseX, _mouseY));
 
-                                if (on)
+                                if (isBeingDragged)
                                 {
-                                    // Up / Down reorder buttons for enabled modules
-                                    var upBtn = new RectangleF(paneX + paneW - 114.0f, py + 13.0f, 26.0f, 24.0f);
-                                    var dnBtn = new RectangleF(paneX + paneW - 84.0f, py + 13.0f, 26.0f, 24.0f);
-                                    bool canUp = orderPos > 0;
-                                    bool canDn = orderPos < s.PanelOrder.Count - 1;
-                                    _renderer.FillRoundedRect(upBtn, 6, Color.FromArgb(canUp ? 28 : 12, 255, 255, 255));
-                                    _renderer.DrawTextStr("↑", upBtn, 10.5f, true, Color.FromArgb(canUp ? 235 : 80, 255, 255, 255), hAlign: StringAlignment.Center);
-                                    _renderer.FillRoundedRect(dnBtn, 6, Color.FromArgb(canDn ? 28 : 12, 255, 255, 255));
-                                    _renderer.DrawTextStr("↓", dnBtn, 10.5f, true, Color.FromArgb(canDn ? 235 : 80, 255, 255, 255), hAlign: StringAlignment.Center);
-                                    if (ControlVisible(upBtn) && canUp)
-                                    {
-                                        int pos = orderPos;
-                                        _renderer.AddHitRegion($"mod-up-{capPid}", upBtn, () =>
-                                        {
-                                            (s.PanelOrder[pos - 1], s.PanelOrder[pos]) = (s.PanelOrder[pos], s.PanelOrder[pos - 1]);
-                                            NotifyChanged();
-                                        });
-                                    }
-                                    if (ControlVisible(dnBtn) && canDn)
-                                    {
-                                        int pos = orderPos;
-                                        _renderer.AddHitRegion($"mod-dn-{capPid}", dnBtn, () =>
-                                        {
-                                            (s.PanelOrder[pos + 1], s.PanelOrder[pos]) = (s.PanelOrder[pos], s.PanelOrder[pos + 1]);
-                                            NotifyChanged();
-                                        });
-                                    }
+                                    // Subtle drop-slot placeholder while the user drags this module smoothly
+                                    _renderer.FillRoundedRect(new RectangleF(paneX, py + 2.0f, paneW, rowH - 4.0f), 10.0f,
+                                        Color.FromArgb(18, theme.Accent.R, theme.Accent.G, theme.Accent.B));
+                                    _renderer.DrawRoundedRect(new RectangleF(paneX, py + 2.0f, paneW, rowH - 4.0f), 10.0f,
+                                        Color.FromArgb(72, theme.Accent.R, theme.Accent.G, theme.Accent.B), 1.0f);
                                 }
-
-                                const float swW = 46.0f, swH = 26.0f;
-                                var swRect = new RectangleF(paneX + paneW - swW, py + 12.0f, swW, swH);
-                                DrawSwitch(swRect.X, swRect.Y, swW, swH, GetToggle($"mod-{capPid}", on), hover, contentTheme, true);
-                                if (ControlVisible(swRect))
+                                else
                                 {
-                                    _renderer.AddHitRegion($"mod-tog-{capPid}", swRect, () =>
+                                    if (hover > 0.01f)
+                                        _renderer.FillRoundedRect(new RectangleF(paneX - 4.0f, py + 2.0f, paneW + 8.0f, rowH - 4.0f), 9.0f,
+                                            Color.FromArgb((int)(14 * hover), 255, 255, 255));
+
+                                    // 6-dot drag grip handle (⋮⋮) for picking up & reordering enabled modules
+                                    float textLeft = paneX;
+                                    if (on)
                                     {
-                                        if (s.PanelOrder.Contains(capPid))
+                                        bool gripHov = _renderer.IsHovered(gripRect, _mouseX, _mouseY);
+                                        Color dotCol = Color.FromArgb(gripHov ? 230 : (int)(110 + 75 * hover), 255, 255, 255);
+                                        float gx0 = paneX + 6.0f;
+                                        float gy0 = py + rowH * 0.5f - 6.0f;
+                                        for (int dr = 0; dr < 3; ++dr)
                                         {
-                                            s.PanelOrder.RemoveAll(p => p == capPid);
-                                            if (_state.ActivePanel == capPid && s.PanelOrder.Count > 0)
-                                                _state.SelectPanel(s.PanelOrder[0]);
+                                            for (int dc = 0; dc < 2; ++dc)
+                                            {
+                                                _renderer.FillCircle(gx0 + dc * 5.2f, gy0 + dr * 5.5f, 1.35f, dotCol);
+                                            }
                                         }
-                                        else
+                                        textLeft = paneX + 24.0f;
+                                    }
+
+                                    float rightPad = (on ? 126.0f : 74.0f) + (textLeft - paneX);
+                                    _renderer.DrawTextStr(info.Name, new RectangleF(textLeft, py + 6, paneW - rightPad, 20), 11.2f, true, Color.FromArgb(255, 245, 245, 247));
+                                    _renderer.DrawTextStr(info.Sub, new RectangleF(textLeft, py + 28, paneW - rightPad, 18), 9.3f, false, Color.FromArgb(255, 152, 152, 158));
+
+                                    if (on)
+                                    {
+                                        // Up / Down reorder buttons for enabled modules
+                                        var upBtn = new RectangleF(paneX + paneW - 114.0f, py + 13.0f, 26.0f, 24.0f);
+                                        var dnBtn = new RectangleF(paneX + paneW - 84.0f, py + 13.0f, 26.0f, 24.0f);
+                                        bool canUp = orderPos > 0;
+                                        bool canDn = orderPos < s.PanelOrder.Count - 1;
+                                        _renderer.FillRoundedRect(upBtn, 6, Color.FromArgb(canUp ? 28 : 12, 255, 255, 255));
+                                        _renderer.DrawTextStr("↑", upBtn, 10.5f, true, Color.FromArgb(canUp ? 235 : 80, 255, 255, 255), hAlign: StringAlignment.Center);
+                                        _renderer.FillRoundedRect(dnBtn, 6, Color.FromArgb(canDn ? 28 : 12, 255, 255, 255));
+                                        _renderer.DrawTextStr("↓", dnBtn, 10.5f, true, Color.FromArgb(canDn ? 235 : 80, 255, 255, 255), hAlign: StringAlignment.Center);
+                                        if (ControlVisible(upBtn) && canUp)
                                         {
-                                            s.PanelOrder.Add(capPid);
+                                            int pos = orderPos;
+                                            _renderer.AddHitRegion($"mod-up-{capPid}", upBtn, () =>
+                                            {
+                                                (s.PanelOrder[pos - 1], s.PanelOrder[pos]) = (s.PanelOrder[pos], s.PanelOrder[pos - 1]);
+                                                NotifyChanged();
+                                            });
                                         }
-                                        _toggleTarget[$"mod-{capPid}"] = s.PanelOrder.Contains(capPid) ? 1.0f : 0.0f;
-                                        NotifyChanged();
-                                    });
+                                        if (ControlVisible(dnBtn) && canDn)
+                                        {
+                                            int pos = orderPos;
+                                            _renderer.AddHitRegion($"mod-dn-{capPid}", dnBtn, () =>
+                                            {
+                                                (s.PanelOrder[pos + 1], s.PanelOrder[pos]) = (s.PanelOrder[pos], s.PanelOrder[pos + 1]);
+                                                NotifyChanged();
+                                            });
+                                        }
+                                    }
+
+                                    const float swW = 46.0f, swH = 26.0f;
+                                    var swRect = new RectangleF(paneX + paneW - swW, py + 12.0f, swW, swH);
+                                    DrawSwitch(swRect.X, swRect.Y, swW, swH, GetToggle($"mod-{capPid}", on), hover, contentTheme, true);
+                                    if (ControlVisible(swRect))
+                                    {
+                                        _renderer.AddHitRegion($"mod-tog-{capPid}", swRect, () =>
+                                        {
+                                            if (s.PanelOrder.Contains(capPid))
+                                            {
+                                                s.PanelOrder.RemoveAll(p => p == capPid);
+                                                if (_state.ActivePanel == capPid && s.PanelOrder.Count > 0)
+                                                    _state.SelectPanel(s.PanelOrder[0]);
+                                            }
+                                            else
+                                            {
+                                                s.PanelOrder.Add(capPid);
+                                            }
+                                            _toggleTarget[$"mod-{capPid}"] = s.PanelOrder.Contains(capPid) ? 1.0f : 0.0f;
+                                            NotifyChanged();
+                                        });
+                                    }
                                 }
                                 _renderer.DrawLine(paneX, py + rowH, paneX + paneW, py + rowH, Color.FromArgb(255, 30, 30, 32), 1.0f);
                             }
                             py += rowH + 8.0f;
+                        }
+
+                        // Render the picked-up module floating smoothly over the list with elevated glass highlight
+                        if (_dragModulePid.HasValue)
+                        {
+                            var floatRect = new RectangleF(paneX - 4.0f, _dragModuleCurY, paneW + 8.0f, 52.0f);
+                            _renderer.FillRoundedRect(new RectangleF(floatRect.X + 2.0f, floatRect.Y + 4.0f, floatRect.Width, floatRect.Height), 11.0f,
+                                Color.FromArgb(95, 0, 0, 0));
+                            _renderer.FillRoundedRect(floatRect, 11.0f, Color.FromArgb(242, 26, 28, 34));
+                            _renderer.DrawRoundedRect(floatRect, 11.0f, Color.FromArgb(165, theme.Accent.R, theme.Accent.G, theme.Accent.B), 1.25f);
+                            float gx0 = floatRect.X + 10.0f;
+                            float gy0 = floatRect.Y + 20.0f;
+                            for (int dr = 0; dr < 3; ++dr)
+                                for (int dc = 0; dc < 2; ++dc)
+                                    _renderer.FillCircle(gx0 + dc * 5.2f, gy0 + dr * 5.5f, 1.45f, theme.Accent);
+                            _renderer.DrawTextStr(_dragModuleName, new RectangleF(floatRect.X + 28.0f, floatRect.Y + 6.0f, floatRect.Width - 100.0f, 20.0f),
+                                11.4f, true, Color.White);
+                            _renderer.DrawTextStr(_dragModuleSub, new RectangleF(floatRect.X + 28.0f, floatRect.Y + 28.0f, floatRect.Width - 100.0f, 18.0f),
+                                9.3f, false, Color.FromArgb(255, 178, 182, 192));
                         }
                         SmallButton("Reset modules to defaults", paneX, py + 4.0f, 200.0f, contentTheme, () =>
                         {
@@ -2787,8 +2916,12 @@ namespace OpenPixel.UI
             s.IslandWidgets ??= new List<string> { "calendar", "focus", "weather", "stats" };
             (string Id, string Title, string Desc, WidgetType? DesktopType)[] cards =
             {
-                ("dayclock",    "Custom date",   "Spaced weekday, date and time on desktop or island.", WidgetType.DayClock),
-                ("nowplaying",  "Now Playing",   "Album art, song name, artist and play/pause matching your theme or song gradient.", WidgetType.NowPlaying),
+                ("dayclock",     "Custom date",    "Spaced weekday, date and time on desktop or island.", WidgetType.DayClock),
+                ("minimalclock", "Minimal clock",  "Pure frameless floating clock on your wallpaper — zero buttons or box.", WidgetType.MinimalClock),
+                ("vinylplayer",  "Vinyl player",   "Spinning vinyl disc with album label and glass playback controls.", WidgetType.VinylPlayer),
+                ("albumcard",    "Album cover",    "Square full-bleed album artwork card with bottom playback scrim.", WidgetType.AlbumCard),
+                ("lyricscard",   "Live lyrics",    "Translucent floating synced lyrics card with track header & progress bar.", WidgetType.LyricsCard),
+                ("nowplaying",   "Now Playing",    "Album art, song name, artist and play/pause matching your theme or song gradient.", WidgetType.NowPlaying),
                 ("analogclock", "Analog clock",  "Smooth sweeping analog clock with live moving hands.", WidgetType.AnalogClock),
                 ("flipclock",   "Flip clock",    "Retro split-flap digital clock cards with live seconds.", WidgetType.FlipClock),
                 ("netspeed",    "Net speed",     "Live download and upload bandwidth with sparkline.", WidgetType.NetSpeed),
@@ -3125,6 +3258,7 @@ namespace OpenPixel.UI
             int argb = col.ToArgb();
             _wheelSyncArgb = argb;
             _state.Settings.DayClockAccentColorArgb = argb;
+            AuxiliaryWindows.ClearPerWidgetColorOverrides();
             AuxiliaryWindows.ApplyDayClockSettings(_state);
             NotifyChanged();
         }
@@ -3511,6 +3645,29 @@ namespace OpenPixel.UI
                     return;
                 }
             }
+            if (e.Button == MouseButtons.Left && _state.ActiveSettingsCat == SettingsCategory.Island)
+            {
+                // Pick up an enabled Notch Module by its 6-dot grip handle (or row body outside buttons)
+                foreach (var slot in _moduleDragSlots)
+                {
+                    var dragZone = new RectangleF(slot.RowRect.X, slot.RowRect.Y, slot.RowRect.Width - 124.0f, slot.RowRect.Height);
+                    if (dragZone.Contains(lx, ly))
+                    {
+                        _dragModulePid = slot.Pid;
+                        _dragModuleOffsetY = ly - slot.RowRect.Y;
+                        _dragModuleCurY = slot.RowRect.Y;
+                        _dragModuleTargetY = slot.RowRect.Y;
+                        _dragModuleName = slot.Name;
+                        _dragModuleSub = slot.Sub;
+                        Capture = true;
+                        Cursor = Cursors.SizeNS;
+                        _lastAnimMs = Environment.TickCount64;
+                        if (!_animTimer.Enabled) _animTimer.Start();
+                        RenderNow();
+                        return;
+                    }
+                }
+            }
             try { handled = _renderer.DispatchClick(lx, ly); }
             catch { /* never let a control action crash the window */ }
             if (handled)
@@ -3584,6 +3741,48 @@ namespace OpenPixel.UI
                 if (now - _lastHoverPaintMs >= 16) { _lastHoverPaintMs = now; RenderNow(); }
                 return;
             }
+            if (_dragModulePid.HasValue)
+            {
+                if ((e.Button & MouseButtons.Left) == 0 || (Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _dragModulePid = null;
+                    Cursor = Cursors.Default;
+                    if (Capture) Capture = false;
+                    NotifyChanged();
+                    RenderNow();
+                    return;
+                }
+                _dragModuleTargetY = ly - _dragModuleOffsetY;
+                float dragMidY = _dragModuleTargetY + 26.0f;
+                var order = _state.Settings.PanelOrder;
+                int curPos = order.IndexOf(_dragModulePid.Value);
+                if (curPos >= 0)
+                {
+                    int targetPos = curPos;
+                    foreach (var slot in _moduleDragSlots)
+                    {
+                        float slotMid = slot.RowRect.Y + slot.RowRect.Height * 0.5f;
+                        if (dragMidY < slotMid && slot.OrderPos < targetPos)
+                            targetPos = slot.OrderPos;
+                        else if (dragMidY > slotMid && slot.OrderPos > targetPos)
+                            targetPos = slot.OrderPos;
+                    }
+                    if (targetPos != curPos && targetPos >= 0 && targetPos < order.Count)
+                    {
+                        PanelId movedPid = order[curPos];
+                        order.RemoveAt(curPos);
+                        order.Insert(targetPos, movedPid);
+                        _onSettingsChanged?.Invoke();
+                    }
+                }
+                if (now - _lastHoverPaintMs >= 16)
+                {
+                    _lastHoverPaintMs = now;
+                    if (!_animTimer.Enabled) { _lastAnimMs = now; _animTimer.Start(); }
+                    RenderNow();
+                }
+                return;
+            }
             bool draggingControl = (e.Button & MouseButtons.Left) != 0;
             if (draggingControl)
             {
@@ -3616,12 +3815,21 @@ namespace OpenPixel.UI
             base.OnMouseUp(e);
             _renderer.ClearActiveDrag();
             bool wasDraggingTitle = _draggingTitlebar;
+            bool wasDraggingMod = _dragModulePid.HasValue;
             _draggingTitlebar = false;
             _draggingWheel = false;
             _draggingValBar = false;
+            _dragModulePid = null;
+            Cursor = Cursors.Default;
             Capture = false;
+            if (wasDraggingMod)
+            {
+                NotifyChanged();
+                RenderNow();
+            }
             if (wasDraggingTitle)
             {
+                if (Width >= 600 && Height >= 400) _normalBounds = Bounds;
                 _bgCacheBounds = Rectangle.Empty;
                 RequestRender();
             }

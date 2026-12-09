@@ -31,9 +31,12 @@ namespace OpenPixel.UI
         private const long WS_CHILD = 0x40000000L;
         private const long WS_POPUP = unchecked((long)0x80000000L);
         private const long WS_EX_LAYERED = 0x00080000L;
+        private const long WS_EX_TOOLWINDOW = 0x00000080L;
+        private const long WS_EX_NOACTIVATE = 0x08000000L;
         private const long WS_EX_NOREDIRECTIONBITMAP = 0x00200000L;
         private const uint LWA_ALPHA = 0x00000002;
         private const int SW_SHOWNOACTIVATE = 4;
+        private const int SW_SHOW = 5;
         private const uint SWP_FLAGS = 0x0013; // NOACTIVATE | NOMOVE | NOSIZE
         private static readonly IntPtr HWND_BOTTOM = new(1);
         private static readonly IntPtr HWND_TOP = new(0);
@@ -41,9 +44,17 @@ namespace OpenPixel.UI
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
+        [DllImport("user32.dll")]
+        private static extern bool ScreenToClient(IntPtr hWnd, ref Win32Layered.POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
         private static IntPtr _host = IntPtr.Zero;
         private static IntPtr _progman = IntPtr.Zero;
         private static IntPtr _wallpaperHwnd = IntPtr.Zero;
+        private static IntPtr _hiddenChildWorkerW = IntPtr.Zero;
+        public static System.Drawing.Point LastWallpaperClientOrigin { get; private set; } = System.Drawing.Point.Empty;
         private static readonly HashSet<IntPtr> _captureAffinityApplied = new();
         private static long _lastProbeMs;
 
@@ -186,7 +197,8 @@ namespace OpenPixel.UI
                 IntPtr progmanHost = Win32Layered.FindWindowW("Progman", null);
                 if (progmanHost == IntPtr.Zero) return false;
 
-                bool isRaisedDesktop = (Win32Layered.GetWindowLongPtr(progmanHost, GWL_EXSTYLE).ToInt64() & WS_EX_NOREDIRECTIONBITMAP) != 0;
+                long progmanEx = Win32Layered.GetWindowLongPtr(progmanHost, GWL_EXSTYLE).ToInt64();
+                bool hasNoRedirection = (progmanEx & WS_EX_NOREDIRECTIONBITMAP) != 0;
 
                 _ = Win32Layered.SendMessageTimeoutW(progmanHost, WM_SPAWN_WORKER, new UIntPtr(0x0D), new IntPtr(0x01),
                     SMTO_NORMAL, 1000, out _);
@@ -204,44 +216,67 @@ namespace OpenPixel.UI
                     return true;
                 }, IntPtr.Zero);
 
+                if (shellDefView == IntPtr.Zero)
+                    shellDefView = Win32Layered.FindWindowExW(progmanHost, IntPtr.Zero, "SHELLDLL_DefView", null);
+                IntPtr childWorkerW = Win32Layered.FindWindowExW(progmanHost, IntPtr.Zero, "WorkerW", null);
+
+                // Windows 11 24H2+: Progman has WS_EX_NOREDIRECTIONBITMAP and spawns WorkerW as a direct child of Progman.
+                bool isRaisedDesktop = hasNoRedirection || (childWorkerW != IntPtr.Zero && workerW == IntPtr.Zero);
+
                 var scr = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
 
                 if (isRaisedDesktop)
                 {
-                    if (shellDefView == IntPtr.Zero)
-                        shellDefView = Win32Layered.FindWindowExW(progmanHost, IntPtr.Zero, "SHELLDLL_DefView", null);
-                    IntPtr childWorkerW = Win32Layered.FindWindowExW(progmanHost, IntPtr.Zero, "WorkerW", null);
-
-                    // Must set WS_CHILD + WS_EX_LAYERED + alpha=255 BEFORE SetParent (Lively Wallpaper 24H2 fix)
+                    // WebView2 DirectComposition GPU swapchain host inside Windows 11 24H2+ Progman:
+                    // Must be WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN with NO WS_EX_LAYERED
+                    // so Chromium/DirectComposition presents its hardware D3D11 visual directly behind SHELLDLL_DefView!
+                    const long WS_VISIBLE = 0x10000000L;
+                    const long WS_CLIPSIBLINGS = 0x04000000L;
+                    const long WS_CLIPCHILDREN = 0x02000000L;
+                    const long WS_CAPTION = 0x00C00000L;
+                    const long WS_THICKFRAME = 0x00040000L;
+                    const long WS_EX_TRANSPARENT = 0x00000020L;
                     long style = Win32Layered.GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
-                    long childStyle = (style & ~WS_POPUP) | WS_CHILD;
+                    long childStyle = (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
                     if (childStyle != style)
                         Win32Layered.SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(childStyle));
 
                     long exStyle = Win32Layered.GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
-                    if ((exStyle & WS_EX_LAYERED) == 0)
-                        Win32Layered.SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(exStyle | WS_EX_LAYERED));
-                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                    long wantEx = (exStyle & ~WS_EX_LAYERED) | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                    if (wantEx != exStyle)
+                        Win32Layered.SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(wantEx));
 
                     if (Win32Layered.GetParent(hwnd) != progmanHost)
                         Win32Layered.SetParent(hwnd, progmanHost);
 
-                    int relX = 0, relY = 0;
-                    if (Win32Layered.GetWindowRect(progmanHost, out var progRect))
+                    // Convert screen coordinates into Progman's exact client coordinate space
+                    var pt = new Win32Layered.POINT { x = scr.Left, y = scr.Top };
+                    if (!ScreenToClient(progmanHost, ref pt))
                     {
-                        relX = scr.Left - progRect.left;
-                        relY = scr.Top - progRect.top;
+                        if (Win32Layered.GetWindowRect(progmanHost, out var progRect))
+                        {
+                            pt.x = scr.Left - progRect.left;
+                            pt.y = scr.Top - progRect.top;
+                        }
+                        else { pt.x = 0; pt.y = 0; }
                     }
+                    LastWallpaperClientOrigin = new System.Drawing.Point(pt.x, pt.y);
 
                     _wallpaperHwnd = hwnd;
+                    // Place directly below SHELLDLL_DefView (behind desktop icons)
                     IntPtr insertAfter = shellDefView != IntPtr.Zero ? shellDefView : HWND_TOP;
-                    Win32Layered.SetWindowPos(hwnd, insertAfter, relX, relY, scr.Width, scr.Height, 0x0010 | 0x0020 | 0x0040); // NOACTIVATE | FRAMECHANGED | SHOWWINDOW
+                    Win32Layered.SetWindowPos(hwnd, insertAfter, pt.x, pt.y, scr.Width, scr.Height, 0x0010 | 0x0020 | 0x0040); // NOACTIVATE | FRAMECHANGED | SHOWWINDOW
                     if (childWorkerW != IntPtr.Zero)
                     {
-                        // Critical 24H2 step (Lively EnsureWorkerWZOrder): keep child WorkerW behind our video!
+                        // Push static wallpaper child WorkerW behind our video AND hide it while video plays
+                        // so Windows 11 24H2's DirectComposition static wallpaper cannot cover the live video!
                         Win32Layered.SetWindowPos(childWorkerW, HWND_BOTTOM, 0, 0, 0, 0, SWP_FLAGS);
+                        Win32Layered.ShowWindow(childWorkerW, 0); // SW_HIDE (restored via RestoreStaticWallpaper)
+                        _hiddenChildWorkerW = childWorkerW;
                     }
-                    Win32Layered.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    Win32Layered.ShowWindow(hwnd, SW_SHOW);
+                    ConfigManager.LogDiagnostic(
+                        $"live-wallpaper attach (Win11 24H2+ raised): hProgman=0x{progmanHost:X} hShellView=0x{shellDefView:X} childWorkerW=0x{childWorkerW:X} noRedir={hasNoRedirection} client=({pt.x},{pt.y},{scr.Width}x{scr.Height})");
                     return true;
                 }
 
@@ -252,22 +287,41 @@ namespace OpenPixel.UI
                     Win32Layered.SetParent(hwnd, targetParent);
                 }
 
-                int cRelX = 0, cRelY = 0;
-                if (Win32Layered.GetWindowRect(targetParent, out var parentRect))
+                var cPt = new Win32Layered.POINT { x = scr.Left, y = scr.Top };
+                if (!ScreenToClient(targetParent, ref cPt))
                 {
-                    cRelX = scr.Left - parentRect.left;
-                    cRelY = scr.Top - parentRect.top;
+                    if (Win32Layered.GetWindowRect(targetParent, out var parentRect))
+                    {
+                        cPt.x = scr.Left - parentRect.left;
+                        cPt.y = scr.Top - parentRect.top;
+                    }
+                    else { cPt.x = 0; cPt.y = 0; }
                 }
 
                 _wallpaperHwnd = hwnd;
-                Win32Layered.SetWindowPos(hwnd, IntPtr.Zero, cRelX, cRelY, scr.Width, scr.Height, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
-                Win32Layered.ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                Win32Layered.SetWindowPos(hwnd, IntPtr.Zero, cPt.x, cPt.y, scr.Width, scr.Height, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW
+                Win32Layered.ShowWindow(hwnd, SW_SHOW);
+                ConfigManager.LogDiagnostic(
+                    $"live-wallpaper attach (classic): hProgman=0x{progmanHost:X} hShellView=0x{shellDefView:X} hWorkerW=0x{workerW:X} client=({cPt.x},{cPt.y},{scr.Width}x{scr.Height})");
                 return true;
             }
             catch
             {
                 return false;
             }
+        }
+
+        public static void RestoreStaticWallpaper()
+        {
+            try
+            {
+                if (_hiddenChildWorkerW != IntPtr.Zero && Win32Layered.IsWindow(_hiddenChildWorkerW))
+                {
+                    Win32Layered.ShowWindow(_hiddenChildWorkerW, SW_SHOW);
+                }
+                _hiddenChildWorkerW = IntPtr.Zero;
+            }
+            catch { }
         }
 
         // Brings a window back to the normal top-level layer (used when the

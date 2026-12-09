@@ -85,6 +85,7 @@ namespace OpenPixel.Core
         public int AccentColorArgb { get; set; } = 0;
         public MotionSpeed MotionSpeed { get; set; } = MotionSpeed.Normal;
         public float HoverOpenDelaySec { get; set; } = 0.15f;
+        public float TabScrollSpeed { get; set; } = 0.75f; // [0.25..2.0] controls notch top tab scroll-wheel speed
         public bool ReopenOnLastTab { get; set; } = true;
         public bool NotchAutoHide { get; set; } = true; // Collapse to the slim idle strip over apps; stay normal on desktop; hover to open.
         public float IdleNotchLengthPercent { get; set; } = 100.0f; // 0 = hidden until top-center hover, 100 = default length

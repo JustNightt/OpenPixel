@@ -44,6 +44,8 @@ namespace OpenPixel.UI
         public WidgetType WidgetType { get; }
         public int StyleMode { get; set; } = 0; // 0 glass, 1 dark, 2 light, 3 text only
         public Color CustomAccent { get; set; } = Color.FromArgb(255, 239, 237, 232);
+        // 0 = follow Settings global widget color; non-zero = per-widget color set via right-click "Choose colour..."
+        public int CustomColorArgb { get; set; } = 0;
         public int ScalePercent { get; private set; } = 100;
 
         private bool _isDragging;
@@ -109,15 +111,20 @@ namespace OpenPixel.UI
             _screenX = x;
             _screenY = y;
             Bounds = new Rectangle(x, y, BaseWidth(type), BaseHeight(type));
-            if (type == WidgetType.DayClock || type == WidgetType.AnalogClock || type == WidgetType.PlainWeather)
-                StyleMode = 3; // Float directly on wallpaper matching OpenPixel Day Clock/Analog/Plain Weather
+            if (type == WidgetType.DayClock || type == WidgetType.AnalogClock || type == WidgetType.PlainWeather || type == WidgetType.MinimalClock)
+                StyleMode = 3; // Float directly on wallpaper with zero box/clutter
             CustomAccent = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
             if (!previewOnly) UpdateStockWidget();
-            if (!previewOnly && type == WidgetType.AnalogClock)
+            if (!previewOnly && (type == WidgetType.AnalogClock || type == WidgetType.VinylPlayer))
             {
-                // Smooth 20fps sweeping second hand for the live Analog Clock widget
+                // Smooth 20fps sweeping second hand / spinning vinyl (vinyl only repaints while playing -> 0% idle CPU)
                 _analogSweepTimer = new System.Windows.Forms.Timer { Interval = 50 };
-                _analogSweepTimer.Tick += (_, _) => { if (!IsDisposed && Visible) RenderNow(); };
+                _analogSweepTimer.Tick += (_, _) =>
+                {
+                    if (IsDisposed || !Visible) return;
+                    if (type == WidgetType.VinylPlayer && !_state.Media.IsPlaying) return;
+                    RenderNow();
+                };
                 _analogSweepTimer.Start();
             }
         }
@@ -137,6 +144,10 @@ namespace OpenPixel.UI
             WidgetType.Countdown => 236,
             WidgetType.DailyQuote => 286,
             WidgetType.OnlineFriends => 296,
+            WidgetType.MinimalClock => 260,
+            WidgetType.VinylPlayer => 292,
+            WidgetType.AlbumCard => 196,
+            WidgetType.LyricsCard => 272,
             WidgetType.Batteries => 244,
             WidgetType.FocusTimer => 282,
             WidgetType.CustomTile => 228,
@@ -160,6 +171,10 @@ namespace OpenPixel.UI
             WidgetType.Countdown => 112,
             WidgetType.DailyQuote => 114,
             WidgetType.OnlineFriends => 196,
+            WidgetType.MinimalClock => 116,
+            WidgetType.VinylPlayer => 116,
+            WidgetType.AlbumCard => 196,
+            WidgetType.LyricsCard => 312,
             WidgetType.Batteries => 148,
             WidgetType.FocusTimer => 113,
             WidgetType.CustomTile => 122,
@@ -414,6 +429,10 @@ namespace OpenPixel.UI
                     case WidgetType.FocusTimer: DrawFocusTimer(ink, muted, accent); break;
                     case WidgetType.PcStats: DrawPcStats(ink, muted, faint); break;
                     case WidgetType.NowPlaying: DrawNowPlaying(ink, muted, accent); break;
+                    case WidgetType.MinimalClock: DrawMinimalClock(now, ink, muted); break;
+                    case WidgetType.VinylPlayer: DrawVinylPlayer(ink, muted, accent); break;
+                    case WidgetType.AlbumCard: DrawAlbumCard(ink, muted, accent); break;
+                    case WidgetType.LyricsCard: DrawLyricsCard(ink, muted, accent); break;
                     case WidgetType.FlipClock: DrawFlipClock(now, ink, muted, accent); break;
                     case WidgetType.NetSpeed: DrawNetSpeed(ink, muted, accent); break;
                     case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
@@ -572,16 +591,35 @@ namespace OpenPixel.UI
                     _renderer.G.DrawPath(rimPen, clipPath);
                 }
 
-                Color pickerCol = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
-                bool hasCustomWidgetColor = pickerCol.A >= 30 && pickerCol.ToArgb() != Color.White.ToArgb();
+                bool hasPerWidgetColor = CustomColorArgb != 0;
+                Color pickerCol = hasPerWidgetColor
+                    ? Color.FromArgb(CustomColorArgb)
+                    : Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
+                bool hasCustomWidgetColor = hasPerWidgetColor || (pickerCol.A >= 30 && pickerCol.ToArgb() != Color.White.ToArgb());
                 Color ink = isLightSurface
                     ? Color.FromArgb(255, 12, 12, 14)
                     : (hasCustomWidgetColor || WidgetType == WidgetType.DayClock ? pickerCol : globalTheme.TextPrimary);
+
+                // Contrast guard: on dark/glass card widgets (like Calendar, Stats, Todo), never let
+                // a global black DayClock color make text invisible against a black/dark background!
+                if (!isLightSurface && !noBackground && !hasPerWidgetColor)
+                {
+                    float inkLum = (0.2126f * ink.R + 0.7152f * ink.G + 0.0722f * ink.B) / 255.0f;
+                    if (inkLum < 0.22f)
+                        ink = globalTheme.TextPrimary;
+                }
+
                 Color muted = isLightSurface ? Color.FromArgb(255, 82, 82, 88) : globalTheme.TextMuted;
                 Color faint = isLightSurface ? Color.FromArgb(255, 128, 128, 134) : globalTheme.TextFaint;
                 Color accent = hasCustomWidgetColor
                     ? pickerCol
                     : (_state.Settings.AccentColorArgb != 0 ? Color.FromArgb(_state.Settings.AccentColorArgb) : globalTheme.Accent);
+                if (!isLightSurface && !noBackground && !hasPerWidgetColor)
+                {
+                    float accLum = (0.2126f * accent.R + 0.7152f * accent.G + 0.0722f * accent.B) / 255.0f;
+                    if (accLum < 0.22f)
+                        accent = globalTheme.Accent;
+                }
                 if (StyleMode == 2 && !hasCustomWidgetColor) accent = ThemeSpec.AdaptiveInkForBackground(ink);
 
                 DateTime now = DateTime.Now;
@@ -601,6 +639,10 @@ namespace OpenPixel.UI
                     case WidgetType.PcStats: DrawPcStats(ink, muted, faint); break;
                     case WidgetType.StockPrices: DrawStocks(ink, muted, faint, accent); break;
                     case WidgetType.NowPlaying: DrawNowPlaying(ink, muted, accent); break;
+                    case WidgetType.MinimalClock: DrawMinimalClock(now, ink, muted); break;
+                    case WidgetType.VinylPlayer: DrawVinylPlayer(ink, muted, accent); break;
+                    case WidgetType.AlbumCard: DrawAlbumCard(ink, muted, accent); break;
+                    case WidgetType.LyricsCard: DrawLyricsCard(ink, muted, accent); break;
                     case WidgetType.FlipClock: DrawFlipClock(now, ink, muted, accent); break;
                     case WidgetType.NetSpeed: DrawNetSpeed(ink, muted, accent); break;
                     case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
@@ -610,8 +652,8 @@ namespace OpenPixel.UI
                     default: DrawPcStats(ink, muted, faint); break;
                 }
 
-                // Subtle interactive resize & drag affordances when hovered (unlocked widgets only)
-                if (_pointerInside && !_state.Settings.LockDesktopWidgets)
+                // Subtle interactive resize & drag affordances when hovered (unlocked widgets only; MinimalClock stays pure & buttonless)
+                if (_pointerInside && !_state.Settings.LockDesktopWidgets && WidgetType != WidgetType.MinimalClock)
                 {
                     // Crisp accent focus ring + mini widget name pill so overlapping widgets are never ambiguous
                     if (!noBackground)
@@ -627,6 +669,10 @@ namespace OpenPixel.UI
                         WidgetType.NetSpeed => "Net Speed",
                         WidgetType.DailyQuote => "Daily Quote",
                         WidgetType.OnlineFriends => "Online Friends",
+                        WidgetType.MinimalClock => "Minimal Clock",
+                        WidgetType.VinylPlayer => "Vinyl Player",
+                        WidgetType.AlbumCard => "Album Cover",
+                        WidgetType.LyricsCard => "Live Lyrics",
                         _ => WidgetType.ToString()
                     };
                     var tagR = new RectangleF(8.0f, 6.0f, Math.Clamp(tag.Length * 6.0f + 14.0f, 54.0f, 108.0f), 17.0f);
@@ -1503,6 +1549,239 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         // Script tile
         // ------------------------------------------------------------------
+        private void DrawMinimalClock(DateTime now, Color ink, Color muted)
+        {
+            float k = ScalePercent / 100.0f;
+            string timeText = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
+            string ampm = _state.Settings.Use24HourClock ? "" : now.ToString("tt");
+            string dateText = now.ToString("dddd, MMM d");
+
+            // Pure frameless clock directly on wallpaper — zero boxes, zero buttons
+            var timeRect = new RectangleF(6.0f * k, 10.0f * k, Width - 12.0f * k, 64.0f * k);
+            // Soft drop shadow for effortless readability over any wallpaper
+            _renderer.DrawTextStr(timeText, new RectangleF(timeRect.X, timeRect.Y + 2.0f * k, timeRect.Width, timeRect.Height),
+                44.0f * k, true, Color.FromArgb(95, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(timeText, timeRect, 44.0f * k, true, ink, hAlign: StringAlignment.Center);
+
+            string sub = string.IsNullOrEmpty(ampm) ? dateText : $"{dateText}  ·  {ampm}";
+            var subRect = new RectangleF(6.0f * k, 74.0f * k, Width - 12.0f * k, 24.0f * k);
+            _renderer.DrawTextStr(sub, new RectangleF(subRect.X, subRect.Y + 1.5f * k, subRect.Width, subRect.Height),
+                12.0f * k, false, Color.FromArgb(90, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(sub, subRect, 12.0f * k, false, muted, hAlign: StringAlignment.Center);
+        }
+
+        private void DrawVinylPlayer(Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 12.0f * k;
+            var m = _state.Media;
+
+            // Spinning vinyl record on the left
+            float discSz = Math.Clamp(Height - pad * 2.0f, 64.0f * k, 92.0f * k);
+            float cx = pad + discSz * 0.5f;
+            float cy = Height * 0.5f;
+            float rad = discSz * 0.5f;
+            float angleDeg = m.IsPlaying ? (float)((Environment.TickCount64 * 0.045) % 360.0) : 0.0f;
+
+            var g = _renderer.G;
+            var prevState = g.Save();
+            try
+            {
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(angleDeg);
+
+                // Outer matte-black vinyl body + subtle grooves
+                using (var vinylBr = new SolidBrush(Color.FromArgb(245, 16, 16, 20)))
+                    g.FillEllipse(vinylBr, -rad, -rad, discSz, discSz);
+                using (var groovePen = new Pen(Color.FromArgb(34, 255, 255, 255), 0.9f))
+                {
+                    g.DrawEllipse(groovePen, -rad * 0.84f, -rad * 0.84f, discSz * 0.84f, discSz * 0.84f);
+                    g.DrawEllipse(groovePen, -rad * 0.68f, -rad * 0.68f, discSz * 0.68f, discSz * 0.68f);
+                }
+                using (var sheenPen = new Pen(Color.FromArgb(52, 255, 255, 255), 1.4f))
+                    g.DrawArc(sheenPen, -rad * 0.9f, -rad * 0.9f, discSz * 0.9f, discSz * 0.9f, -55, 50);
+
+                // Center album art label
+                float lblR = rad * 0.44f;
+                var lblRect = new RectangleF(-lblR, -lblR, lblR * 2.0f, lblR * 2.0f);
+                using (var clipPath = new GraphicsPath())
+                {
+                    clipPath.AddEllipse(lblRect);
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                    if (m.HasSession && m.AlbumArt != null)
+                    {
+                        try { g.DrawImage(m.AlbumArt, lblRect); } catch { }
+                    }
+                    else
+                    {
+                        using var accBr = new SolidBrush(Color.FromArgb(220, accent.R, accent.G, accent.B));
+                        g.FillEllipse(accBr, lblRect);
+                    }
+                }
+                g.ResetClip();
+                // Center spindle hole
+                float holeR = 3.2f * k;
+                using (var holeBr = new SolidBrush(Color.FromArgb(240, 14, 14, 18)))
+                    g.FillEllipse(holeBr, -holeR, -holeR, holeR * 2.0f, holeR * 2.0f);
+            }
+            finally { g.Restore(prevState); }
+
+            // Track title, artist & subtle controls on the right
+            float tx = pad + discSz + 14.0f * k;
+            float tw = Math.Max(80.0f, Width - tx - pad);
+            string title = m.HasSession && !string.IsNullOrWhiteSpace(m.Title) ? m.Title : "Nothing Playing";
+            string artist = m.HasSession && !string.IsNullOrWhiteSpace(m.Artist) ? m.Artist : "Play music to spin";
+
+            _renderer.DrawTextStr(title, new RectangleF(tx, pad + 6.0f * k, tw, 22.0f * k), 12.2f * k, true, ink);
+            _renderer.DrawTextStr(artist, new RectangleF(tx, pad + 28.0f * k, tw, 18.0f * k), 10.0f * k, false, muted);
+
+            float btnY = Height - pad - 28.0f * k;
+            float btnSz = 26.0f * k;
+            float midX = tx + tw * 0.5f;
+            var prevR = new RectangleF(midX - btnSz * 1.55f, btnY, btnSz, btnSz);
+            var playR = new RectangleF(midX - btnSz * 0.5f, btnY, btnSz, btnSz);
+            var nextR = new RectangleF(midX + btnSz * 0.55f, btnY, btnSz, btnSz);
+
+            if (_renderer.IsHovered(prevR, _hoverX, _hoverY)) _renderer.FillCircle(prevR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, btnSz * 0.48f, Color.FromArgb(34, ink.R, ink.G, ink.B));
+            _renderer.DrawLucideIcon("skip-back", prevR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, 12.0f * k, muted, 1.7f);
+            _renderer.AddHitRegion("dw-vin-prev", prevR, () => { WindowsSystemHooks.MediaPreviousTrack(_state); ForceRenderNow(); });
+
+            if (_renderer.IsHovered(playR, _hoverX, _hoverY)) _renderer.FillCircle(playR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, btnSz * 0.5f, Color.FromArgb(42, ink.R, ink.G, ink.B));
+            _renderer.DrawLucideIcon(m.IsPlaying ? "pause" : "play", playR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, 13.5f * k, ink, 1.85f);
+            _renderer.AddHitRegion("dw-vin-play", playR, () => { WindowsSystemHooks.MediaTogglePlayPause(_state); ForceRenderNow(); });
+
+            if (_renderer.IsHovered(nextR, _hoverX, _hoverY)) _renderer.FillCircle(nextR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, btnSz * 0.48f, Color.FromArgb(34, ink.R, ink.G, ink.B));
+            _renderer.DrawLucideIcon("skip-forward", nextR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, 12.0f * k, muted, 1.7f);
+            _renderer.AddHitRegion("dw-vin-next", nextR, () => { WindowsSystemHooks.MediaNextTrack(_state); ForceRenderNow(); });
+        }
+
+        private void DrawAlbumCard(Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            var m = _state.Media;
+            var fullRect = new RectangleF(1.0f, 1.0f, Width - 2.0f, Height - 2.0f);
+            float rad = 22.0f * k;
+
+            using (var clip = RoundedPath(fullRect, rad))
+            {
+                Region prev = _renderer.G.Clip;
+                _renderer.G.SetClip(clip, CombineMode.Intersect);
+                if (m.HasSession && m.AlbumArt != null)
+                {
+                    try { _renderer.G.DrawImage(m.AlbumArt, fullRect); } catch { }
+                }
+                else
+                {
+                    using var bgGrad = new LinearGradientBrush(fullRect,
+                        Color.FromArgb(235, 34, 38, 52), Color.FromArgb(245, 16, 18, 26), LinearGradientMode.ForwardDiagonal);
+                    _renderer.G.FillRectangle(bgGrad, fullRect);
+                    _renderer.DrawLucideIcon("music", Width * 0.5f, Height * 0.40f, 36.0f * k, Color.FromArgb(140, 255, 255, 255), 1.8f);
+                }
+
+                // Smooth bottom dark gradient scrim for crisp white title & playback icons
+                var scrimRect = new RectangleF(0, Height * 0.42f, Width, Height * 0.58f);
+                using (var scrim = new LinearGradientBrush(scrimRect, Color.FromArgb(0, 0, 0, 0), Color.FromArgb(228, 8, 8, 12), 90.0f))
+                    _renderer.G.FillRectangle(scrim, scrimRect);
+                _renderer.G.Clip = prev;
+            }
+            _renderer.DrawRoundedRect(fullRect, rad, Color.FromArgb(46, 255, 255, 255), 1.0f);
+
+            float pad = 12.0f * k;
+            string title = m.HasSession && !string.IsNullOrWhiteSpace(m.Title) ? m.Title : "Nothing Playing";
+            string artist = m.HasSession && !string.IsNullOrWhiteSpace(m.Artist) ? m.Artist : "OpenPixel Music";
+            _renderer.DrawTextStr(title, new RectangleF(pad, Height - 66.0f * k, Width - pad * 2.0f, 20.0f * k), 11.8f * k, true, Color.White);
+            _renderer.DrawTextStr(artist, new RectangleF(pad, Height - 48.0f * k, Width - pad * 2.0f, 16.0f * k), 9.4f * k, false, Color.FromArgb(205, 232, 234, 242));
+
+            float btnY = Height - 30.0f * k;
+            float btnSz = 24.0f * k;
+            float cx = Width * 0.5f;
+            var prevR = new RectangleF(cx - 42.0f * k, btnY, btnSz, btnSz);
+            var playR = new RectangleF(cx - btnSz * 0.5f, btnY, btnSz, btnSz);
+            var nextR = new RectangleF(cx + 18.0f * k, btnY, btnSz, btnSz);
+
+            _renderer.DrawLucideIcon("skip-back", prevR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, 11.5f * k, Color.FromArgb(225, 255, 255, 255), 1.7f);
+            _renderer.AddHitRegion("dw-alb-prev", prevR, () => { WindowsSystemHooks.MediaPreviousTrack(_state); ForceRenderNow(); });
+
+            _renderer.DrawLucideIcon(m.IsPlaying ? "pause" : "play", playR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, 13.5f * k, Color.White, 1.9f);
+            _renderer.AddHitRegion("dw-alb-play", playR, () => { WindowsSystemHooks.MediaTogglePlayPause(_state); ForceRenderNow(); });
+
+            _renderer.DrawLucideIcon("skip-forward", nextR.X + btnSz * 0.5f, btnY + btnSz * 0.5f, 11.5f * k, Color.FromArgb(225, 255, 255, 255), 1.7f);
+            _renderer.AddHitRegion("dw-alb-next", nextR, () => { WindowsSystemHooks.MediaNextTrack(_state); ForceRenderNow(); });
+        }
+
+        private void DrawLyricsCard(Color ink, Color muted, Color accent)
+        {
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            var m = _state.Media;
+
+            // Header: mini album cover + track title & artist
+            float miniSz = 30.0f * k;
+            var artR = new RectangleF(pad, pad, miniSz, miniSz);
+            using (var clip = RoundedPath(artR, 7.0f * k))
+            {
+                Region prev = _renderer.G.Clip;
+                _renderer.G.SetClip(clip, CombineMode.Intersect);
+                if (m.HasSession && m.AlbumArt != null)
+                {
+                    try { _renderer.G.DrawImage(m.AlbumArt, artR); } catch { }
+                }
+                else
+                {
+                    _renderer.FillRoundedRect(artR, 7.0f * k, Color.FromArgb(48, accent.R, accent.G, accent.B));
+                    _renderer.DrawLucideIcon("music", artR.X + miniSz * 0.5f, artR.Y + miniSz * 0.5f, 13.0f * k, ink, 1.7f);
+                }
+                _renderer.G.Clip = prev;
+            }
+            string title = m.HasSession && !string.IsNullOrWhiteSpace(m.Title) ? m.Title : "Live Lyrics";
+            string artist = m.HasSession && !string.IsNullOrWhiteSpace(m.Artist) ? m.Artist : "Play a track to sync lyrics";
+            _renderer.DrawTextStr(title, new RectangleF(artR.Right + 9.0f * k, pad - 1.0f, Width - artR.Right - pad - 12.0f * k, 17.0f * k), 10.6f * k, true, ink);
+            _renderer.DrawTextStr(artist, new RectangleF(artR.Right + 9.0f * k, pad + 15.0f * k, Width - artR.Right - pad - 12.0f * k, 15.0f * k), 8.8f * k, false, muted);
+
+            // Synced multi-line lyrics body
+            float bodyTop = pad + miniSz + 14.0f * k;
+            float bodyBottom = Height - 20.0f * k;
+            var lines = m.Lyrics;
+            if (lines == null || lines.Count == 0)
+            {
+                string msg = m.LyricsFetching ? "Fetching synced lyrics..." : (m.HasSession ? "No synced lyrics for this track" : "Waiting for music...");
+                _renderer.DrawTextStr(msg, new RectangleF(pad, bodyTop + 40.0f * k, Width - pad * 2.0f, 36.0f * k),
+                    10.2f * k, false, muted, hAlign: StringAlignment.Center);
+            }
+            else
+            {
+                int activeIdx = 0;
+                double pos = m.PositionSec;
+                for (int i = 0; i < lines.Count; ++i)
+                {
+                    if (lines[i].TimestampSec <= pos + 0.25) activeIdx = i;
+                    else break;
+                }
+                int start = Math.Max(0, activeIdx - 2);
+                float ly = bodyTop;
+                float lineStep = 34.0f * k;
+                for (int i = start; i < lines.Count && ly + 24.0f * k <= bodyBottom; ++i)
+                {
+                    bool isCur = i == activeIdx;
+                    int dist = Math.Abs(i - activeIdx);
+                    int alpha = isCur ? 255 : (dist == 1 ? 148 : 88);
+                    Color lineCol = Color.FromArgb(alpha, ink.R, ink.G, ink.B);
+                    _renderer.DrawTextStr(lines[i].Text, new RectangleF(pad, ly, Width - pad * 2.0f, 30.0f * k),
+                        (isCur ? 12.8f : 11.4f) * k, isCur, lineCol);
+                    ly += lineStep;
+                }
+            }
+
+            // Thin bottom progress bar
+            float barW = Width - pad * 2.0f;
+            float barY = Height - 11.0f * k;
+            var trackR = new RectangleF(pad, barY, barW, 3.0f * k);
+            _renderer.FillRoundedRect(trackR, 1.5f * k, Color.FromArgb(42, ink.R, ink.G, ink.B));
+            float prog = m.DurationSec > 0.1 ? Math.Clamp((float)(m.PositionSec / m.DurationSec), 0.0f, 1.0f) : 0.0f;
+            if (prog > 0.005f)
+                _renderer.FillRoundedRect(new RectangleF(pad, barY, barW * prog, 3.0f * k), 1.5f * k, Color.FromArgb(225, ink.R, ink.G, ink.B));
+        }
+
         private void DrawNowPlaying(Color ink, Color muted, Color accent)
         {
             float k = ScalePercent / 100.0f;
@@ -2848,19 +3127,20 @@ namespace OpenPixel.UI
                 y += 28.0f;
             }
 
-            // Choose colour
-            Color curSwatch = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
+            // Choose colour (applies ONLY to this specific widget; Settings color picker changes all widgets)
+            Color curSwatch = _widget.CustomColorArgb != 0
+                ? Color.FromArgb(_widget.CustomColorArgb)
+                : Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
             if (curSwatch.A < 30) curSwatch = _widget.CustomAccent;
             ToggleRow("wm-color", "Choose colour…", false, () =>
             {
                 SafeClose();
-                using var cd = new ColorDialog { Color = _widget.CustomAccent, FullOpen = true };
+                using var cd = new ColorDialog { Color = curSwatch, FullOpen = true };
                 if (cd.ShowDialog() == DialogResult.OK)
                 {
                     _widget.CustomAccent = cd.Color;
-                    _state.Settings.DayClockAccentColorArgb = cd.Color.ToArgb();
-                    ConfigManager.SaveAtomic(_state);
-                    _widget.RenderNow();
+                    _widget.CustomColorArgb = cd.Color.ToArgb();
+                    _widget.ForceRenderNow();
                 }
             }, rowH: 28.0f, swatch: curSwatch);
 

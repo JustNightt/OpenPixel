@@ -34,7 +34,7 @@ namespace OpenPixel.Core
         public const float HDiscord = 268.0f;
         public const float HFiles = 300.0f;
         public const float HWallpapers = 300.0f;
-        public const float HMemory = 252.0f;
+        public const float HMemory = 308.0f;
     }
 
     public enum IslandShape { Island = 0, Notch = 1 }
@@ -161,7 +161,11 @@ namespace OpenPixel.Core
         NetSpeed = 16,
         Countdown = 17,
         DailyQuote = 18,
-        OnlineFriends = 19
+        OnlineFriends = 19,
+        MinimalClock = 20,
+        VinylPlayer = 21,
+        AlbumCard = 22,
+        LyricsCard = 23
     }
 
     public enum TopPopupType

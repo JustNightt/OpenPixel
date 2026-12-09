@@ -35,7 +35,9 @@ namespace OpenPixel.Services
                 {
                     if (collect)
                     {
-                        GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+                        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                     }
                     SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
                 }

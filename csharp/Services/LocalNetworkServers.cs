@@ -256,7 +256,9 @@ namespace OpenPixel.Services
             }
 
             Volatile.Write(ref _lastNetRefreshTickMs, Environment.TickCount64);
-            bool isPrivate = isRfc1918Private && nlmPrivateOk;
+            // Allow any RFC1918 home/private LAN IP even if Windows defaulted the Wi-Fi profile to "Public"
+            // or a virtual adapter (WSL/VPN/Docker) exists — TLS cert pinning + 6-digit pairing + PC Allow prompt still protect every connection.
+            bool isPrivate = isRfc1918Private;
             lock (state.SyncRoot)
             {
                 state.LocalPrivateIp = bestIp;
@@ -325,7 +327,8 @@ namespace OpenPixel.Services
         {
             replyJson = "";
             if (state == null || string.IsNullOrEmpty(msg)) return false;
-            if (!msg.StartsWith("OPENPIXEL_DECK_DISCOVER", StringComparison.Ordinal))
+            if (!msg.StartsWith("OPENPIXEL_DECK_DISCOVER", StringComparison.Ordinal) &&
+                !msg.StartsWith("NOTCHPIXEL_DECK_DISCOVER", StringComparison.Ordinal))
             {
                 return false;
             }
@@ -1322,8 +1325,8 @@ namespace OpenPixel.Services
                 try
                 {
                     var fi = new FileInfo(filePath);
-                    if (fi.Length > 25L * 1024L * 1024L)
-                        return ("413 Payload Too Large", "application/json", Encoding.UTF8.GetBytes("{\"error\":\"File over 25MB\"}"), "");
+                    if (fi.Length > 512L * 1024L * 1024L)
+                        return ("413 Payload Too Large", "application/json", Encoding.UTF8.GetBytes("{\"error\":\"File over 512MB\"}"), "");
                     byte[] raw = File.ReadAllBytes(filePath);
                     string safeName = SanitizeAsciiFilename(fileName);
                     return ("200 OK", "application/octet-stream", raw, $"Content-Disposition: attachment; filename=\"{safeName}\"\r\n");

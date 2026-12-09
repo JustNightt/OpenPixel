@@ -15,10 +15,11 @@
   <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
   <a href="https://discord.gg/wtTcA6WaaK"><img alt="Join Discord" src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" /></a>
   <a href="https://github.com/JustNightt/OpenPixel"><img alt="Star on GitHub" src="https://img.shields.io/badge/Star%20on%20GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
+  <a href="https://github.com/JustNightt/OpenPixel/releases"><img alt="Total Downloads (Windows + Android)" src="https://img.shields.io/github/downloads/JustNightt/OpenPixel/total?label=Total%20Downloads%20(Win%20%2B%20Android)&color=30D158&logo=github" /></a>
 </p>
 
 <p align="center">
-  Windows app <code>v0.5.147</code> &nbsp;·&nbsp; Android deck <code>v0.5.147</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
+  Windows app <code>v0.5.149</code> &nbsp;·&nbsp; Android deck <code>v0.5.149</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
 </p>
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in **C# / .NET 10 + Rust** (`openpixel_native` + `PublishReadyToRun`) for ultra-fast cold boot times, crisp high-framerate animations, and lower CPU usage, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.

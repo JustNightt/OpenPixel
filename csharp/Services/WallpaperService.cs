@@ -18,7 +18,16 @@ namespace OpenPixel.Services
     public static class WallpaperService
     {
         public static readonly string[] Fits = { "Fill", "Fit", "Span", "Center", "Tile" };
-        private static readonly string[] Extensions = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
+        private static readonly string[] ImageExtensions = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" };
+        private static readonly string[] VideoExtensions = { ".mp4", ".mkv", ".mov", ".webm" };
+        private static readonly string[] Extensions = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".mp4", ".mkv", ".mov", ".webm" };
+
+        public static bool IsVideoFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string ext = Path.GetExtension(path);
+            return VideoExtensions.Any(e => e.Equals(ext, StringComparison.OrdinalIgnoreCase));
+        }
         private static readonly object ScanGate = new();
 
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -84,6 +93,24 @@ namespace OpenPixel.Services
 
             try
             {
+                if (IsVideoFile(path))
+                {
+                    lock (state.SyncRoot)
+                    {
+                        state.Settings.WallpaperIndex = index;
+                        state.WallpaperPage = index / 6;
+                        state.Settings.WallpaperLastChangeMs = ConfigManager.GetTickMs();
+                        state.WallpaperError = "";
+                        state.Settings.LiveVideoWallpaperPath = path;
+                        state.Settings.LiveVideoWallpaperEnabled = true;
+                    }
+                    try { AuxiliaryWindows.UpdateLiveVideoWallpaper(state); } catch { }
+                    SkiaLiquidGlass.InvalidateWallpaperCache();
+                    ConfigManager.SaveAtomic(state);
+                    WindowsSystemHooks.RequestUiWake();
+                    return;
+                }
+
                 string usable = PrepareForWindows(path);
                 ApplyStyle(state.Settings.WallpaperFit);
                 bool ok = SystemParametersInfo(0x0014, 0, usable, 0x01 | 0x02);

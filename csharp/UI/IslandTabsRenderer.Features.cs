@@ -615,11 +615,14 @@ namespace OpenPixel.UI
             FeatureChip(r, state, "usage-refresh", state.AiUsage.Loading ? "…" : "Refresh", refresh, theme, false,
                 () => AiUsageService.EnsureFresh(state, force: true), !state.AiUsage.Loading);
 
-            float cardW = (w - 8.0f) * 0.5f;
+            float cardGap = 6.0f;
+            float cardW = (w - cardGap * 2.0f) / 3.0f;
             RenderUsageCard(r, x, y + 40.0f, cardW, "TODAY", state.AiUsage.TodayInput, state.AiUsage.TodayOutput,
                 state.AiUsage.TodayCostUsd, theme);
-            RenderUsageCard(r, x + cardW + 8.0f, y + 40.0f, cardW, "LAST 7 DAYS", state.AiUsage.WeekInput,
+            RenderUsageCard(r, x + cardW + cardGap, y + 40.0f, cardW, "7 DAYS", state.AiUsage.WeekInput,
                 state.AiUsage.WeekOutput, state.AiUsage.WeekCostUsd, theme);
+            RenderUsageCard(r, x + (cardW + cardGap) * 2.0f, y + 40.0f, cardW, "ALL-TIME", state.AiUsage.AllTimeInput,
+                state.AiUsage.AllTimeOutput, state.AiUsage.AllTimeCostUsd, theme);
 
             float listY = y + 114.0f;
             FeatureLabel(r, "By model", x, listY, w, theme);

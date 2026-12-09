@@ -243,12 +243,17 @@ namespace OpenPixel.Services
                 if (hr < 0) { _lastError = "mf-startup-0x" + hr.ToString("X8"); return; }
                 mfStarted = true;
 
-                if (!Open(ref reader, out int width, out int height, out double fps)) return;
+                if (!Open(ref reader, out int width, out int height, out double fps))
+                {
+                    OpenPixel.Core.ConfigManager.LogDiagnostic($"live-wallpaper MediaFailed: path='{_path}' error='{_lastError}'");
+                    return;
+                }
 
                 _width = width;
                 _height = height;
                 _hasVideo = true;
                 _lastError = "";
+                OpenPixel.Core.ConfigManager.LogDiagnostic($"live-wallpaper MediaOpened: path='{_path}' {width}x{height}@{fps:F1}fps fmt={_format}");
                 _resume.Wait();
 
                 double frameMs = 1000.0 / Math.Clamp(fps, 1.0, 120.0);
@@ -306,6 +311,7 @@ namespace OpenPixel.Services
             catch (Exception ex)
             {
                 _lastError = ex.GetType().Name;
+                OpenPixel.Core.ConfigManager.LogDiagnostic($"live-wallpaper MediaFailed (exception): path='{_path}' {ex.Message}");
             }
             finally
             {

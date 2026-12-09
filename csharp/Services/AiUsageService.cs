@@ -53,8 +53,11 @@ namespace OpenPixel.Services
                         state.AiUsage.TodayOutput = snapshot.TodayOutput;
                         state.AiUsage.WeekInput = snapshot.WeekInput;
                         state.AiUsage.WeekOutput = snapshot.WeekOutput;
+                        state.AiUsage.AllTimeInput = snapshot.AllTimeInput;
+                        state.AiUsage.AllTimeOutput = snapshot.AllTimeOutput;
                         state.AiUsage.TodayCostUsd = snapshot.TodayCostUsd;
                         state.AiUsage.WeekCostUsd = snapshot.WeekCostUsd;
+                        state.AiUsage.AllTimeCostUsd = snapshot.AllTimeCostUsd;
                         state.AiUsage.Error = snapshot.Error;
                         state.AiUsage.OpenRouterBalance = snapshot.OpenRouterBalance;
                         state.AiUsage.FreebuffBalance = snapshot.FreebuffBalance;
@@ -72,7 +75,8 @@ namespace OpenPixel.Services
         private static async Task ScanAsync(GlobalAppState state, AiUsageSnapshot snapshot)
         {
             DateTimeOffset now = DateTimeOffset.Now;
-            DateTimeOffset cutoff = now.AddDays(-8);
+            // Scan full local log history so All-Time totals include every recorded session
+            DateTimeOffset cutoff = DateTimeOffset.MinValue;
             var models = new Dictionary<string, (long In, long Out, double Cost)>(StringComparer.OrdinalIgnoreCase);
 
             var installed = AiChatService.DetectInstalledApps(force: true);
@@ -399,7 +403,6 @@ namespace OpenPixel.Services
             string model, long input, long output, long cacheCreate, long cacheRead,
             DateTimeOffset timestamp, DateTimeOffset now)
         {
-            if (timestamp < now.AddDays(-8)) return;
             var price = PriceFor(model);
             double cost = (input * price.In + output * price.Out +
                            cacheCreate * price.In * 1.25 + cacheRead * price.In * 0.10) / 1_000_000.0;
@@ -408,6 +411,12 @@ namespace OpenPixel.Services
             bool week = timestamp >= now.AddDays(-7);
 
             long totalIn = input + cacheCreate + cacheRead;
+            snapshot.AllTimeInput += totalIn;
+            snapshot.AllTimeOutput += output;
+            snapshot.AllTimeCostUsd += cost;
+            if (!models.TryGetValue(model, out var row)) row = (0, 0, 0);
+            models[model] = (row.In + totalIn, row.Out + output, row.Cost + cost);
+
             if (today)
             {
                 snapshot.TodayInput += totalIn;
@@ -419,8 +428,6 @@ namespace OpenPixel.Services
                 snapshot.WeekInput += totalIn;
                 snapshot.WeekOutput += output;
                 snapshot.WeekCostUsd += cost;
-                if (!models.TryGetValue(model, out var row)) row = (0, 0, 0);
-                models[model] = (row.In + totalIn, row.Out + output, row.Cost + cost);
             }
         }
 

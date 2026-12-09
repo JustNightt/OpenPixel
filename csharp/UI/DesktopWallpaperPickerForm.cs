@@ -238,9 +238,32 @@ namespace OpenPixel.UI
             {
                 try
                 {
-                    using var src = Image.FromFile(path);
                     int tw = 340, th = 192;
                     var bmp = new Bitmap(tw, th, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                    if (WallpaperService.IsVideoFile(path))
+                    {
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            using var bg = new LinearGradientBrush(new Rectangle(0, 0, tw, th),
+                                Color.FromArgb(255, 22, 26, 44), Color.FromArgb(255, 10, 12, 20), LinearGradientMode.ForwardDiagonal);
+                            g.FillRectangle(bg, 0, 0, tw, th);
+                            // Crisp centered play circle + LIVE VIDEO badge
+                            float cx = tw * 0.5f, cy = th * 0.44f, pr = 26.0f;
+                            using var cBr = new SolidBrush(Color.FromArgb(64, 255, 255, 255));
+                            g.FillEllipse(cBr, cx - pr, cy - pr, pr * 2, pr * 2);
+                            using var triBr = new SolidBrush(Color.White);
+                            g.FillPolygon(triBr, new PointF[] { new(cx - 7, cy - 11), new(cx + 12, cy), new(cx - 7, cy + 11) });
+                            using var f = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+                            using var b = new SolidBrush(Color.FromArgb(230, 130, 210, 255));
+                            using var sf = new StringFormat { Alignment = StringAlignment.Center };
+                            g.DrawString("LIVE VIDEO", f, b, new RectangleF(0, th * 0.72f, tw, 22), sf);
+                        }
+                        _thumbs[path] = bmp;
+                        return;
+                    }
+
+                    using var src = Image.FromFile(path);
                     using (var g = Graphics.FromImage(bmp))
                     {
                         g.InterpolationMode = InterpolationMode.HighQualityBilinear;

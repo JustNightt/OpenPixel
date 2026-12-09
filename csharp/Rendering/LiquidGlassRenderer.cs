@@ -173,7 +173,12 @@ namespace OpenPixel.Rendering
 
         public void EndLayeredFrame(IntPtr hwnd, Point windowScreenPos, byte globalAlpha = 255)
         {
-            if (_g == null || _memDc == IntPtr.Zero) return;
+            EndLayeredFrameChecked(hwnd, windowScreenPos, globalAlpha);
+        }
+
+        public bool EndLayeredFrameChecked(IntPtr hwnd, Point windowScreenPos, byte globalAlpha = 255)
+        {
+            if (_g == null || _memDc == IntPtr.Zero) return false;
             try
             {
                 _g.Flush(FlushIntention.Flush);
@@ -193,12 +198,14 @@ namespace OpenPixel.Rendering
                             AlphaFormat = 1 // AC_SRC_ALPHA
                         };
 
-                        Win32Layered.UpdateLayeredWindow(hwnd, screenDc, ref dstPt, ref size, _memDc, ref srcPt, 0, ref blend, 2);
+                        bool ok = Win32Layered.UpdateLayeredWindow(hwnd, screenDc, ref dstPt, ref size, _memDc, ref srcPt, 0, ref blend, 2);
                         Win32Layered.ReleaseDC(IntPtr.Zero, screenDc);
+                        return ok;
                     }
                 }
             }
             catch { }
+            return false;
         }
 
         // ====================================================================
@@ -220,26 +227,57 @@ namespace OpenPixel.Rendering
 
             if (edge == EdgePlacement.TopCenter && n > 0.5f)
             {
-                float flare = DipMetrics.FlareR * ((n - 0.5f) * 2.0f);
                 float right = left + width;
                 float bottom = top + height;
 
-                if (flare > 1.0f)
+                // Slim idling strip (height <= 16 DIP): draw ONE single, silky-smooth flowing S-curve
+                // contour from the top bezel into a gentle rounded bottom (zero self-intersecting double lines!).
+                if (height <= 16.0f)
                 {
-                    float fd = flare * 2.0f;
-                    path.AddArc(left - fd, top, fd, fd, 270, 90);
-                    path.AddArc(left, bottom - d, d, d, 180, -90);
-                    path.AddArc(right - d, bottom - d, d, d, 90, -90);
-                    path.AddArc(right, top, fd, fd, 180, 90);
+                    float shoulder = Math.Clamp(height * 1.15f, 6.0f, 16.0f);
+                    float curveIn = Math.Clamp(height * 0.65f, 3.5f, 10.0f);
+                    float xL = left - shoulder;
+                    float xR = right + shoulder;
+                    path.StartFigure();
+                    path.AddLine(xL, top, xR, top);
+                    // Right flowing concave-to-convex S-curve down to bottom edge
+                    path.AddBezier(
+                        xR, top,
+                        xR - shoulder * 0.45f, top,
+                        right + curveIn * 0.2f, bottom,
+                        right - curveIn, bottom);
+                    // Smooth flat bottom span
+                    path.AddLine(right - curveIn, bottom, left + curveIn, bottom);
+                    // Left flowing convex-to-concave S-curve back up to top bezel
+                    path.AddBezier(
+                        left + curveIn, bottom,
+                        left - curveIn * 0.2f, bottom,
+                        xL + shoulder * 0.45f, top,
+                        xL, top);
+                    path.CloseFigure();
                 }
                 else
                 {
-                    path.AddLine(left, top, left, bottom - r);
-                    path.AddArc(left, bottom - d, d, d, 180, -90);
-                    path.AddArc(right - d, bottom - d, d, d, 90, -90);
-                    path.AddLine(right, bottom - r, right, top);
+                    // Clamp concave flare strictly to <= (height - r) so top ears never collide with bottom corners
+                    float maxFlare = Math.Max(0.0f, height - r - 0.5f);
+                    float flare = Math.Min(DipMetrics.FlareR * ((n - 0.5f) * 2.0f), maxFlare);
+                    if (flare > 1.0f)
+                    {
+                        float fd = flare * 2.0f;
+                        path.AddArc(left - fd, top, fd, fd, 270, 90);
+                        path.AddArc(left, bottom - d, d, d, 180, -90);
+                        path.AddArc(right - d, bottom - d, d, d, 90, -90);
+                        path.AddArc(right, top, fd, fd, 180, 90);
+                    }
+                    else
+                    {
+                        path.AddLine(left, top, left, bottom - r);
+                        path.AddArc(left, bottom - d, d, d, 180, -90);
+                        path.AddArc(right - d, bottom - d, d, d, 90, -90);
+                        path.AddLine(right, bottom - r, right, top);
+                    }
+                    path.CloseFigure();
                 }
-                path.CloseFigure();
             }
             else
             {
@@ -1092,6 +1130,12 @@ namespace OpenPixel.Rendering
                     DrawLine(cx, cy + r * 0.20f, cx, cy + r * 0.72f, color, strokeWidth);
                     DrawLine(cx - r * 0.40f, cy + r * 0.72f, cx + r * 0.40f, cy + r * 0.72f, color, strokeWidth);
                     break;
+                case "mic-off":
+                    DrawCircle(cx, cy - r * 0.20f, r * 0.36f, color, strokeWidth);
+                    DrawLine(cx, cy + r * 0.20f, cx, cy + r * 0.72f, color, strokeWidth);
+                    DrawLine(cx - r * 0.40f, cy + r * 0.72f, cx + r * 0.40f, cy + r * 0.72f, color, strokeWidth);
+                    DrawLine(cx - r * 0.72f, cy - r * 0.65f, cx + r * 0.72f, cy + r * 0.65f, color, strokeWidth * 1.1f);
+                    break;
                 case "settings":
                     DrawCircle(cx, cy, r * 0.45f, color, strokeWidth);
                     for (int i = 0; i < 6; ++i)
@@ -1368,6 +1412,25 @@ namespace OpenPixel.Rendering
                     DrawLine(cx - r * 0.22f, cy - r * 0.5f, cx + r * 0.3f, cy, color, strokeWidth);
                     DrawLine(cx + r * 0.3f, cy, cx - r * 0.22f, cy + r * 0.5f, color, strokeWidth);
                     break;
+                case "chevron-up":
+                    DrawLine(cx - r * 0.5f, cy + r * 0.18f, cx, cy - r * 0.32f, color, strokeWidth);
+                    DrawLine(cx, cy - r * 0.32f, cx + r * 0.5f, cy + r * 0.18f, color, strokeWidth);
+                    break;
+                case "shield":
+                {
+                    var pts = new PointF[]
+                    {
+                        new(cx, cy - r * 0.85f),
+                        new(cx + r * 0.72f, cy - r * 0.52f),
+                        new(cx + r * 0.64f, cy + r * 0.22f),
+                        new(cx, cy + r * 0.88f),
+                        new(cx - r * 0.64f, cy + r * 0.22f),
+                        new(cx - r * 0.72f, cy - r * 0.52f)
+                    };
+                    using var pen = new Pen(color, strokeWidth) { LineJoin = LineJoin.Round };
+                    _g.DrawPolygon(pen, pts);
+                    break;
+                }
                 case "chevron-down":
                     DrawLine(cx - r * 0.5f, cy - r * 0.18f, cx, cy + r * 0.32f, color, strokeWidth);
                     DrawLine(cx, cy + r * 0.32f, cx + r * 0.5f, cy - r * 0.18f, color, strokeWidth);

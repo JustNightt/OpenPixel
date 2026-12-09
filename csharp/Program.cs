@@ -41,6 +41,14 @@ namespace OpenPixel
         private readonly System.Windows.Forms.Timer _oneHzTimer;
         private readonly System.Windows.Forms.Timer _hoverOpenTimer;
         private readonly System.Windows.Forms.Timer _hoverCloseTimer;
+        private delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+        [DllImport("user32.dll")]
+        private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+        private WinEventDelegate _winEventDelegate;
+        private IntPtr _fgHook = IntPtr.Zero;
+        private IntPtr _minHook = IntPtr.Zero;
         private long _lastAnimTimestamp;
         private static readonly long AnimClockStart = Stopwatch.GetTimestamp();
 
@@ -108,8 +116,70 @@ namespace OpenPixel
                 PositionOnTargetMonitor();
                 WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
                 AuxiliaryWindows.ForceRepaintAllWidgets(_state);
-                RenderIslandNow();
+                // Immediately drive springs & repaint so sliders like Idle Length / Idle Width update live at 120fps!
+                StartAnimTimer();
+                StepSpringsAndRender();
             };
+
+            // Zero-CPU event-driven foreground & minimize hook:
+            // the exact millisecond you exit a fullscreen app or minimize a window to the desktop (including Win+D / Show Desktop),
+            // smoothly transition the notch back down with zero polling lag and zero need to click the desktop!
+            Action syncWindowStateNow = () =>
+            {
+                if (IsDisposed) return;
+                bool prevFs = _state.IsFullscreenGameActive;
+                bool prevMax = _state.IsForegroundMaximized;
+                bool prevDesk = _state.IsDesktopForeground;
+                WindowsSystemHooks.Tick10HzTelemetryAndSensors(_state);
+                bool changed = prevFs != _state.IsFullscreenGameActive ||
+                               prevMax != _state.IsForegroundMaximized ||
+                               prevDesk != _state.IsDesktopForeground;
+                if (changed)
+                {
+                    bool gameHide = _state.IsFullscreenGameActive &&
+                                    (!_state.Settings.GameOverlayMasterEnabled ||
+                                     _state.Settings.GameOverlayMode == GameOverlayMode.OffHideCompletely);
+                    bool hiddenForFs = gameHide && !_state.IslandOpen && !_state.ToastActive;
+                    if (!hiddenForFs && !_state.IslandHidden)
+                    {
+                        if (!Visible) Show();
+                        Win32Layered.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                        StartAnimTimer();
+                        StepSpringsAndRender();
+                    }
+                    else if (hiddenForFs && Visible)
+                    {
+                        Hide();
+                    }
+                }
+            };
+            var postWinEventTimer = new System.Windows.Forms.Timer { Interval = 130 };
+            postWinEventTimer.Tick += (_, _) =>
+            {
+                postWinEventTimer.Stop();
+                syncWindowStateNow();
+            };
+            _winEventDelegate = (_, _, _, _, _, _, _) =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        syncWindowStateNow();
+                        // Follow-up check 130ms later catches Win+D / Show Desktop & minimize animations once finished
+                        postWinEventTimer.Stop();
+                        postWinEventTimer.Start();
+                    }));
+                }
+                catch { }
+            };
+            try
+            {
+                _fgHook = SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, _winEventDelegate, 0, 0, 0x0000); // EVENT_SYSTEM_FOREGROUND
+                _minHook = SetWinEventHook(0x0016, 0x0017, IntPtr.Zero, _winEventDelegate, 0, 0, 0x0000); // EVENT_SYSTEM_MINIMIZESTART..END
+            }
+            catch { }
             _settingsWindow = new SettingsWindow(_state, _onSettingsChanged, OpenIslandNow, () => EnsureOnboardingWindow().ShowFromStart());
 
             // Defer non-critical shell registration, startup shortcut sync, and Discord auto-connect
@@ -176,23 +246,34 @@ namespace OpenPixel
                 if (!_state.PointerInsideIsland && _state.IslandOpen) CollapseIslandNow();
             };
 
-            _telemetryTimer = new System.Windows.Forms.Timer { Interval = 200 };
+            long lastHeavyTelemetryMs = 0;
+            _telemetryTimer = new System.Windows.Forms.Timer { Interval = 180 };
             _telemetryTimer.Tick += (_, _) =>
             {
-                long profStart = Stopwatch.GetTimestamp();
-                bool prevFs = _state.IsFullscreenGameActive;
-                bool prevMax = _state.IsForegroundMaximized;
-                bool prevDesktop = _state.IsDesktopForeground;
-                WindowsSystemHooks.Tick10HzTelemetryAndSensors(_state);
-                WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
-                TelemetryMs += Stopwatch.GetElapsedTime(profStart).TotalMilliseconds;
-                ++TelemetryTicks;
-                bool windowStateChanged = prevFs != _state.IsFullscreenGameActive ||
-                                          prevMax != _state.IsForegroundMaximized ||
-                                          prevDesktop != _state.IsDesktopForeground;
-                if (!prevFs && _state.IsFullscreenGameActive && _state.IslandOpen && !_state.Settings.ScreenshotModeBypass)
+                long nowTickMs = Environment.TickCount64;
+                bool activeUi = _state.IslandOpen || _state.PointerInsideIsland || _state.ToastActive || _state.IsFullscreenGameActive;
+                // True 0% idle CPU: when closed & idle, only run heavy Win32/WMI/sensor telemetry
+                // every 2000ms instead of 5x/sec, while keeping the ultra-cheap cursor hover check responsive.
+                bool runHeavy = activeUi || (nowTickMs - lastHeavyTelemetryMs) >= 2000;
+                bool windowStateChanged = false;
+                if (runHeavy)
                 {
-                    CollapseIslandNow();
+                    lastHeavyTelemetryMs = nowTickMs;
+                    long profStart = Stopwatch.GetTimestamp();
+                    bool prevFs = _state.IsFullscreenGameActive;
+                    bool prevMax = _state.IsForegroundMaximized;
+                    bool prevDesktop = _state.IsDesktopForeground;
+                    WindowsSystemHooks.Tick10HzTelemetryAndSensors(_state);
+                    WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
+                    TelemetryMs += Stopwatch.GetElapsedTime(profStart).TotalMilliseconds;
+                    ++TelemetryTicks;
+                    windowStateChanged = prevFs != _state.IsFullscreenGameActive ||
+                                         prevMax != _state.IsForegroundMaximized ||
+                                         prevDesktop != _state.IsDesktopForeground;
+                    if (!prevFs && _state.IsFullscreenGameActive && _state.IslandOpen && !_state.Settings.ScreenshotModeBypass)
+                    {
+                        CollapseIslandNow();
+                    }
                 }
                 bool gameHide = _state.IsFullscreenGameActive &&
                                 (!_state.Settings.GameOverlayMasterEnabled ||
@@ -210,7 +291,7 @@ namespace OpenPixel
                     if (!hiddenForFs) StartAnimTimer();
                     RenderIslandNow();
                 }
-                else if (!hiddenForFs &&
+                else if (runHeavy && !hiddenForFs &&
                     ((_state.IsFullscreenGameActive && _state.Settings.GameOverlayMasterEnabled) ||
                      _state.ToastActive || _state.IsRecordingScreen ||
                      _state.ObsRecordingActive || (_state.Media.HasSession && _state.Media.IsPlaying) ||
@@ -226,8 +307,8 @@ namespace OpenPixel
                     (!_state.IsFullscreenGameActive || _state.IsGameCursorShowing))
                 {
                     Point cur = Cursor.Position;
-                    // Multi-monitor auto-follow: smoothly move the notch to whichever monitor the cursor is on
-                    if (_state.Settings.FollowActiveMonitor)
+                    // Multi-monitor auto-follow: only query Screen.AllScreens if cursor left current monitor bounds (0 alloc on idle)
+                    if (_state.Settings.FollowActiveMonitor && (cur.X < Bounds.Left || cur.X >= Bounds.Right))
                     {
                         Screen[] allScr = Screen.AllScreens;
                         if (allScr.Length > 1)
@@ -297,10 +378,10 @@ namespace OpenPixel
                 WindowsSystemHooks.Tick1HzRemindersAndTimers(_state);
                 RemindersMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
-                // Media/agent polling walks COM + the process list; a resting island
-                // does not need either at 1 Hz.
+                // Media/agent polling walks COM + the process list; throttle aggressively on idle for ~0% CPU.
                 subStart = Stopwatch.GetTimestamp();
-                if (_state.IslandOpen || _state.MediaLoopEnabled || tick % 2 == 0) WindowsSystemHooks.PollRealMediaSession(_state);
+                if (_state.IslandOpen || _state.MediaLoopEnabled || (_state.Media.HasSession && _state.Media.IsPlaying) || tick % 5 == 0)
+                    WindowsSystemHooks.PollRealMediaSession(_state);
                 if (_state.MediaLoopEnabled && _state.Media.HasSession && _state.Media.IsPlaying &&
                     _state.Media.DurationSec > 5.0 && _state.Media.PositionSec >= _state.Media.DurationSec - 1.5)
                 {
@@ -310,30 +391,41 @@ namespace OpenPixel
                 MediaMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
                 subStart = Stopwatch.GetTimestamp();
-                if (_state.IslandOpen || tick % 2 == 0) WindowsSystemHooks.PollCodingAgents(_state);
+                if (_state.IslandOpen || tick % 15 == 0) WindowsSystemHooks.PollCodingAgents(_state);
                 AgentsMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
 
                 ConfigManager.FlushPersistentCollectionsIfChanged(_state);
                 MaybeShowDailyStarReminder();
 
-                try { WallpaperService.Tick(_state); } catch { }
+                if (tick % 5 == 0)
+                {
+                    try { WallpaperService.Tick(_state); } catch { }
+                }
 
                 subStart = Stopwatch.GetTimestamp();
-                AuxiliaryWindows.RefreshAllDesktopWidgets(_state);
-                WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
+                if (_state.Settings.PinnedWidgets.Count > 0)
+                    AuxiliaryWindows.RefreshAllDesktopWidgets(_state);
+                if (_state.IslandOpen || tick % 5 == 0)
+                    WindowsSystemHooks.ApplyCaptureAffinityToOwnedWindows(_state);
                 WidgetsMs += Stopwatch.GetElapsedTime(subStart).TotalMilliseconds;
                 OneHzMs += Stopwatch.GetElapsedTime(profStart).TotalMilliseconds;
                 ++OneHzTicks;
 
                 bool liveUi = _state.IslandOpen || _state.ToastActive || _state.IsFullscreenGameActive ||
-                              (_state.Media.HasSession && _state.Media.IsPlaying) || _state.Sensors.MicActive;
-                bool glassTheme = _state.Settings.Theme == SurfaceTheme.LiquidGlass ||
-                                  _state.Settings.Theme == SurfaceTheme.CandyGlass;
-                // A resting glass pill still samples what is behind it, once a second —
-                // enough for a still pill, and 25x cheaper than the old idle loop.
-                if (liveUi || glassTheme || DateTime.Now.Second == 0)
+                              (_state.Media.HasSession && _state.Media.IsPlaying) || _state.Sensors.MicActive ||
+                              _state.FocusTimerRunning;
+                // True 0% idle CPU: never re-render a still resting pill every second.
+                // Only repaint on live UI updates, window switches, or minute boundary.
+                if (liveUi || DateTime.Now.Second == 0)
                 {
                     RenderIslandNow();
+                }
+                else if (!_animTimer.Enabled && !_state.PointerInsideIsland && tick % 4 == 0)
+                {
+                    // Release idle Skia/GDI/wallpaper buffers & trim working set while resting
+                    // (works for BOTH Auto-Hide AND Always-On resting pill modes!)
+                    _renderer.TrimIdleMemory();
+                    MemoryTrimmer.RequestTrim(collect: true, minIntervalMs: 8000);
                 }
             };
             _oneHzTimer.Start();
@@ -505,7 +597,7 @@ namespace OpenPixel
                 _state,
                 "OpenPixel",
                 "Don't forget to star OpenPixel",
-                "Optional · no features are locked",
+                "Support OpenPixel on GitHub",
                 Color.FromArgb(255, 232, 192, 39),
                 Environment.ProcessId,
                 "https://github.com/JustNightt/OpenPixel",
@@ -918,11 +1010,21 @@ namespace OpenPixel
             else
             {
                 if (!_animTimer.Enabled) StartAnimTimer();
-                // 120fps (8ms) while springs are moving, 60fps while open/live,
-                // 25fps (40ms) for resting idle breathing, 12fps (80ms) while waiting for a settled toast to expire under reduced motion.
+                // Adaptive frame pacing for maximum snappiness with low CPU/GPU usage:
+                // - 120fps (8ms) while springs/hovers/themes are actively moving
+                // - ~45fps (22ms) while open with live visualizers/media/toast/terminal
+                // - 15fps (66ms) when open & completely settled (cuts idle open CPU by ~75%)
+                // - 20fps (50ms) for resting idle breathing, 12fps (80ms) for reduced-motion toast expiry
+                bool needsLiveMotion = _state.Media.IsPlaying
+                                    || _state.Sensors.MicActive
+                                    || _state.ToastActive
+                                    || _state.ActivePanel == PanelId.Terminal
+                                    || AmbienceShouldAnimate();
                 int wantedInterval = (moving || _state.IsThemeBlending)
                     ? 8
-                    : ((_state.IslandOpen || _state.ToastActive || _state.IsFullscreenGameActive) ? 16 : 40);
+                    : (_state.IslandOpen
+                        ? (needsLiveMotion ? 22 : 66)
+                        : ((_state.ToastActive || _state.IsFullscreenGameActive) ? 22 : 50));
                 if (waitingForToastExpiry && !moving && (_state.Settings.ReduceMotion || _state.Settings.PauseEffectsOnBattery))
                     wantedInterval = 80;
                 if (_animTimer.Interval != wantedInterval) _animTimer.Interval = wantedInterval;
@@ -943,6 +1045,14 @@ namespace OpenPixel
             if (!_animTimer.Enabled) return;
             _animTimer.Stop();
             Win32Layered.EndHighResolutionTimer();
+            // When the island finishes collapsing to idle (Auto-Hide OR Always-On resting pill),
+            // release transient Skia/DIB/wallpaper buffers (DWM retains the rendered layered window cleanly)
+            // and trim working set so resting RAM stays minimal.
+            if (!_state.IslandOpen && !_state.ToastActive && !_state.PointerInsideIsland)
+            {
+                _renderer.TrimIdleMemory();
+                MemoryTrimmer.RequestTrim(collect: true, minIntervalMs: 4000);
+            }
         }
 
         // Continuous frames only exist for something that is actually moving. A
@@ -957,7 +1067,7 @@ namespace OpenPixel
             if (_state.IslandOpen || _state.PointerInsideIsland || _state.ToastActive) return true;
             // Never run the 120Hz frame loop during fullscreen games (prevents DWM stutter & FPS drops).
             if (_state.IsFullscreenGameActive) return false;
-            if (_state.Sensors.MicActive || _state.FocusTimerRunning) return true;
+            if (_state.Sensors.MicActive) return true;
             if (_state.IsRecordingScreen || _state.ObsRecordingActive) return true;
             if (_state.Media.HasSession && _state.Media.IsPlaying) return true;
             if (_state.Media.LyricsFetching || _state.WebDrawerVisible) return true;
@@ -1577,37 +1687,49 @@ namespace OpenPixel
             }
         }
 
+        private int _tabWheelAccum;
+        private long _lastTabWheelMs;
+        private long _lastTabSwitchMs;
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             if (_state.IslandOpen && e.Delta != 0)
             {
                 float dipY = e.Y / Math.Max(1.0f, _renderer.DpiScale);
-                bool inTabBar = dipY <= (_state.Settings.TopEdgeDistanceDip + 44.0f);
+                bool inTabBar = dipY <= (_state.Settings.TopEdgeDistanceDip + 58.0f);
 
                 if (!inTabBar)
                 {
-                    if (_state.ActivePanel == PanelId.AiChat)
+                    if (_state.ActivePanel == PanelId.AiChat && _state.AiChatMessages.Count > 4)
                     {
                         _state.AiChatScroll = Math.Clamp(_state.AiChatScroll + (e.Delta > 0 ? 2 : -2), 0,
                             Math.Max(0, _state.AiChatMessages.Count - 1));
                         RenderIslandNow();
                         return;
                     }
-                    if (_state.ActivePanel == PanelId.Terminal)
+                    if (_state.ActivePanel == PanelId.Terminal && _state.TerminalLines.Count > 10)
                     {
-                        _state.TerminalScroll = Math.Clamp(_state.TerminalScroll + (e.Delta > 0 ? 3 : -3), 0,
-                            Math.Max(0, _state.TerminalLines.Count - 1));
-                        RenderIslandNow();
-                        return;
+                        int maxScroll = Math.Max(0, _state.TerminalLines.Count - 10);
+                        int nextScroll = Math.Clamp(_state.TerminalScroll + (e.Delta > 0 ? 3 : -3), 0, maxScroll);
+                        if (nextScroll != _state.TerminalScroll)
+                        {
+                            _state.TerminalScroll = nextScroll;
+                            RenderIslandNow();
+                            return;
+                        }
                     }
-                    if (_state.ActivePanel == PanelId.AiUsage)
+                    if (_state.ActivePanel == PanelId.AiUsage && _state.AiUsage.Models.Count > 4)
                     {
                         int maxScroll = Math.Max(0, _state.AiUsage.Models.Count - 4);
-                        _state.AiUsageScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
-                        RenderIslandNow();
-                        return;
+                        int nextScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
+                        if (nextScroll != _state.AiUsageScroll)
+                        {
+                            _state.AiUsageScroll = nextScroll;
+                            RenderIslandNow();
+                            return;
+                        }
                     }
-                    if (_state.ActivePanel == PanelId.Controls && _state.ShowControlsMixer)
+                    if (_state.ActivePanel == PanelId.Controls && _state.ShowControlsMixer && _state.AppAudioSessions.Count > 4)
                     {
                         int maxScroll = Math.Max(0, _state.AppAudioSessions.Count - 4);
                         _state.ControlsMixerScroll = Math.Clamp(_state.ControlsMixerScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
@@ -1616,7 +1738,31 @@ namespace OpenPixel
                     }
                 }
 
-                // Scroll wheel over the tab bar (or any non-scrollable tab) cycles cleanly through all notch tabs + pinned widgets
+                // Scroll wheel over the tab bar (or any non-scrollable tab) cycles cleanly through all notch tabs + pinned widgets.
+                // Standard notched wheels (|Delta| >= 120) always advance 1 tab per notch (never frozen by sub-threshold math),
+                // paced smoothly by TabScrollSpeed cooldown so fast wheels & precision trackpads feel silky and wrap instantly.
+                float speed = Math.Clamp(_state.Settings.TabScrollSpeed, 0.25f, 2.0f);
+                long nowMs = ConfigManager.GetTickMs();
+                int cooldownMs = Math.Clamp((int)MathF.Round(115.0f / speed), 40, 320);
+
+                if (nowMs - _lastTabWheelMs > 350 || (_tabWheelAccum != 0 && Math.Sign(_tabWheelAccum) != Math.Sign(e.Delta)))
+                    _tabWheelAccum = 0;
+                _lastTabWheelMs = nowMs;
+
+                if (nowMs - _lastTabSwitchMs < cooldownMs)
+                {
+                    _tabWheelAccum = 0;
+                    return;
+                }
+
+                _tabWheelAccum += e.Delta;
+                if (Math.Abs(_tabWheelAccum) < 100)
+                    return;
+
+                int step = _tabWheelAccum < 0 ? 1 : -1;
+                _tabWheelAccum = 0;
+                _lastTabSwitchMs = nowMs;
+
                 var order = _state.Settings.PanelOrder;
                 var pinned = _state.Settings.PinnedNotchWidgets;
                 int baseCount = order?.Count ?? 0;
@@ -1636,7 +1782,6 @@ namespace OpenPixel
                     }
                     if (curIdx < 0) curIdx = 0;
 
-                    int step = e.Delta < 0 ? 1 : -1;
                     int nextIdx = (curIdx + step + total) % total;
                     lock (_state.SyncRoot)
                     {
@@ -2306,6 +2451,53 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                     startupConvertPath = args[++i];
                     continue;
                 }
+                if (args[i] == "--wallpaper" && i + 2 < args.Length && int.TryParse(args[i + 1], out int wpParentPid))
+                {
+                    string wpPath = args[i + 2];
+                    try
+                    {
+                        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+                        Application.EnableVisualStyles();
+                        Application.SetCompatibleTextRenderingDefault(false);
+                        GlobalAppState wpState = GlobalAppState.Instance;
+                        ConfigManager.Load(wpState);
+                        wpState.Settings.LiveVideoWallpaperEnabled = true;
+                        wpState.Settings.LiveVideoWallpaperPath = wpPath;
+
+                        var form = new LiveVideoWallpaperForm(wpState);
+                        // Watch parent OpenPixel PID — if main app closes or is killed, restore static wallpaper and exit cleanly
+                        _ = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try
+                            {
+                                using var p = Process.GetProcessById(wpParentPid);
+                                p.WaitForExit();
+                            }
+                            catch { }
+                            try
+                            {
+                                DesktopLayer.RestoreStaticWallpaper();
+                                if (!form.IsDisposed && form.IsHandleCreated)
+                                    form.BeginInvoke(new Action(() => { try { form.Close(); } catch { } }));
+                            }
+                            catch { }
+                            Environment.Exit(0);
+                        });
+                        form.UpdateSource(wpPath);
+                        form.Show();
+                        form.StepAndRenderFrame();
+                        Application.Run(form);
+                    }
+                    catch (Exception ex)
+                    {
+                        ConfigManager.LogDiagnostic("live-wallpaper proc error: " + ex.Message);
+                    }
+                    finally
+                    {
+                        DesktopLayer.RestoreStaticWallpaper();
+                    }
+                    return 0;
+                }
                 if (args[i] == "--watchdog" && i + 1 < args.Length && int.TryParse(args[i + 1], out int parentPid))
                 {
                     try
@@ -2314,6 +2506,7 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                         proc.WaitForExit();
                     }
                     catch { }
+                    DesktopLayer.RestoreStaticWallpaper();
                     AuxiliaryWindows.RestoreWindowsNativeTaskbar();
                     Services.NativeOsd.RestoreAllSystemWide();
                     return 0;
