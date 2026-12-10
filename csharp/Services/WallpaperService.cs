@@ -78,7 +78,39 @@ namespace OpenPixel.Services
             return folder ?? "";
         }
 
-        public static void Apply(GlobalAppState state, int index)
+        [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDesktopWallpaper
+        {
+            void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
+            [return: MarshalAs(UnmanagedType.LPWStr)] string GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
+            [return: MarshalAs(UnmanagedType.LPWStr)] string GetMonitorDevicePathAt(uint monitorIndex);
+            uint GetMonitorDevicePathCount();
+        }
+
+        [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")]
+        private class DesktopWallpaperCom { }
+
+        private static bool TrySetMonitorWallpaper(int monitorIndex, string imagePath)
+        {
+            try
+            {
+                var dw = (IDesktopWallpaper)new DesktopWallpaperCom();
+                uint count = dw.GetMonitorDevicePathCount();
+                if (monitorIndex >= 0 && (uint)monitorIndex < count)
+                {
+                    string monId = dw.GetMonitorDevicePathAt((uint)monitorIndex);
+                    if (!string.IsNullOrEmpty(monId))
+                    {
+                        dw.SetWallpaper(monId, imagePath);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void Apply(GlobalAppState state, int index, int targetMonitor = -1)
         {
             if (state == null) return;
             EnsureFiles(state, force: true);
@@ -101,38 +133,66 @@ namespace OpenPixel.Services
                         state.WallpaperPage = index / 6;
                         state.Settings.WallpaperLastChangeMs = ConfigManager.GetTickMs();
                         state.WallpaperError = "";
-                        state.Settings.LiveVideoWallpaperPath = path;
+                        state.Settings.MonitorVideoWallpapers ??= new Dictionary<int, string>();
+                        if (targetMonitor < 0)
+                        {
+                            // All monitors play this video
+                            state.Settings.MonitorVideoWallpapers.Clear();
+                            state.Settings.LiveVideoWallpaperPath = path;
+                        }
+                        else
+                        {
+                            // Specific monitor plays this video
+                            state.Settings.MonitorVideoWallpapers[targetMonitor] = path;
+                            if (string.IsNullOrWhiteSpace(state.Settings.LiveVideoWallpaperPath))
+                                state.Settings.LiveVideoWallpaperPath = path;
+                        }
                         state.Settings.LiveVideoWallpaperEnabled = true;
                     }
+                    ConfigManager.SaveAtomic(state);
                     try { AuxiliaryWindows.UpdateLiveVideoWallpaper(state); } catch { }
                     SkiaLiquidGlass.InvalidateWallpaperCache();
-                    ConfigManager.SaveAtomic(state);
                     WindowsSystemHooks.RequestUiWake();
                     return;
                 }
 
                 string usable = PrepareForWindows(path);
                 ApplyStyle(state.Settings.WallpaperFit);
-                bool ok = SystemParametersInfo(0x0014, 0, usable, 0x01 | 0x02);
+                bool ok = targetMonitor >= 0
+                    ? (TrySetMonitorWallpaper(targetMonitor, usable) || SystemParametersInfo(0x0014, 0, usable, 0x01 | 0x02))
+                    : SystemParametersInfo(0x0014, 0, usable, 0x01 | 0x02);
                 if (!ok) throw new InvalidOperationException("Windows rejected the wallpaper.");
 
-                bool stopVideo;
+                bool updateVideo;
                 lock (state.SyncRoot)
                 {
                     state.Settings.WallpaperIndex = index;
                     state.WallpaperPage = index / 6;
                     state.Settings.WallpaperLastChangeMs = ConfigManager.GetTickMs();
                     state.WallpaperError = "";
-                    stopVideo = state.Settings.LiveVideoWallpaperEnabled;
-                    state.Settings.LiveVideoWallpaperEnabled = false;
+                    state.Settings.MonitorVideoWallpapers ??= new Dictionary<int, string>();
+                    if (targetMonitor < 0)
+                    {
+                        updateVideo = state.Settings.LiveVideoWallpaperEnabled;
+                        state.Settings.LiveVideoWallpaperEnabled = false;
+                        state.Settings.MonitorVideoWallpapers.Clear();
+                    }
+                    else
+                    {
+                        // Remove video from just this monitor (keep video running on other monitors if any!)
+                        state.Settings.MonitorVideoWallpapers.Remove(targetMonitor);
+                        bool anyVideoLeft = state.Settings.MonitorVideoWallpapers.Values.Any(v => !string.IsNullOrWhiteSpace(v) && File.Exists(v));
+                        updateVideo = state.Settings.LiveVideoWallpaperEnabled;
+                        if (!anyVideoLeft) state.Settings.LiveVideoWallpaperEnabled = false;
+                    }
                 }
-                if (stopVideo)
+                ConfigManager.SaveAtomic(state);
+                if (updateVideo)
                 {
                     try { AuxiliaryWindows.UpdateLiveVideoWallpaper(state); } catch { }
                 }
                 SkiaLiquidGlass.InvalidateWallpaperCache();
                 try { AuxiliaryWindows.SyncWallpaperChangeIfNeeded(state, force: true); } catch { }
-                ConfigManager.SaveAtomic(state);
                 WindowsSystemHooks.RequestUiWake();
             }
             catch (Exception ex)

@@ -23,6 +23,53 @@ namespace OpenPixel.UI
         private static List<string> _recentCaptures = new();
         private static int _calendarMonthOffset = 0; // 0 = real current month (DateTime.Today)
         private static int _shelfPageOffset = 0;
+        private static ClipboardEntry? _clipCopiedEntry;
+        private static long _clipCopiedUntilMs;
+
+        private static bool CopyClipboardEntryNow(ClipboardEntry chosen)
+        {
+            if (chosen == null) return false;
+            WindowsSystemHooks.SuppressNextClipboardUpdate(1600);
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    if (chosen.Category == ClipboardCategory.Images && !string.IsNullOrEmpty(chosen.ImagePath) && File.Exists(chosen.ImagePath))
+                    {
+                        byte[] bytes = File.ReadAllBytes(chosen.ImagePath);
+                        using var ms = new MemoryStream(bytes);
+                        using var raw = Image.FromStream(ms);
+                        using var bmp = new Bitmap(raw);
+                        Clipboard.SetImage(bmp);
+                        return true;
+                    }
+                    if (chosen.Category == ClipboardCategory.Files && chosen.FilePaths.Count > 0)
+                    {
+                        var sc = new System.Collections.Specialized.StringCollection();
+                        foreach (string fp in chosen.FilePaths)
+                        {
+                            if (File.Exists(fp) || Directory.Exists(fp)) sc.Add(fp);
+                        }
+                        if (sc.Count > 0)
+                        {
+                            Clipboard.SetFileDropList(sc);
+                            return true;
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(chosen.Text))
+                    {
+                        Clipboard.SetText(chosen.Text, TextDataFormat.UnicodeText);
+                        return true;
+                    }
+                    return false;
+                }
+                catch
+                {
+                    if (attempt < 3) System.Threading.Thread.Sleep(25);
+                }
+            }
+            return false;
+        }
 
         private static List<string> GetRecentCapturesCached()
         {
@@ -163,8 +210,17 @@ namespace OpenPixel.UI
                     targetPillW = Math.Clamp(neededToastW, normalPillW, Math.Min(canvasW - 24.0f, 540.0f));
                 }
             }
-            state.PillWidthSpring.SetTarget(targetPillW, s.ReduceMotion);
-            state.PillHeightSpring.SetTarget(targetPillH, s.ReduceMotion);
+            if (state.SnapNextGeometryFrame)
+            {
+                state.SnapNextGeometryFrame = false;
+                state.PillWidthSpring.Snap(targetPillW);
+                state.PillHeightSpring.Snap(targetPillH);
+            }
+            else
+            {
+                state.PillWidthSpring.SetTarget(targetPillW, s.ReduceMotion);
+                state.PillHeightSpring.SetTarget(targetPillH, s.ReduceMotion);
+            }
             float pillW = Math.Max(48.0f, state.PillWidthSpring.Value);
             float pillH = Math.Max(2.0f, state.PillHeightSpring.Value);
 
@@ -197,9 +253,12 @@ namespace OpenPixel.UI
 
             float textFit = s.TextScale < 0.99f
                 ? Math.Clamp(0.84f + (s.TextScale - 0.70f) * 0.53f, 0.84f, 1.0f)
-                : 1.0f;
-            float cardW = Math.Max(DipMetrics.PillW, state.CardWidthSpring.Value) * (s.OpenSizePercent / 100.0f) * textFit;
-            float cardH = Math.Max(DipMetrics.PillH, state.CardHeightSpring.Value) * (s.OpenSizePercent / 100.0f) * textFit;
+                : Math.Clamp(1.0f + (s.TextScale - 1.0f) * 0.45f, 1.0f, 1.30f);
+            float openSizeScale = Math.Max(
+                s.OpenSizePercent / 100.0f,
+                1.0f + Math.Max(0.0f, s.PillSizePercent / 100.0f - 1.0f) * 0.55f);
+            float cardW = Math.Max(DipMetrics.PillW, state.CardWidthSpring.Value) * openSizeScale * textFit;
+            float cardH = Math.Max(DipMetrics.PillH, state.CardHeightSpring.Value) * openSizeScale * textFit;
 
             outW = pillW + (cardW - pillW) * openT;
             outH = pillH + (cardH - pillH) * openT;
@@ -238,8 +297,14 @@ namespace OpenPixel.UI
 
                 var s = state.Settings;
                 float openScaleT = Math.Clamp(state.OpenSpring.Value / 100.0f, 0.0f, 1.0f);
-                float openTextScale = 1.0f + (s.OpenSizePercent / 100.0f - 1.0f) * openScaleT;
-                r.TextScaleMultiplier = Math.Clamp((s.PillSizePercent / 100.0f) * openTextScale * 1.08f, 0.72f, 2.2f);
+                float openSizeScale = Math.Max(
+                    s.OpenSizePercent / 100.0f,
+                    1.0f + Math.Max(0.0f, s.PillSizePercent / 100.0f - 1.0f) * 0.55f);
+                float openTextScale = 1.0f + (openSizeScale - 1.0f) * openScaleT;
+                // When open, scale text with openSizeScale (not double-multiplying PillSizePercent * OpenSizePercent)
+                // so larger sizes never overflow the bottom of Shelf or other tabs.
+                float pillFactor = 1.0f + (s.PillSizePercent / 100.0f - 1.0f) * (1.0f - openScaleT);
+                r.TextScaleMultiplier = Math.Clamp(pillFactor * openTextScale * 1.06f, 0.72f, 1.65f);
                 // Cross-faded surface: a theme switch eases in instead of hard-cutting.
                 ThemeSpec theme = state.CurrentTheme;
                 float notchFactor01 = Math.Clamp(state.NotchSpring.Value / 100.0f, 0.0f, 1.0f);
@@ -286,15 +351,18 @@ namespace OpenPixel.UI
                         sampleH);
                     bool liveGlass = state.IslandOpen || state.PointerInsideIsland;
                     bool springsMoving = !state.OpenSpring.IsSettled() || !state.PanelSpring.IsSettled() ||
-                                         !state.CardWidthSpring.IsSettled() || !state.CardHeightSpring.IsSettled();
-                    float glassRefreshMs = springsMoving ? 220.0f : (liveGlass ? 45.0f : 140.0f);
+                                         !state.CardWidthSpring.IsSettled() || !state.CardHeightSpring.IsSettled() ||
+                                         !state.ToastSpring.IsSettled() || !state.SlimIdleSpring.IsSettled();
+                    // Keep blur & sheen parameters invariant across collapse-to-idle and audio animations so
+                    // SkiaLiquidGlass slices smoothly from its persistent blurred zone without mid-animation recapture flashes!
+                    float glassRefreshMs = springsMoving ? 900.0f : (liveGlass ? 65.0f : 180.0f);
                     drewGlass = r.RenderLiquidGlassBackdrop(
                         subScreen, glassL, top, glassW, collapsedShape ? Math.Max(height, 6.0f) : height,
-                        collapsedShape ? Math.Clamp(s.GlassBlurRadius, 8.0f, 18.0f) : s.GlassBlurRadius,
+                        s.GlassBlurRadius,
                         s.Theme, radius * r.DpiScale, collapsedShape ? 0.0f : flare * r.DpiScale,
                         reuseWithoutCaptureMs: glassRefreshMs,
                         minRefreshIntervalMs: glassRefreshMs,
-                        cornerSheen: collapsedShape ? 0.0f : 1.0f);
+                        cornerSheen: 1.0f);
                     if (drewGlass && !collapsedShape)
                     {
                         int minScrim = state.IslandOpen ? 42 : 22;
@@ -1270,10 +1338,12 @@ namespace OpenPixel.UI
                 }
                 else if (s.ShowSongTitleInClosedPill && !string.IsNullOrEmpty(state.Media.Title))
                 {
-                    r.DrawTextStr(state.Media.Title, new RectangleF(left + artSz + 12, top, Math.Max(32, width - artSz - 94), height), fontSz, false, Color.FromArgb(255, 244, 242, 238), hAlign: StringAlignment.Near);
-                    r.DrawTextStr(clockText, new RectangleF(left + width - 78, top, 40, height), fontSz, true, Color.FromArgb(200, 230, 228, 224), hAlign: StringAlignment.Far);
+                    float titleW = s.ShowIdleClock ? Math.Max(32, width - artSz - 94) : Math.Max(32, width - artSz - 52);
+                    r.DrawTextStr(state.Media.Title, new RectangleF(left + artSz + 12, top, titleW, height), fontSz, false, Color.FromArgb(255, 244, 242, 238), hAlign: StringAlignment.Near);
+                    if (s.ShowIdleClock)
+                        r.DrawTextStr(clockText, new RectangleF(left + width - 78, top, 40, height), fontSz, true, Color.FromArgb(200, 230, 228, 224), hAlign: StringAlignment.Far);
                 }
-                else if (s.RestingMode == RestingInfoMode.Time)
+                else if (s.RestingMode == RestingInfoMode.Time && s.ShowIdleClock)
                 {
                     r.DrawTextStr(clockText, new RectangleF(left + artSz + 12, top, Math.Max(36, width - artSz - 52), height), fontSz, true, Color.FromArgb(255, 244, 242, 238), hAlign: StringAlignment.Center);
                 }
@@ -1281,7 +1351,7 @@ namespace OpenPixel.UI
             else
             {
                 DateTime now = DateTime.Now;
-                string timeStr = s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm tt");
+                string timeStr = s.ShowIdleClock ? (s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm tt")) : "";
                 string infoText = s.RestingMode switch
                 {
                     RestingInfoMode.Date => now.ToString("ddd, MMM d"),
@@ -1291,7 +1361,7 @@ namespace OpenPixel.UI
                     RestingInfoMode.NextEvent => string.IsNullOrWhiteSpace(s.UpcomingMeetingTitle) ? timeStr : s.UpcomingMeetingTitle,
                     RestingInfoMode.PixelPet => ((int)(timeSec * 2) % 2 == 0) ? "(\u2022\u03C9\u2022)" : "(^\u03C9^)",
                     RestingInfoMode.Time => timeStr,
-                    _ => timeStr // MediaOnly idle: show crisp live clock instead of a blank empty bar
+                    _ => timeStr // MediaOnly idle: show crisp live clock (or blank if user hid Idle Clock)
                 };
                 if (!string.IsNullOrEmpty(infoText))
                 {
@@ -2379,7 +2449,8 @@ namespace OpenPixel.UI
 
                     if (state.ShelfFiles.Count == 0)
                     {
-                        var dropZone = new RectangleF(bodyLeft, bodyTop + 34.0f, bodyW, Math.Max(104.0f, height - 76.0f));
+                        float dzAvailH = Math.Max(92.0f, (top + height - 14.0f) - (bodyTop + 34.0f));
+                        var dropZone = new RectangleF(bodyLeft, bodyTop + 34.0f, bodyW, dzAvailH);
                         float dzHov = EaseHover(state, "shelf-dz", r.IsHovered(dropZone, state.PointerDipX, state.PointerDipY));
                         r.FillRoundedRect(dropZone, 16.0f, Color.FromArgb((int)(14 + 14 * dzHov), 255, 255, 255));
                         using (var dashPen = new Pen(Color.FromArgb((int)(88 + 40 * dzHov), theme.TextMuted.R, theme.TextMuted.G, theme.TextMuted.B), 1.4f) { DashStyle = DashStyle.Dash })
@@ -2388,27 +2459,28 @@ namespace OpenPixel.UI
                             r.G.DrawPath(dashPen, dp);
                         }
                         float midX = dropZone.X + dropZone.Width * 0.5f;
-                        float midY = dropZone.Y + dropZone.Height * 0.5f;
+                        float midY = dropZone.Y + dropZone.Height * 0.46f;
                         // Layered 3-card fan illustration (subtle tilted file cards)
                         var prevT = r.G.Transform;
-                        r.G.TranslateTransform(midX - 18.0f, midY - 22.0f);
+                        r.G.TranslateTransform(midX - 18.0f, midY - 18.0f);
                         r.G.RotateTransform(-12.0f - 4.0f * dzHov);
                         r.FillRoundedRect(new RectangleF(-11, -14, 22, 26), 4.5f, Color.FromArgb(55, 255, 255, 255));
                         r.DrawRoundedRect(new RectangleF(-11, -14, 22, 26), 4.5f, Color.FromArgb(80, 255, 255, 255), 1.0f);
                         r.G.Transform = prevT;
 
-                        r.G.TranslateTransform(midX + 18.0f, midY - 22.0f);
+                        r.G.TranslateTransform(midX + 18.0f, midY - 18.0f);
                         r.G.RotateTransform(12.0f + 4.0f * dzHov);
                         r.FillRoundedRect(new RectangleF(-11, -14, 22, 26), 4.5f, Color.FromArgb(55, 255, 255, 255));
                         r.DrawRoundedRect(new RectangleF(-11, -14, 22, 26), 4.5f, Color.FromArgb(80, 255, 255, 255), 1.0f);
                         r.G.Transform = prevT;
 
-                        var frontCard = new RectangleF(midX - 13.0f, midY - 37.0f - 2.0f * dzHov, 26.0f, 29.0f);
+                        var frontCard = new RectangleF(midX - 13.0f, midY - 33.0f - 2.0f * dzHov, 26.0f, 29.0f);
                         r.FillRoundedRect(frontCard, 5.5f, Color.FromArgb(95, 255, 255, 255));
                         r.DrawRoundedRect(frontCard, 5.5f, Color.FromArgb(145, 255, 255, 255), 1.0f);
 
-                        r.DrawTextStr("Drop files here", new RectangleF(dropZone.X + 16.0f, midY + 1.0f, dropZone.Width - 32.0f, 22.0f), 13.5f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
-                        r.DrawTextStr("They wait here until you need them", new RectangleF(dropZone.X + 16.0f, midY + 23.0f, dropZone.Width - 32.0f, 20.0f), 11.6f, false, theme.TextMuted, hAlign: StringAlignment.Center);
+                        float titleY = Math.Min(midY + 4.0f, dropZone.Bottom - 44.0f);
+                        r.DrawTextStr("Drop files here", new RectangleF(dropZone.X + 16.0f, titleY, dropZone.Width - 32.0f, 22.0f), 13.0f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                        r.DrawTextStr("They wait here until you need them", new RectangleF(dropZone.X + 16.0f, titleY + 21.0f, dropZone.Width - 32.0f, 20.0f), 11.0f, false, theme.TextMuted, hAlign: StringAlignment.Center);
                     }
                     else
                     {
@@ -2549,7 +2621,8 @@ namespace OpenPixel.UI
 
                     float cardGap = 10.0f;
                     float cardW = (bodyW - cardGap * 2.0f) / 3.0f;
-                    float cardH = Math.Max(138.0f, height - 86.0f);
+                    float cardH = Math.Clamp((top + height - 10.0f) - (bodyTop + 34.0f), 88.0f, Math.Max(138.0f, height - 86.0f));
+                    long nowClipMs = ConfigManager.GetTickMs();
 
                     for (int i = 0; i < shown.Count; ++i)
                     {
@@ -2560,6 +2633,30 @@ namespace OpenPixel.UI
                         var card = new RectangleF(baseCard.X, baseCard.Y - 1.8f * cHov, baseCard.Width, baseCard.Height);
                         r.FillRoundedRect(card, 15.0f, Color.FromArgb((int)(22 + 16 * cHov), 255, 255, 255));
 
+                        // Register full-card click FIRST (including top colored header!) so clicking anywhere
+                        // on a card copies it back to the active clipboard; the top-right star button is
+                        // registered AFTER so it still intercepts pin clicks cleanly.
+                        ClipboardEntry capCopy = item;
+                        r.AddHitRegion($"clip-row-{i}", baseCard, () =>
+                        {
+                            if (CopyClipboardEntryNow(capCopy))
+                            {
+                                foreach (var e in state.ClipboardHistory) e.IsCurrent = false;
+                                capCopy.IsCurrent = true;
+                                capCopy.TimestampMs = ConfigManager.GetTickMs();
+                                int idx = state.ClipboardHistory.IndexOf(capCopy);
+                                if (idx > 0)
+                                {
+                                    state.ClipboardHistory.RemoveAt(idx);
+                                    state.ClipboardHistory.Insert(0, capCopy);
+                                }
+                                _clipCopiedEntry = capCopy;
+                                _clipCopiedUntilMs = ConfigManager.GetTickMs() + 1400;
+                                WindowsSystemHooks.RequestUiWake();
+                            }
+                        });
+
+                        bool justCopied = ReferenceEquals(_clipCopiedEntry, item) && nowClipMs < _clipCopiedUntilMs;
                         Color headBg, headInk;
                         string headIcon, headLabel;
                         // Testing-HUD exact category header tints
@@ -2587,6 +2684,12 @@ namespace OpenPixel.UI
                                 headInk = Color.White;
                                 headIcon = isHexCol ? "sun" : "file-text";
                                 headLabel = isHexCol ? "Colour" : (item.IsPinned ? "Snippet" : "Text"); break;
+                        }
+                        if (justCopied)
+                        {
+                            headBg = Color.FromArgb(255, 40, 175, 86);
+                            headIcon = "check";
+                            headLabel = "Copied";
                         }
 
                         // Header band (28 DIP)
@@ -2695,37 +2798,6 @@ namespace OpenPixel.UI
                         {
                             r.DrawRoundedRect(card, 15.0f, Color.FromArgb(235, 245, 245, 247), 1.5f);
                         }
-
-                        int capI = i;
-                        r.AddHitRegion($"clip-row-{i}", new RectangleF(baseCard.X, baseCard.Y + 26.0f, baseCard.Width, baseCard.Height - 26.0f), () =>
-                        {
-                            foreach (var e in state.ClipboardHistory) e.IsCurrent = false;
-                            if (capI < shown.Count)
-                            {
-                                var chosen = shown[capI];
-                                chosen.IsCurrent = true;
-                                try
-                                {
-                                    WindowsSystemHooks.SuppressNextClipboardUpdate(1200);
-                                    if (chosen.Category == ClipboardCategory.Images && !string.IsNullOrEmpty(chosen.ImagePath) && File.Exists(chosen.ImagePath))
-                                    {
-                                        using var img = Image.FromFile(chosen.ImagePath);
-                                        Clipboard.SetImage(img);
-                                    }
-                                    else if (chosen.Category == ClipboardCategory.Files && chosen.FilePaths.Count > 0)
-                                    {
-                                        var sc = new System.Collections.Specialized.StringCollection();
-                                        foreach (string fp in chosen.FilePaths) if (File.Exists(fp) || Directory.Exists(fp)) sc.Add(fp);
-                                        if (sc.Count > 0) Clipboard.SetFileDropList(sc);
-                                    }
-                                    else if (!string.IsNullOrEmpty(chosen.Text))
-                                    {
-                                        Clipboard.SetText(chosen.Text);
-                                    }
-                                }
-                                catch { }
-                            }
-                        });
                     }
 
                     if (shown.Count == 0)
@@ -3573,8 +3645,8 @@ namespace OpenPixel.UI
                         r.DrawTextStr(code, new RectangleF(pairCard.X + 12.0f, pairCard.Y + 25.0f, 114.0f, 28.0f), 18.0f, true, theme.Accent, mono: true);
 
                         var qrBtn = new RectangleF(pairCard.X + 12.0f, pairCard.Bottom - 28.0f, 84.0f, 22.0f);
-                        r.FillRoundedRect(qrBtn, 11.0f, Color.FromArgb(30, 255, 255, 255));
-                        r.DrawTextStr("Show QR", qrBtn, 10.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                        r.FillRoundedRect(qrBtn, 11.0f, Color.FromArgb(46, theme.Accent.R, theme.Accent.G, theme.Accent.B));
+                        r.DrawTextStr("Link", qrBtn, 10.6f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
                         r.AddHitRegion("deck-qr", qrBtn, () =>
                         {
                             if (string.IsNullOrWhiteSpace(state.ActivePairingCode) || ConfigManager.GetTickMs() > state.PairingCodeExpireMs)

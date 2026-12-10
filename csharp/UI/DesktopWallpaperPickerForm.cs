@@ -39,6 +39,7 @@ namespace OpenPixel.UI
         private long _lastTickMs;
         private int _originalWallpaperIndex = -1;
         private int _lastPreviewedIndex = -1;
+        private int _targetMonitorIndex = -1; // -1 = All Screens, 0..N-1 = specific Display
         private bool _committed = false;
 
         public DesktopWallpaperPickerForm(GlobalAppState state)
@@ -169,7 +170,7 @@ namespace OpenPixel.UI
             int pick = Math.Clamp((int)MathF.Round(_targetIndex), 0, count - 1);
             _committed = true;
             _lastPreviewedIndex = pick;
-            WallpaperService.Apply(_state, pick);
+            WallpaperService.Apply(_state, pick, _targetMonitorIndex);
             ClosePicker(revertIfUncommitted: false);
         }
 
@@ -386,7 +387,9 @@ namespace OpenPixel.UI
             }
 
             // Compact floating translucent control capsule at the bottom (no giant window box)
-            float pillBarW = 438.0f;
+            int monCount = Math.Max(1, Screen.AllScreens.Length);
+            if (_targetMonitorIndex >= monCount) _targetMonitorIndex = -1;
+            float pillBarW = monCount > 1 ? 528.0f : 438.0f;
             var bar = new RectangleF((lw - pillBarW) * 0.5f, lh - 44.0f, pillBarW, 34.0f);
             _renderer.FillRoundedRect(bar, 17.0f, Color.FromArgb(212, 14, 15, 20));
             _renderer.DrawRoundedRect(bar, 17.0f, Color.FromArgb(52, 255, 255, 255), 1.0f);
@@ -395,6 +398,16 @@ namespace OpenPixel.UI
             float by = bar.Y + 5.0f;
             DrawPill("wp-apply", "Apply", bx, by, 58, 24, true, theme, ApplySelectedAndClose);
             bx += 64.0f;
+
+            if (monCount > 1)
+            {
+                string monLbl = _targetMonitorIndex < 0 ? "Screen: All" : $"Screen: #{_targetMonitorIndex + 1}";
+                DrawPill("wp-mon", monLbl, bx, by, 84, 24, _targetMonitorIndex >= 0, theme, () =>
+                {
+                    _targetMonitorIndex = (_targetMonitorIndex + 1 >= monCount) ? -1 : (_targetMonitorIndex + 1);
+                });
+                bx += 90.0f;
+            }
 
             DrawPill("wp-random", "Random", bx, by, 66, 24, false, theme, () =>
             {

@@ -93,6 +93,7 @@ namespace OpenPixel.Core
         public bool PerWallpaperWidgetLayouts { get; set; } = true; // Save & restore widget positions + theme per wallpaper
         public Dictionary<string, WallpaperLayoutProfile> WallpaperLayouts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public RestingInfoMode RestingMode { get; set; } = RestingInfoMode.MediaOnly;
+        public bool ShowIdleClock { get; set; } = true;
         public bool ShowSongTitleInClosedPill { get; set; } = false;
         public bool ShowLyricsOnRestingNotch { get; set; } = false;
         public bool HideFromScreenshots { get; set; } = false;
@@ -206,6 +207,7 @@ namespace OpenPixel.Core
         public bool TaskbarWinNumberHotkeys { get; set; } = true;
         public bool LiveVideoWallpaperEnabled { get; set; } = false;
         public string LiveVideoWallpaperPath { get; set; } = "";
+        public Dictionary<int, string> MonitorVideoWallpapers { get; set; } = new();
         public float WallpaperHue { get; set; } = 0.0f;
         public float WallpaperSaturation { get; set; } = 100.0f;
         public float WallpaperBrightness { get; set; } = 100.0f;
@@ -221,6 +223,7 @@ namespace OpenPixel.Core
 
         // 10. Built-in tools (Terminal, GitHub, AI chat/usage, Discord, conversion, wallpapers)
         public string GitHubUsername { get; set; } = "";
+        public List<string> PinnedGitHubRepos { get; set; } = new();
         public string TerminalShell { get; set; } = "PowerShell";
         public string TerminalWorkingDirectory { get; set; } = "";
         public string AiProvider { get; set; } = "Free";
@@ -561,6 +564,7 @@ namespace OpenPixel.Core
         public readonly Spring CardWidthSpring = new(DipMetrics.CardW);
         public readonly Spring CardHeightSpring = new(DipMetrics.HMusic);
         public readonly Spring PillWidthSpring = new(DipMetrics.PillW);
+        public volatile bool SnapNextGeometryFrame = false;
         public readonly Spring PillHeightSpring = new(DipMetrics.PillH);
         public readonly Spring ToastSpring = new(0.0f);
 
@@ -649,6 +653,7 @@ namespace OpenPixel.Core
         public string AiChatError = "";
         public int AiChatScroll = 0;
         public int AiUsageScroll = 0;
+        public RectangleF AiUsageModelListRect = RectangleF.Empty;
         public bool InlineInputActive = false;
         public NotchInputKind InlineInputKind = NotchInputKind.None;
         public string InlineInputText = "";
@@ -858,17 +863,16 @@ namespace OpenPixel.Core
                                 }
 
                                 state.Settings = loaded;
-                                if (loaded.PanelOrder != null && !loaded.PanelOrder.Contains(PanelId.PhoneDeck))
-                                {
-                                    int callIdx = loaded.PanelOrder.IndexOf(PanelId.Calls);
-                                    if (callIdx >= 0) loaded.PanelOrder.Insert(callIdx, PanelId.PhoneDeck);
-                                    else loaded.PanelOrder.Add(PanelId.PhoneDeck);
-                                }
+                                int prevRev = loaded.ConfigRevision;
+                                // Note: never force-insert PhoneDeck or other modules on startup so
+                                // disabled modules stay disabled across restarts.
+                                if (loaded.ConfigRevision < 6)
+                                    loaded.ConfigRevision = 6;
                                 // A config from the first tools build defaulted to
                                 // OpenAI, which needs a key. Move that untouched default to
                                 // the keyless Free provider once; an explicit key/provider
                                 // choice is left alone.
-                                if (loaded.ConfigRevision < 4)
+                                if (prevRev < 4)
                                 {
                                     if (string.Equals(loaded.AiProvider, "OpenAI", StringComparison.OrdinalIgnoreCase) &&
                                         string.Equals(loaded.AiModel, "gpt-4o-mini", StringComparison.OrdinalIgnoreCase) &&
@@ -878,7 +882,6 @@ namespace OpenPixel.Core
                                         loaded.AiBaseUrl = "https://text.pollinations.ai";
                                         loaded.AiModel = "openai";
                                     }
-                                    loaded.ConfigRevision = 4;
                                 }
 
                                 // File Converter is now a radial overlay + Settings feature, not a notch tab.
@@ -886,7 +889,7 @@ namespace OpenPixel.Core
 
                                 // One-time migration to customizable notch modules: keep everything up to Mic
                                 // enabled by default, and disable modules after Mic by default (user can toggle any).
-                                if (loaded.ConfigRevision < 5)
+                                if (prevRev < 5)
                                 {
                                     if (loaded.PanelOrder != null)
                                     {
@@ -896,7 +899,6 @@ namespace OpenPixel.Core
                                             p == PanelId.Discord || p == PanelId.Files ||
                                             p == PanelId.Wallpapers);
                                     }
-                                    loaded.ConfigRevision = 5;
                                 }
                                 if (!loaded.MemoryPanelMigrated)
                                 {

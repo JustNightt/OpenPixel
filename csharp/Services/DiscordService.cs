@@ -222,7 +222,80 @@ namespace OpenPixel.Services
                 try
                 {
                     await RequestAsync("SELECT_VOICE_CHANNEL", new { channel_id = channelId, force = true }, 8000).ConfigureAwait(false);
+                    lock (state.SyncRoot) state.Discord.ShowChannelSwitcher = false;
                     await RefreshVoiceAsync(state).ConfigureAwait(false);
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void ToggleNoiseSuppression(GlobalAppState state)
+        {
+            if (state == null) return;
+            bool next = !state.Discord.NoiseSuppression;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SET_VOICE_SETTINGS", new { noise_suppression = next }, 6000).ConfigureAwait(false);
+                    lock (state.SyncRoot) state.Discord.NoiseSuppression = next;
+                    WindowsSystemHooks.RequestUiWake();
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void ToggleMemberLocalMute(GlobalAppState state, string userId)
+        {
+            if (state == null || string.IsNullOrWhiteSpace(userId)) return;
+            bool nextMute;
+            float curVol;
+            lock (state.SyncRoot)
+            {
+                var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
+                if (m == null) return;
+                nextMute = !m.LocalMute;
+                curVol = m.LocalVolume;
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SET_USER_VOICE_SETTINGS", new { user_id = userId, mute = nextMute, volume = curVol }, 6000).ConfigureAwait(false);
+                    lock (state.SyncRoot)
+                    {
+                        var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
+                        if (m != null) m.LocalMute = nextMute;
+                    }
+                    WindowsSystemHooks.RequestUiWake();
+                }
+                catch (Exception ex) { SetError(state, ex.Message); }
+            });
+        }
+
+        public static void AdjustMemberVolume(GlobalAppState state, string userId, float delta)
+        {
+            if (state == null || string.IsNullOrWhiteSpace(userId)) return;
+            float nextVol;
+            bool curMute;
+            lock (state.SyncRoot)
+            {
+                var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
+                if (m == null) return;
+                nextVol = Math.Clamp(m.LocalVolume + delta, 0.0f, 200.0f);
+                curMute = m.LocalMute;
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RequestAsync("SET_USER_VOICE_SETTINGS", new { user_id = userId, mute = curMute, volume = nextVol }, 6000).ConfigureAwait(false);
+                    lock (state.SyncRoot)
+                    {
+                        var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
+                        if (m != null) m.LocalVolume = nextVol;
+                    }
+                    WindowsSystemHooks.RequestUiWake();
                 }
                 catch (Exception ex) { SetError(state, ex.Message); }
             });

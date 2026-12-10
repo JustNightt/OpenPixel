@@ -153,7 +153,7 @@ namespace OpenPixel.UI
         //     SHELLDLL_DefView and miss pointer input, whereas Progman-owned
         //     HWND_BOTTOM widgets stay visible, draggable, below active windows,
         //     and survive Win+D (Show Desktop).
-        public static bool Attach(IntPtr hwnd, bool asWallpaper = false)
+        public static bool Attach(IntPtr hwnd, bool asWallpaper = false, System.Drawing.Rectangle? targetBounds = null)
         {
             if (hwnd == IntPtr.Zero || !Win32Layered.IsWindow(hwnd)) return false;
             try
@@ -223,7 +223,7 @@ namespace OpenPixel.UI
                 // Windows 11 24H2+: Progman has WS_EX_NOREDIRECTIONBITMAP and spawns WorkerW as a direct child of Progman.
                 bool isRaisedDesktop = hasNoRedirection || (childWorkerW != IntPtr.Zero && workerW == IntPtr.Zero);
 
-                var scr = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+                var scr = targetBounds ?? System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
 
                 if (isRaisedDesktop)
                 {

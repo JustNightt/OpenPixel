@@ -57,11 +57,18 @@ namespace OpenPixel.UI
         private int _hoverIdx = -1;
         private readonly ToolTip _tooltip = new() { AutoPopDelay = 4000, InitialDelay = 250, ReshowDelay = 100 };
         private int _lastTipIdx = -1;
+        private long _shownAtMs;
+        private int _targetTop;
+        private readonly System.Windows.Forms.Timer _openAnimTimer = new() { Interval = 10 };
+        public long LastHiddenMs { get; private set; }
 
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, int dwFlags, System.Text.StringBuilder lpExeName, ref int lpdwSize);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
 
         public TrayOverflowPopupForm(GlobalAppState state, Action onClosed)
         {
@@ -74,6 +81,16 @@ namespace OpenPixel.UI
             StartPosition = FormStartPosition.Manual;
             BackColor = Color.FromArgb(24, 24, 28);
             KeyPreview = true;
+            _openAnimTimer.Tick += (_, _) =>
+            {
+                if (IsDisposed || !Visible) { _openAnimTimer.Stop(); return; }
+                float t = Math.Clamp((Environment.TickCount64 - _shownAtMs) / 160.0f, 0.0f, 1.0f);
+                float ease = 1.0f - MathF.Pow(1.0f - t, 3.0f);
+                Opacity = ease;
+                int wantTop = _targetTop + (int)MathF.Round((1.0f - ease) * 12.0f);
+                if (Top != wantTop) Top = wantTop;
+                if (t >= 1.0f) _openAnimTimer.Stop();
+            };
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -102,21 +119,53 @@ namespace OpenPixel.UI
 
             int left = Math.Clamp(anchorScreenX - w / 2, monitorBounds.Left + 8, monitorBounds.Right - w - 8);
             int top = Math.Max(monitorBounds.Top + 8, taskbarTopScreenY - h - 10);
+            _targetTop = top;
 
-            Bounds = new Rectangle(left, top, w, h);
+            Bounds = new Rectangle(left, top + 12, w, h);
+            Opacity = 0.0;
             _hoverIdx = -1;
             _lastTipIdx = -1;
+            _shownAtMs = Environment.TickCount64;
             Invalidate();
 
             if (!Visible) Show();
             BringToFront();
-            Activate();
+            _openAnimTimer.Start();
+            // Defer SetForegroundWindow onto next message turn so the taskbar's mouse-up
+            // doesn't immediately steal focus and trigger OnDeactivate!
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (!IsDisposed && Visible)
+                    {
+                        SetForegroundWindow(Handle);
+                        Activate();
+                    }
+                }));
+            }
+            catch { }
+        }
+
+        private static string TryGetProcessPathSafe(int pid)
+        {
+            IntPtr hProc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (hProc == IntPtr.Zero) return "";
+            try
+            {
+                var sb = new System.Text.StringBuilder(512);
+                int len = sb.Capacity;
+                return QueryFullProcessImageNameW(hProc, 0, sb, ref len) ? sb.ToString(0, len) : "";
+            }
+            catch { return ""; }
+            finally { CloseHandle(hProc); }
         }
 
         private void RebuildItems()
         {
             ClearItems();
             var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // 1. Live Shell_NotifyIcon tray entries (real tooltips & native tray click callbacks)
             try
@@ -142,48 +191,131 @@ namespace OpenPixel.UI
             }
             catch { }
 
-            // 2. Running background mini-apps (Steam, Discord, Spotify, OBS, etc.) that registered before OpenPixel launched
+            // Build lookup of ALL currently running user processes (using PROCESS_QUERY_LIMITED_INFORMATION
+            // so elevated apps like Afterburner, Vanguard, NVIDIA, Wallpaper Engine are NEVER skipped!)
+            int ownPid = Environment.ProcessId;
+            var runningByPath = new Dictionary<string, (int Pid, IntPtr MainHwnd, string ProcName)>(StringComparer.OrdinalIgnoreCase);
+            var runningByName = new Dictionary<string, (int Pid, IntPtr MainHwnd, string Path)>(StringComparer.OrdinalIgnoreCase);
+            foreach (Process p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id == ownPid || p.SessionId == 0) continue;
+                    string pname = p.ProcessName ?? "";
+                    if (string.IsNullOrWhiteSpace(pname)) continue;
+                    string exePath = TryGetProcessPathSafe(p.Id);
+                    IntPtr mh = IntPtr.Zero;
+                    try { mh = p.MainWindowHandle; } catch { }
+                    if (!string.IsNullOrEmpty(exePath))
+                    {
+                        if (!runningByPath.ContainsKey(exePath) || mh != IntPtr.Zero)
+                            runningByPath[exePath] = (p.Id, mh, pname);
+                    }
+                    if (!runningByName.ContainsKey(pname) || mh != IntPtr.Zero)
+                        runningByName[pname] = (p.Id, mh, exePath);
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+
+            // 2. Exact Windows 11 System Tray registry (HKCU\Control Panel\NotifyIconSettings):
+            // Shows the EXACT apps registered in your Windows taskbar overflow (^) that are currently running!
             try
             {
-                int ownPid = Environment.ProcessId;
-                var seenProc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (Process p in Process.GetProcesses())
+                using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings");
+                if (root != null)
                 {
-                    try
+                    foreach (string subName in root.GetSubKeyNames())
                     {
-                        if (p.Id == ownPid || p.SessionId == 0) continue;
-                        string pname = p.ProcessName ?? "";
-                        if (string.IsNullOrWhiteSpace(pname) || !KnownTrayProcesses.Contains(pname)) continue;
-                        if (!seenProc.Add(pname)) continue;
-
-                        // Skip if already represented by a native TrayEntry with matching name
-                        if (seenNames.Any(s => s.Contains(pname, StringComparison.OrdinalIgnoreCase))) continue;
-
-                        string exePath = "";
-                        try { exePath = p.MainModule?.FileName ?? ""; } catch { }
-                        if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) continue;
-
-                        Bitmap bmp = null;
                         try
                         {
-                            using Icon ico = Icon.ExtractAssociatedIcon(exePath);
-                            if (ico != null) bmp = ico.ToBitmap();
+                            using var sub = root.OpenSubKey(subName);
+                            if (sub == null) continue;
+                            string rawPath = sub.GetValue("ExecutablePath") as string ?? "";
+                            if (string.IsNullOrWhiteSpace(rawPath)) continue;
+                            string exePath = Environment.ExpandEnvironmentVariables(rawPath).Trim('"');
+                            string fileNameNoExt = Path.GetFileNameWithoutExtension(exePath);
+                            if (string.IsNullOrWhiteSpace(fileNameNoExt)) continue;
+                            if (fileNameNoExt.Equals("OpenPixel", StringComparison.OrdinalIgnoreCase) ||
+                                fileNameNoExt.Equals("OpenPlayer", StringComparison.OrdinalIgnoreCase) ||
+                                fileNameNoExt.Equals("explorer", StringComparison.OrdinalIgnoreCase)) continue;
+
+                            bool matched = runningByPath.TryGetValue(exePath, out var procInfo);
+                            if (!matched && runningByName.TryGetValue(fileNameNoExt, out var byName))
+                            {
+                                matched = true;
+                                procInfo = (byName.Pid, byName.MainHwnd, fileNameNoExt);
+                                if (!string.IsNullOrEmpty(byName.Path)) exePath = byName.Path;
+                            }
+                            if (!matched) continue;
+                            if (!seenPaths.Add(exePath)) continue;
+
+                            string tip = (sub.GetValue("InitialTooltip") as string ?? "").Trim();
+                            int nl = tip.IndexOfAny(new[] { '\r', '\n' });
+                            if (nl > 0) tip = tip.Substring(0, nl).Trim();
+                            if (string.IsNullOrWhiteSpace(tip)) tip = PrettyProcessName(fileNameNoExt);
+                            if (tip.Length > 36) tip = tip.Substring(0, 36) + "...";
+                            if (seenNames.Any(s => s.Equals(tip, StringComparison.OrdinalIgnoreCase))) continue;
+
+                            Bitmap bmp = null;
+                            try
+                            {
+                                if (File.Exists(exePath))
+                                {
+                                    using Icon ico = Icon.ExtractAssociatedIcon(exePath);
+                                    if (ico != null) bmp = ico.ToBitmap();
+                                }
+                            }
+                            catch { }
+
+                            _items.Add(new OverflowItem
+                            {
+                                Name = tip,
+                                Icon = bmp,
+                                OwnsIcon = bmp != null,
+                                ProcessId = procInfo.Pid,
+                                ExePath = exePath,
+                                MainHwnd = procInfo.MainHwnd
+                            });
+                            seenNames.Add(tip);
                         }
                         catch { }
+                    }
+                }
+            }
+            catch { }
 
-                        string displayName = PrettyProcessName(pname);
-                        _items.Add(new OverflowItem
-                        {
-                            Name = displayName,
-                            Icon = bmp,
-                            OwnsIcon = bmp != null,
-                            ProcessId = p.Id,
-                            ExePath = exePath,
-                            MainHwnd = p.MainWindowHandle
-                        });
+            // 3. Fallback scan for well-known tray mini-apps in case Windows hasn't flushed NotifyIconSettings yet
+            try
+            {
+                foreach (var kv in runningByName)
+                {
+                    string pname = kv.Key;
+                    if (!KnownTrayProcesses.Contains(pname)) continue;
+                    string exePath = kv.Value.Path;
+                    if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) continue;
+                    if (!seenPaths.Add(exePath)) continue;
+                    if (seenNames.Any(s => s.Contains(pname, StringComparison.OrdinalIgnoreCase))) continue;
+
+                    Bitmap bmp = null;
+                    try
+                    {
+                        using Icon ico = Icon.ExtractAssociatedIcon(exePath);
+                        if (ico != null) bmp = ico.ToBitmap();
                     }
                     catch { }
-                    finally { p.Dispose(); }
+
+                    string displayName = PrettyProcessName(pname);
+                    _items.Add(new OverflowItem
+                    {
+                        Name = displayName,
+                        Icon = bmp,
+                        OwnsIcon = bmp != null,
+                        ProcessId = kv.Value.Pid,
+                        ExePath = exePath,
+                        MainHwnd = kv.Value.MainHwnd
+                    });
+                    seenNames.Add(displayName);
                 }
             }
             catch { }
@@ -408,12 +540,16 @@ namespace OpenPixel.UI
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
+            // Ignore spurious deactivation while the taskbar click that opened us is still completing
+            if (Environment.TickCount64 - _shownAtMs < 320) return;
             HidePopup();
         }
 
         public void HidePopup()
         {
+            _openAnimTimer.Stop();
             if (Visible) Hide();
+            LastHiddenMs = Environment.TickCount64;
             _onClosed?.Invoke();
         }
 
@@ -421,6 +557,7 @@ namespace OpenPixel.UI
         {
             if (disposing)
             {
+                _openAnimTimer.Dispose();
                 ClearItems();
                 _tooltip.Dispose();
             }

@@ -5131,8 +5131,14 @@ namespace OpenPixel.Services
                 if (_recThread != null && _recThread.IsAlive) return;
                 Screen scr = GetTargetScreen(state);
                 Rectangle bounds = scr?.Bounds ?? Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-                int width = Math.Max(64, bounds.Width & ~1);
-                int height = Math.Max(64, bounds.Height & ~1);
+                int srcW = Math.Max(64, bounds.Width);
+                int srcH = Math.Max(64, bounds.Height);
+                // Windows inbox H.264 MFT defaults to Level 4.1 (max 1920x1080 / 2048x1088).
+                // Preserve exact aspect ratio and cap to 1920x1080 (even dimensions) so 1440p/4K/ultrawide
+                // monitors NEVER fail SetInputMediaType and produce 0-byte MP4 files!
+                float encScale = MathF.Min(1.0f, MathF.Min(1920.0f / srcW, 1080.0f / srcH));
+                int width = Math.Max(64, ((int)MathF.Round(srcW * encScale)) & ~1);
+                int height = Math.Max(64, ((int)MathF.Round(srcH * encScale)) & ~1);
                 string recDir = ConfigManager.GetCapturesDirectory();
                 try { Directory.CreateDirectory(recDir); } catch { }
                 string outPath = Path.Combine(recDir, $"Recording_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
@@ -5147,7 +5153,7 @@ namespace OpenPixel.Services
                     _lastSyncedRecording = true;
                 }
 
-                _recThread = new Thread(() => RecordScreenLoop(state, bounds.Left, bounds.Top, width, height, outPath))
+                _recThread = new Thread(() => RecordScreenLoop(state, bounds.Left, bounds.Top, srcW, srcH, width, height, outPath))
                 {
                     IsBackground = true,
                     Name = "OpenPixelScreenRecorder"
@@ -5177,7 +5183,7 @@ namespace OpenPixel.Services
             }
         }
 
-        private static unsafe void RecordScreenLoop(GlobalAppState state, int srcX, int srcY, int width, int height, string outPath)
+        private static unsafe void RecordScreenLoop(GlobalAppState state, int srcX, int srcY, int srcW, int srcH, int width, int height, string outPath)
         {
             bool mfStarted = false;
             MediaFoundationInterop.IMFSinkWriter writer = null;
@@ -5186,6 +5192,83 @@ namespace OpenPixel.Services
             IntPtr hDib = IntPtr.Zero;
             IntPtr oldObj = IntPtr.Zero;
             IntPtr dibBits = IntPtr.Zero;
+            long framesWritten = 0;
+
+            static bool TryInitWriter(string path, int w, int h, uint fps, bool enableHw, bool setStride, out MediaFoundationInterop.IMFSinkWriter outWriter, out uint outStreamIdx)
+            {
+                outWriter = null;
+                outStreamIdx = 0;
+                MediaFoundationInterop.IMFAttributes attrs = null;
+                try
+                {
+                    if (MediaFoundationInterop.MFCreateAttributes(out attrs, 2) >= 0 && attrs != null)
+                    {
+                        Guid hwAttr = MediaFoundationInterop.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS;
+                        Guid noThrottle = MediaFoundationInterop.MF_SINK_WRITER_DISABLE_THROTTLING;
+                        attrs.SetUINT32(ref hwAttr, enableHw ? 1u : 0u);
+                        attrs.SetUINT32(ref noThrottle, 1u);
+                    }
+
+                    int hr = MediaFoundationInterop.MFCreateSinkWriterFromURL(path, IntPtr.Zero, attrs, out outWriter);
+                    if (hr < 0 || outWriter == null) return false;
+
+                    Guid gMajor = MediaFoundationInterop.MF_MT_MAJOR_TYPE;
+                    Guid gSub = MediaFoundationInterop.MF_MT_SUBTYPE;
+                    Guid gBitrate = MediaFoundationInterop.MF_MT_AVG_BITRATE;
+                    Guid gInterlace = MediaFoundationInterop.MF_MT_INTERLACE_MODE;
+                    Guid gFrameSize = MediaFoundationInterop.MF_MT_FRAME_SIZE;
+                    Guid gFrameRate = MediaFoundationInterop.MF_MT_FRAME_RATE;
+                    Guid gPar = MediaFoundationInterop.MF_MT_PIXEL_ASPECT_RATIO;
+                    Guid gStride = MediaFoundationInterop.MF_MT_DEFAULT_STRIDE;
+
+                    Guid majorVideo = MediaFoundationInterop.MFMediaType_Video;
+                    Guid h264Sub = MediaFoundationInterop.MFVideoFormat_H264;
+                    Guid rgb32Sub = MediaFoundationInterop.MFVideoFormat_RGB32;
+
+                    ulong frameSizeVal = ((ulong)(uint)w << 32) | (uint)h;
+                    ulong frameRateVal = ((ulong)fps << 32) | 1u;
+                    ulong parVal = (1UL << 32) | 1u;
+
+                    MediaFoundationInterop.MFCreateMediaType(out var outType);
+                    outType.SetGUID(ref gMajor, ref majorVideo);
+                    outType.SetGUID(ref gSub, ref h264Sub);
+                    outType.SetUINT32(ref gBitrate, 8_000_000);
+                    outType.SetUINT32(ref gInterlace, 2); // Progressive
+                    outType.SetUINT64(ref gFrameSize, frameSizeVal);
+                    outType.SetUINT64(ref gFrameRate, frameRateVal);
+                    outType.SetUINT64(ref gPar, parVal);
+
+                    hr = outWriter.AddStream(outType, out outStreamIdx);
+                    Marshal.ReleaseComObject(outType);
+                    if (hr < 0) { Marshal.ReleaseComObject(outWriter); outWriter = null; return false; }
+
+                    MediaFoundationInterop.MFCreateMediaType(out var inType);
+                    inType.SetGUID(ref gMajor, ref majorVideo);
+                    inType.SetGUID(ref gSub, ref rgb32Sub);
+                    inType.SetUINT32(ref gInterlace, 2);
+                    inType.SetUINT64(ref gFrameSize, frameSizeVal);
+                    inType.SetUINT64(ref gFrameRate, frameRateVal);
+                    inType.SetUINT64(ref gPar, parVal);
+                    if (setStride) inType.SetUINT32(ref gStride, (uint)(w * 4));
+
+                    hr = outWriter.SetInputMediaType(outStreamIdx, inType, IntPtr.Zero);
+                    Marshal.ReleaseComObject(inType);
+                    if (hr < 0) { Marshal.ReleaseComObject(outWriter); outWriter = null; return false; }
+
+                    hr = outWriter.BeginWriting();
+                    if (hr < 0) { Marshal.ReleaseComObject(outWriter); outWriter = null; return false; }
+                    return true;
+                }
+                catch
+                {
+                    if (outWriter != null) { try { Marshal.ReleaseComObject(outWriter); } catch { } outWriter = null; }
+                    return false;
+                }
+                finally
+                {
+                    if (attrs != null) { try { Marshal.ReleaseComObject(attrs); } catch { } }
+                }
+            }
 
             try
             {
@@ -5193,67 +5276,22 @@ namespace OpenPixel.Services
                 if (hr < 0) return;
                 mfStarted = true;
 
-                MediaFoundationInterop.IMFAttributes writerAttrs = null;
-                if (MediaFoundationInterop.MFCreateAttributes(out writerAttrs, 1) >= 0 && writerAttrs != null)
+                const uint fps = 30;
+                // Try Software MFT + RGB32 first (most universally compatible with Color Converter DSP on all GPUs),
+                // then Hardware MFT, then default-stride variant if needed — eliminates 0-byte MP4 failures!
+                uint streamIndex = 0;
+                bool useTopDown = true;
+                if (!TryInitWriter(outPath, width, height, fps, enableHw: false, setStride: true, out writer, out streamIndex))
                 {
-                    Guid hwAttr = MediaFoundationInterop.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS;
-                    writerAttrs.SetUINT32(ref hwAttr, 1);
+                    if (!TryInitWriter(outPath, width, height, fps, enableHw: true, setStride: true, out writer, out streamIndex))
+                    {
+                        useTopDown = false;
+                        if (!TryInitWriter(outPath, width, height, fps, enableHw: false, setStride: false, out writer, out streamIndex))
+                            return;
+                    }
                 }
 
-                hr = MediaFoundationInterop.MFCreateSinkWriterFromURL(outPath, IntPtr.Zero, writerAttrs, out writer);
-                if (writerAttrs != null) Marshal.ReleaseComObject(writerAttrs);
-                if (hr < 0 || writer == null) return;
-
-                // Configure output stream (H.264)
-                MediaFoundationInterop.MFCreateMediaType(out var outType);
-                Guid gMajor = MediaFoundationInterop.MF_MT_MAJOR_TYPE;
-                Guid gSub = MediaFoundationInterop.MF_MT_SUBTYPE;
-                Guid gBitrate = MediaFoundationInterop.MF_MT_AVG_BITRATE;
-                Guid gInterlace = MediaFoundationInterop.MF_MT_INTERLACE_MODE;
-                Guid gFrameSize = MediaFoundationInterop.MF_MT_FRAME_SIZE;
-                Guid gFrameRate = MediaFoundationInterop.MF_MT_FRAME_RATE;
-                Guid gPar = MediaFoundationInterop.MF_MT_PIXEL_ASPECT_RATIO;
-                Guid gStride = MediaFoundationInterop.MF_MT_DEFAULT_STRIDE;
-
-                Guid majorVideo = MediaFoundationInterop.MFMediaType_Video;
-                Guid h264Sub = MediaFoundationInterop.MFVideoFormat_H264;
-                Guid rgb32Sub = MediaFoundationInterop.MFVideoFormat_RGB32;
-
-                const uint fps = 30;
-                ulong frameSizeVal = ((ulong)(uint)width << 32) | (uint)height;
-                ulong frameRateVal = ((ulong)fps << 32) | 1u;
-                ulong parVal = (1UL << 32) | 1u;
-
-                outType.SetGUID(ref gMajor, ref majorVideo);
-                outType.SetGUID(ref gSub, ref h264Sub);
-                outType.SetUINT32(ref gBitrate, 8_000_000);
-                outType.SetUINT32(ref gInterlace, 2); // Progressive
-                outType.SetUINT64(ref gFrameSize, frameSizeVal);
-                outType.SetUINT64(ref gFrameRate, frameRateVal);
-                outType.SetUINT64(ref gPar, parVal);
-
-                hr = writer.AddStream(outType, out uint streamIndex);
-                Marshal.ReleaseComObject(outType);
-                if (hr < 0) return;
-
-                // Configure input stream (top-down RGB32)
-                MediaFoundationInterop.MFCreateMediaType(out var inType);
-                inType.SetGUID(ref gMajor, ref majorVideo);
-                inType.SetGUID(ref gSub, ref rgb32Sub);
-                inType.SetUINT32(ref gInterlace, 2);
-                inType.SetUINT64(ref gFrameSize, frameSizeVal);
-                inType.SetUINT64(ref gFrameRate, frameRateVal);
-                inType.SetUINT64(ref gPar, parVal);
-                inType.SetUINT32(ref gStride, (uint)(width * 4));
-
-                hr = writer.SetInputMediaType(streamIndex, inType, IntPtr.Zero);
-                Marshal.ReleaseComObject(inType);
-                if (hr < 0) return;
-
-                hr = writer.BeginWriting();
-                if (hr < 0) return;
-
-                // Top-down 32bpp DIB section (negative height => stride = width * 4, top-down!)
+                // 32bpp DIB section (negative height => top-down, positive => bottom-up)
                 hdcScreen = Win32Layered.GetDC(IntPtr.Zero);
                 hdcMem = Win32Layered.CreateCompatibleDC(hdcScreen);
                 var bmi = new Win32Layered.BITMAPINFO
@@ -5262,7 +5300,7 @@ namespace OpenPixel.Services
                     {
                         biSize = Marshal.SizeOf<Win32Layered.BITMAPINFOHEADER>(),
                         biWidth = width,
-                        biHeight = -height,
+                        biHeight = useTopDown ? -height : height,
                         biPlanes = 1,
                         biBitCount = 32,
                         biCompression = 0
@@ -5280,7 +5318,7 @@ namespace OpenPixel.Services
 
                 while (!_recStopRequested)
                 {
-                    Win32Layered.StretchBlt(hdcMem, 0, 0, width, height, hdcScreen, srcX, srcY, width, height, 0x00CC0020 /* SRCCOPY */);
+                    Win32Layered.StretchBlt(hdcMem, 0, 0, width, height, hdcScreen, srcX, srcY, srcW, srcH, 0x00CC0020 /* SRCCOPY */);
 
                     if (MediaFoundationInterop.MFCreateMemoryBuffer(bufLen, out var mfBuf) >= 0 && mfBuf != null)
                     {
@@ -5302,7 +5340,8 @@ namespace OpenPixel.Services
                                         sample.AddBuffer(mfBuf);
                                         sample.SetSampleTime(rtStart);
                                         sample.SetSampleDuration(frameDurationHns);
-                                        writer.WriteSample(streamIndex, sample);
+                                        if (writer.WriteSample(streamIndex, sample) >= 0)
+                                            framesWritten++;
                                     }
                                     finally { Marshal.ReleaseComObject(sample); }
                                 }
@@ -5318,7 +5357,8 @@ namespace OpenPixel.Services
                     if (sleepMs > 1) Thread.Sleep(sleepMs);
                 }
 
-                writer.DoFinalize();
+                if (framesWritten > 0)
+                    writer.DoFinalize();
             }
             catch { }
             finally
@@ -5330,11 +5370,22 @@ namespace OpenPixel.Services
                 if (writer != null) { try { Marshal.ReleaseComObject(writer); } catch { } }
                 if (mfStarted) { try { MediaFoundationInterop.MFShutdown(); } catch { } }
 
+                lock (state.SyncRoot)
+                {
+                    state.IsRecordingScreen = false;
+                    state.RecSpring.SetTarget(0.0f, state.Settings.ReduceMotion);
+                    _lastSyncedRecording = false;
+                }
+
                 if (File.Exists(outPath))
                 {
                     long fsize = 0;
                     try { fsize = new FileInfo(outPath).Length; } catch { }
-                    if (fsize > 0)
+                    if (fsize == 0 || framesWritten == 0)
+                    {
+                        try { File.Delete(outPath); } catch { }
+                    }
+                    else if (fsize > 0)
                     {
                         lock (state.SyncRoot)
                         {
@@ -6636,6 +6687,7 @@ namespace OpenPixel.Services
         public static readonly Guid MF_MT_PIXEL_ASPECT_RATIO = new("c6376a1e-8d0a-4027-be45-6d9a0ad39bb6");
         public static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
         public static readonly Guid MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS = new("a634a91c-822b-4fb8-9494-4de4b551f39f");
+        public static readonly Guid MF_SINK_WRITER_DISABLE_THROTTLING = new("08b845d8-2b74-4afe-9d53-be16d2d5ae4f");
 
         public static readonly Guid MFMediaType_Video = new("73646976-0000-0010-8000-00AA00389B71");
         public static readonly Guid MFVideoFormat_H264 = new("34363248-0000-0010-8000-00AA00389B71");

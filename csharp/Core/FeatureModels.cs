@@ -31,6 +31,21 @@ namespace OpenPixel.Core
         public int Level { get; set; } // 0..4
     }
 
+    public sealed class GitHubRepoInfo
+    {
+        public string FullName { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string Language { get; set; } = "";
+        public int Stars { get; set; }
+        public int Forks { get; set; }
+        public int OpenIssues { get; set; }
+        public int Watchers { get; set; }
+        public bool HasExactWatchers { get; set; }
+        public string HtmlUrl { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+    }
+
     public sealed class GitHubSnapshot
     {
         public bool Loading { get; set; }
@@ -44,6 +59,12 @@ namespace OpenPixel.Core
         public string Error { get; set; } = "";
         public long FetchedMs { get; set; }
         public List<GitHubDay> Days { get; } = new();
+        public List<GitHubRepoInfo> Repos { get; } = new();
+        public bool ReposLoading { get; set; }
+        public string ReposError { get; set; } = "";
+        public long ReposFetchedMs { get; set; }
+        public bool ShowReposView { get; set; }
+        public int RepoPage { get; set; }
     }
 
     public sealed class DiscordMemberInfo
@@ -56,6 +77,8 @@ namespace OpenPixel.Core
         public bool SelfMute { get; set; }
         public bool SelfDeaf { get; set; }
         public bool Speaking { get; set; }
+        public bool LocalMute { get; set; }
+        public float LocalVolume { get; set; } = 100.0f;
     }
 
     public sealed class DiscordVoiceChannelInfo
@@ -80,6 +103,8 @@ namespace OpenPixel.Core
         public bool SelfMute { get; set; }
         public bool SelfDeaf { get; set; }
         public bool PushToTalk { get; set; }
+        public bool NoiseSuppression { get; set; } = true;
+        public bool ShowChannelSwitcher { get; set; }
         public float OutputVolume { get; set; } = 100.0f;
         public float InputVolume { get; set; } = 100.0f;
         public long CallStartedMs { get; set; }

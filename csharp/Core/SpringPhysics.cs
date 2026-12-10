@@ -18,9 +18,8 @@ namespace OpenPixel.Core
 
     public static class SpringPresets
     {
-        // Silky, weighted, luxury Dynamic Island spring curves:
-        // unhurried cushioned Open with subtle settle, buttery zero-bounce Close, smooth Panel morph.
-        public static readonly SpringSpec Open  = new(185.0f, 22.2f, 1.0f);
+        // Silky, critically-damped Dynamic Island spring curves (zero first-open overshoot/shake)
+        public static readonly SpringSpec Open  = new(185.0f, 27.2f, 1.0f);
         public static readonly SpringSpec Close = new(165.0f, 25.7f, 1.0f);
         public static readonly SpringSpec Fade  = new(320.0f, 35.8f, 1.0f);
         public static readonly SpringSpec Panel = new(540.0f, 46.5f, 1.0f);

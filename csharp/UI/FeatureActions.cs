@@ -146,20 +146,171 @@ namespace OpenPixel.UI
 
         public static void EditDiscordClientId(GlobalAppState state)
         {
-            string value = TextPromptForm.Ask("Discord Client ID", "From discord.com/developers → your application → OAuth2. Add http://localhost as a redirect.",
-                state.Settings.DiscordClientId);
-            if (value == null) return;
-            state.Settings.DiscordClientId = value.Trim();
-            Save(state);
+            SetupDiscordWizard(state);
         }
 
         public static void EditDiscordSecret(GlobalAppState state)
         {
-            string value = TextPromptForm.AskSecret("Discord Client Secret",
-                "Optional. Stored in Windows Credential Manager. Leave empty to remove it.", "");
-            if (value == null) return;
-            CredentialStore.Save(FeatureCredentialTargets.DiscordClientSecret, value.Trim());
-            WindowsSystemHooks.RequestUiWake();
+            SetupDiscordWizard(state);
+        }
+
+        public static void CopyDiscordRedirectUrl()
+        {
+            try
+            {
+                WindowsSystemHooks.SuppressNextClipboardUpdate(1200);
+                Clipboard.SetText("http://localhost");
+            }
+            catch { }
+        }
+
+        public static void SetupDiscordWizard(GlobalAppState state)
+        {
+            if (state == null) return;
+            using var dlg = new Form
+            {
+                Text = "Connect Discord to OpenPixel",
+                Width = 480,
+                Height = 400,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterScreen,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                TopMost = true,
+                BackColor = Color.FromArgb(20, 20, 24),
+                ForeColor = Color.FromArgb(242, 242, 246),
+                Font = new Font("Segoe UI", 9.5f)
+            };
+
+            var title = new Label
+            {
+                Text = "Quick 4-Step Discord Setup (1 time only)",
+                Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+                ForeColor = Color.White,
+                Left = 20,
+                Top = 16,
+                Width = 430,
+                Height = 24
+            };
+
+            var steps = new Label
+            {
+                Text =
+                    "1. Click 'Open Discord Portal' → click 'New Application' → name it OpenPixel.\n" +
+                    "2. In the left menu click 'OAuth2' → under 'Redirects' click 'Add Redirect',\n" +
+                    "    paste  http://localhost  (click Copy URL below) → click 'Save Changes'.\n" +
+                    "3. Still on 'OAuth2', copy your Client ID and click 'Reset Secret' to copy Secret.\n" +
+                    "4. Paste both below and click 'Save & Connect' (make sure Discord desktop is open).",
+                ForeColor = Color.FromArgb(205, 208, 218),
+                Left = 20,
+                Top = 44,
+                Width = 435,
+                Height = 104
+            };
+
+            var portalBtn = new Button
+            {
+                Text = "1. Open Discord Portal",
+                Left = 20,
+                Top = 152,
+                Width = 175,
+                Height = 30,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(88, 101, 242),
+                ForeColor = Color.White
+            };
+            portalBtn.FlatAppearance.BorderSize = 0;
+            portalBtn.Click += (_, _) => OpenDiscordDeveloper();
+
+            var copyUrlBtn = new Button
+            {
+                Text = "2. Copy http://localhost",
+                Left = 204,
+                Top = 152,
+                Width = 175,
+                Height = 30,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(44, 46, 54),
+                ForeColor = Color.White
+            };
+            copyUrlBtn.FlatAppearance.BorderSize = 0;
+            copyUrlBtn.Click += (_, _) =>
+            {
+                CopyDiscordRedirectUrl();
+                copyUrlBtn.Text = "Copied http://localhost!";
+            };
+
+            var cidLbl = new Label { Text = "Client ID (Application ID):", Left = 20, Top = 194, Width = 430, Height = 18, ForeColor = Color.FromArgb(225, 226, 232) };
+            var cidBox = new TextBox
+            {
+                Left = 20,
+                Top = 214,
+                Width = 430,
+                Text = state.Settings.DiscordClientId ?? "",
+                BackColor = Color.FromArgb(32, 33, 38),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            string existingSecret = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret);
+            var secLbl = new Label { Text = "Client Secret (from OAuth2 → Reset Secret):", Left = 20, Top = 248, Width = 430, Height = 18, ForeColor = Color.FromArgb(225, 226, 232) };
+            var secBox = new TextBox
+            {
+                Left = 20,
+                Top = 268,
+                Width = 430,
+                Text = existingSecret ?? "",
+                UseSystemPasswordChar = true,
+                BackColor = Color.FromArgb(32, 33, 38),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            var saveBtn = new Button
+            {
+                Text = "Save & Connect",
+                Left = 270,
+                Top = 312,
+                Width = 180,
+                Height = 34,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(48, 209, 88),
+                ForeColor = Color.FromArgb(12, 14, 16),
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+            };
+            saveBtn.FlatAppearance.BorderSize = 0;
+            saveBtn.Click += (_, _) =>
+            {
+                string cid = (cidBox.Text ?? "").Trim();
+                string sec = (secBox.Text ?? "").Trim();
+                state.Settings.DiscordClientId = cid;
+                if (!string.IsNullOrEmpty(sec))
+                    CredentialStore.Save(FeatureCredentialTargets.DiscordClientSecret, sec);
+                Save(state);
+                dlg.DialogResult = DialogResult.OK;
+                dlg.Close();
+                if (!string.IsNullOrWhiteSpace(cid))
+                    DiscordService.Connect(state);
+            };
+
+            var cancelBtn = new Button
+            {
+                Text = "Cancel",
+                Left = 176,
+                Top = 312,
+                Width = 86,
+                Height = 34,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(40, 40, 46),
+                ForeColor = Color.White
+            };
+            cancelBtn.FlatAppearance.BorderSize = 0;
+            cancelBtn.Click += (_, _) => dlg.Close();
+
+            dlg.Controls.AddRange(new Control[] { title, steps, portalBtn, copyUrlBtn, cidLbl, cidBox, secLbl, secBox, saveBtn, cancelBtn });
+            dlg.AcceptButton = saveBtn;
+            dlg.CancelButton = cancelBtn;
+            dlg.ShowDialog();
         }
 
         public static void ConnectDiscord(GlobalAppState state) => DiscordService.Connect(state);

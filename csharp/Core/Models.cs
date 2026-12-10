@@ -19,7 +19,7 @@ namespace OpenPixel.Core
 
         public const float HMusic = 178.0f;
         public const float HChat = 172.0f;
-        public const float HShelf = 186.0f;
+        public const float HShelf = 212.0f;
         public const float HLauncher = 192.0f;
         public const float HCalls = 204.0f;
         public const float HWidgets = 228.0f;

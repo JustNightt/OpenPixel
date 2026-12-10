@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using OpenPixel.Core;
@@ -26,6 +27,7 @@ namespace OpenPixel.Services
         private static readonly Regex TotalYear = new(@"([\d,]+)\s+contributions?\s+in\s+\d{4}", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
         private static readonly Regex CountText = new(@"^(\d[\d,]*)\s+contribution", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static bool _fetching;
+        private static bool _fetchingRepos;
         private static string _detectedUser = "";
         private static long _detectedAtMs;
 
@@ -67,9 +69,20 @@ namespace OpenPixel.Services
                 state.GitHub.HasData = false;
                 state.GitHub.Error = "";
                 state.GitHub.Days.Clear();
+                state.GitHub.Repos.Clear();
+                state.GitHub.ReposFetchedMs = 0;
+                state.GitHub.ReposError = "";
+                state.GitHub.RepoPage = 0;
+            }
+            long now = ConfigManager.GetTickMs();
+            if (!_fetchingRepos && (force || state.GitHub.ReposFetchedMs == 0 || now - state.GitHub.ReposFetchedMs >= 15 * 60 * 1000))
+            {
+                _fetchingRepos = true;
+                state.GitHub.ReposLoading = true;
+                state.GitHub.ReposError = "";
+                _ = Task.Run(async () => await FetchReposAsync(state, user).ConfigureAwait(false));
             }
             if (_fetching) return;
-            long now = ConfigManager.GetTickMs();
             if (!force && state.GitHub.HasData && now - state.GitHub.FetchedMs < 15 * 60 * 1000) return;
             if (!force && state.GitHub.Error.Length > 0 && now - state.GitHub.FetchedMs < 60 * 1000) return;
 
@@ -215,6 +228,149 @@ namespace OpenPixel.Services
                 _fetching = false;
                 lock (state.SyncRoot) state.GitHub.Loading = false;
                 WindowsSystemHooks.RequestUiWake();
+            }
+        }
+
+        public static bool IsRepoPinned(GlobalAppState state, string fullName)
+        {
+            if (state?.Settings?.PinnedGitHubRepos == null || string.IsNullOrWhiteSpace(fullName)) return false;
+            return state.Settings.PinnedGitHubRepos.Any(p => string.Equals(p, fullName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static void TogglePinRepo(GlobalAppState state, string fullName)
+        {
+            if (state?.Settings == null || string.IsNullOrWhiteSpace(fullName)) return;
+            lock (state.SyncRoot)
+            {
+                state.Settings.PinnedGitHubRepos ??= new List<string>();
+                int idx = state.Settings.PinnedGitHubRepos.FindIndex(p => string.Equals(p, fullName, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0) state.Settings.PinnedGitHubRepos.RemoveAt(idx);
+                else state.Settings.PinnedGitHubRepos.Insert(0, fullName);
+            }
+            ConfigManager.SaveAtomic(state);
+            _ = Task.Run(async () => await FetchPinnedRepoDetailsAsync(state).ConfigureAwait(false));
+            WindowsSystemHooks.RequestUiWake();
+        }
+
+        public static void OpenRepoUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return;
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        }
+
+        private static async Task FetchReposAsync(GlobalAppState state, string user)
+        {
+            try
+            {
+                string url = "https://api.github.com/users/" + Uri.EscapeDataString(user) + "/repos?sort=updated&per_page=30&type=owner";
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+                req.Headers.TryAddWithoutValidation("User-Agent", "OpenPixel/" + AutoUpdater.CurrentVersion);
+                using HttpResponseMessage response = await Http.SendAsync(req).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException("GitHub API HTTP " + (int)response.StatusCode);
+
+                string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (!string.Equals((state.Settings.GitHubUsername ?? "").Trim(), user, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                var list = new List<GitHubRepoInfo>();
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement el in doc.RootElement.EnumerateArray())
+                    {
+                        string name = el.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                        string full = el.TryGetProperty("full_name", out var fEl) ? (fEl.GetString() ?? "") : name;
+                        if (string.IsNullOrWhiteSpace(name)) continue;
+                        list.Add(new GitHubRepoInfo
+                        {
+                            Name = name,
+                            FullName = full,
+                            Description = el.TryGetProperty("description", out var dEl) && dEl.ValueKind == JsonValueKind.String ? (dEl.GetString() ?? "") : "",
+                            Language = el.TryGetProperty("language", out var lEl) && lEl.ValueKind == JsonValueKind.String ? (lEl.GetString() ?? "") : "",
+                            Stars = el.TryGetProperty("stargazers_count", out var sEl) && sEl.TryGetInt32(out int sc) ? sc : 0,
+                            Forks = el.TryGetProperty("forks_count", out var fkEl) && fkEl.TryGetInt32(out int fc) ? fc : 0,
+                            OpenIssues = el.TryGetProperty("open_issues_count", out var iEl) && iEl.TryGetInt32(out int ic) ? ic : 0,
+                            // Note: /users/{user}/repos returns watchers_count == stargazers_count (GitHub API quirk).
+                            // True watchers (subscribers_count) are fetched per pinned repo in FetchPinnedRepoDetailsAsync.
+                            Watchers = 0,
+                            HasExactWatchers = false,
+                            HtmlUrl = el.TryGetProperty("html_url", out var uEl) ? (uEl.GetString() ?? "") : $"https://github.com/{full}",
+                            UpdatedAt = el.TryGetProperty("updated_at", out var upEl) ? (upEl.GetString() ?? "") : ""
+                        });
+                    }
+                }
+                lock (state.SyncRoot)
+                {
+                    state.GitHub.Repos.Clear();
+                    state.GitHub.Repos.AddRange(list);
+                    state.GitHub.ReposError = "";
+                    state.GitHub.ReposFetchedMs = ConfigManager.GetTickMs();
+                }
+                await FetchPinnedRepoDetailsAsync(state).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                lock (state.SyncRoot)
+                {
+                    state.GitHub.ReposError = ex.Message;
+                    state.GitHub.ReposFetchedMs = ConfigManager.GetTickMs();
+                }
+            }
+            finally
+            {
+                _fetchingRepos = false;
+                lock (state.SyncRoot) state.GitHub.ReposLoading = false;
+                WindowsSystemHooks.RequestUiWake();
+            }
+        }
+
+        // Fetches the individual /repos/{owner}/{repo} endpoint for pinned repos so we get the
+        // true GitHub "Watching" count (subscribers_count) instead of the legacy watchers_count (= stars).
+        private static async Task FetchPinnedRepoDetailsAsync(GlobalAppState state)
+        {
+            List<string> pinned;
+            lock (state.SyncRoot)
+            {
+                pinned = state.Settings.PinnedGitHubRepos != null
+                    ? new List<string>(state.Settings.PinnedGitHubRepos)
+                    : new List<string>();
+            }
+            if (pinned.Count == 0) return;
+
+            foreach (string fullName in pinned.Take(4))
+            {
+                if (string.IsNullOrWhiteSpace(fullName) || !fullName.Contains('/')) continue;
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/" + fullName.Trim());
+                    req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+                    req.Headers.TryAddWithoutValidation("User-Agent", "OpenPixel/" + AutoUpdater.CurrentVersion);
+                    using HttpResponseMessage resp = await Http.SendAsync(req).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode) continue;
+                    string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(json);
+                    var el = doc.RootElement;
+                    int stars = el.TryGetProperty("stargazers_count", out var sEl) && sEl.TryGetInt32(out int sc) ? sc : -1;
+                    int forks = el.TryGetProperty("forks_count", out var fEl) && fEl.TryGetInt32(out int fc) ? fc : -1;
+                    int issues = el.TryGetProperty("open_issues_count", out var iEl) && iEl.TryGetInt32(out int ic) ? ic : -1;
+                    int subs = el.TryGetProperty("subscribers_count", out var subEl) && subEl.TryGetInt32(out int subc) ? subc : -1;
+
+                    lock (state.SyncRoot)
+                    {
+                        var repo = state.GitHub.Repos.FirstOrDefault(r => string.Equals(r.FullName, fullName, StringComparison.OrdinalIgnoreCase));
+                        if (repo != null)
+                        {
+                            if (stars >= 0) repo.Stars = stars;
+                            if (forks >= 0) repo.Forks = forks;
+                            if (issues >= 0) repo.OpenIssues = issues;
+                            if (subs >= 0) { repo.Watchers = subs; repo.HasExactWatchers = true; }
+                        }
+                    }
+                    WindowsSystemHooks.RequestUiWake();
+                }
+                catch { }
             }
         }
 

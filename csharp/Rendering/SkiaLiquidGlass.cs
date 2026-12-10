@@ -399,13 +399,37 @@ half4 main(float2 fragCoord) {
                 uint ownPid = (uint)Environment.ProcessId;
                 IntPtr behindHwnd = IntPtr.Zero;
                 Rectangle behindRect = Rectangle.Empty;
+                bool fullyCoveredByWindow = false;
                 // Match against the ACTUAL notch/window rect (e.g. 154x20 when idling), NOT the giant 960x560 pre-blur zone,
                 // so a smaller floating app (like Files or Task Manager) in the middle of the screen never hijacks the backdrop
                 // away from a maximized browser sitting behind the top notch!
                 Rectangle probeRect = hitCheckRect ?? targetRect;
 
-                // Always scan the real visible window stack behind targetRect (never rely solely on
-                // IsDesktopForeground, which can briefly flip true during Alt+Tab / focus handoffs and cause random wallpaper flickers!).
+                // Fast native Rust multi-window Z-order scanner & back-to-front compositor:
+                // Captures ALL overlapping visible windows behind targetRect (e.g. Task Manager over Opera over Desktop)
+                // in exact Z-order so audio animations, hovers, and collapse-to-idle NEVER flash the desktop wallpaper!
+                if (!TryCropWallpaperToCapBits(targetRect, capW, capH))
+                    FillAmbientFallbackToCapBits(capW, capH, isCandy);
+
+                if (RustNativeBridge.TryCaptureBehindRect(
+                        targetRect, probeRect, ownPid, _capDc, capW, capH,
+                        out int rustFound, out int rustDrawn, out bool rustFullCover))
+                {
+                    if (rustFound > 0)
+                    {
+                        // Real app window(s) are behind the notch: if capture failed momentarily,
+                        // return false so the caller keeps its previous valid blurred frame instead of flashing wallpaper!
+                        return rustDrawn > 0;
+                    }
+                    // No normal app window behind probeRect: fall through to check live wallpaper (Wallpaper Engine / Lively)
+                    IntPtr liveHwnd = FindLiveWallpaperHwnd(targetRect, out Rectangle liveRect);
+                    if (liveHwnd == IntPtr.Zero) return true;
+                    behindHwnd = liveHwnd;
+                    behindRect = liveRect;
+                    goto CompositeSingleFallback;
+                }
+
+                // Pure-C# fallback if openpixel_native.dll is unavailable
                 IntPtr cur = GetTopWindow(IntPtr.Zero);
                 int guard = 0;
                 while (cur != IntPtr.Zero && ++guard < 600)
@@ -454,7 +478,7 @@ half4 main(float2 fragCoord) {
                 }
 
                 // Only paint desktop wallpaper underneath if no opaque window completely covers targetRect
-                bool fullyCoveredByWindow = behindHwnd != IntPtr.Zero && behindRect.Contains(targetRect);
+                fullyCoveredByWindow = behindHwnd != IntPtr.Zero && behindRect.Contains(targetRect);
                 if (!fullyCoveredByWindow)
                 {
                     if (!TryCropWallpaperToCapBits(targetRect, capW, capH))
@@ -463,6 +487,7 @@ half4 main(float2 fragCoord) {
 
                 if (behindHwnd == IntPtr.Zero) return true;
 
+                CompositeSingleFallback:
                 long now = Environment.TickCount64;
                 bool missingOrNewWindow;
                 bool stale;
@@ -900,8 +925,9 @@ half4 main(float2 fragCoord) {
                 // for 1.2s so hovering/scrolling in Settings runs at zero blur CPU cost.
                 int curPrintVer = Volatile.Read(ref _printVersion);
                 bool moved = screenRect != _lastScreenRect;
-                long reuseMs = moved ? 60 : 1200;
-                if (_outputBitmap != null &&
+                long reuseMs = 1200;
+                if (!moved &&
+                    _outputBitmap != null &&
                     curPrintVer == _lastRenderedPrintVersion &&
                     tintKey == _lastTintKey &&
                     MathF.Abs(safeBlur - _lastBlur) < 0.4f &&
@@ -1027,7 +1053,9 @@ half4 main(float2 fragCoord) {
             float srcW = Math.Clamp(screenRect.Width * sx, 1.0f, _zoneBitmap.Width - srcX);
             float srcH = Math.Clamp(screenRect.Height * sy, 1.0f, _zoneBitmap.Height - srcY);
             var prevInterp = targetGraphics.InterpolationMode;
-            targetGraphics.InterpolationMode = InterpolationMode.Bilinear;
+            var prevOffset = targetGraphics.PixelOffsetMode;
+            targetGraphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            targetGraphics.PixelOffsetMode = PixelOffsetMode.Half;
             try
             {
                 targetGraphics.DrawImage(
@@ -1039,6 +1067,7 @@ half4 main(float2 fragCoord) {
             finally
             {
                 targetGraphics.InterpolationMode = prevInterp;
+                targetGraphics.PixelOffsetMode = prevOffset;
             }
         }
 
@@ -1103,12 +1132,16 @@ half4 main(float2 fragCoord) {
                 // Compute a persistent full-zone capture rect covering both collapsed pill and ALL expanded notch panels
                 // (including wide/tall panels like Terminal 640x390, GitHub 680x296, AI Chat 456x344 even at 125-140% DPI)
                 // so switching tabs never triggers mid-spring zone re-allocation or refraction UV flicker.
-                int centerX = screenRect.Left + screenRect.Width / 2;
+                int rawCenterX = screenRect.Left + screenRect.Width / 2;
+                Rectangle mon = Screen.FromPoint(new Point(rawCenterX, Math.Max(0, screenRect.Top))).Bounds;
+                // Anchor top-center notch zone strictly to monitor center so ±1px odd/even width
+                // transitions on first open NEVER shift _zoneRect and shake the blurred text behind the notch!
+                int monCenterX = mon.Left + mon.Width / 2;
+                int centerX = Math.Abs(rawCenterX - monCenterX) <= 64 ? monCenterX : rawCenterX;
                 int zoneW = Math.Clamp(Math.Max(screenRect.Width + 64, 960), 64, 1920);
                 int zoneH = Math.Clamp(Math.Max(screenRect.Height + 48, 560), 32, 1080);
                 if (_zoneBitmap != null && _zoneRect.Width > zoneW) zoneW = Math.Min(_zoneRect.Width, 1920);
                 if (_zoneBitmap != null && _zoneRect.Height > zoneH) zoneH = Math.Min(_zoneRect.Height, 1080);
-                Rectangle mon = Screen.FromPoint(new Point(centerX, Math.Max(0, screenRect.Top))).Bounds;
                 int zx = Math.Clamp(centerX - zoneW / 2, mon.Left, Math.Max(mon.Left, mon.Right - zoneW));
                 int zy = Math.Clamp(screenRect.Top, mon.Top, Math.Max(mon.Top, mon.Bottom - zoneH));
                 zoneW = Math.Min(zoneW, mon.Right - zx);
@@ -1131,7 +1164,16 @@ half4 main(float2 fragCoord) {
                     try
                     {
                         if (!EnsureCaptureBuffer(screenDc, capW, capH)) return false;
-                        TryCaptureLiveBehindToCapBits(targetZone, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass, screenRect);
+                        if (!TryCaptureLiveBehindToCapBits(targetZone, capW, capH, surfaceTheme == SurfaceTheme.CandyGlass, screenRect))
+                        {
+                            // A real window is behind the notch but momentarily unavailable: reuse cached zone to prevent wallpaper flash!
+                            if (_zoneBitmap != null)
+                            {
+                                DrawZoneSlice(targetGraphics, screenRect, dipX, dipY, dipW, dipH);
+                                return true;
+                            }
+                            return false;
+                        }
                         hash = ComputeCapHashAndLuminance(capW, capH);
                     }
                     finally { Win32Layered.ReleaseDC(IntPtr.Zero, screenDc); }

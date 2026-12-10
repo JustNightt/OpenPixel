@@ -82,6 +82,13 @@ namespace OpenPixel.Services
         private static extern int op_radial_step_springs(
             float dt, ref float openAnim, float[] wedgePops, int count, int hoveredIdx);
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int op_capture_behind_rect(
+            int targetX, int targetY, int targetW, int targetH,
+            int probeX, int probeY, int probeW, int probeH,
+            uint ownPid, IntPtr dstHdc, int dstW, int dstH,
+            out int outFound, out int outDrawn, out int outFullyCovered);
+
         private static bool ProbeAvailability()
         {
             try
@@ -359,6 +366,31 @@ namespace OpenPixel.Services
             {
                 for (int i = 0; i < wedgePops.Length; ++i)
                     wedgePops[i] += ((i == hoveredIdx ? 1.0f : 0.0f) - wedgePops[i]) * k;
+            }
+        }
+
+        public static bool TryCaptureBehindRect(
+            Rectangle targetRect, Rectangle probeRect, uint ownPid,
+            IntPtr dstHdc, int dstW, int dstH,
+            out int foundCount, out int drawnCount, out bool fullyCovered)
+        {
+            foundCount = 0;
+            drawnCount = 0;
+            fullyCovered = false;
+            if (!_available || dstHdc == IntPtr.Zero || dstW <= 0 || dstH <= 0) return false;
+            try
+            {
+                int ok = op_capture_behind_rect(
+                    targetRect.Left, targetRect.Top, targetRect.Width, targetRect.Height,
+                    probeRect.Left, probeRect.Top, probeRect.Width, probeRect.Height,
+                    ownPid, dstHdc, dstW, dstH,
+                    out foundCount, out drawnCount, out int full);
+                fullyCovered = full != 0;
+                return ok == 1;
+            }
+            catch
+            {
+                return false;
             }
         }
     }

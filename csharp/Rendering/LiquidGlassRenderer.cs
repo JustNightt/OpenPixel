@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using OpenPixel.Core;
+using SkiaSharp;
 
 namespace OpenPixel.Rendering
 {
@@ -77,7 +78,7 @@ namespace OpenPixel.Rendering
         public bool BeginLayeredFrame(int widthPx, int heightPx, float dpiScale)
         {
             if (widthPx <= 4 || heightPx <= 4 || widthPx > 4096 || heightPx > 4096) return false;
-            _dpiScale = Math.Clamp(dpiScale, 1.0f, 4.0f);
+            _dpiScale = Math.Clamp(dpiScale, 0.5f, 4.0f);
 
             try
             {
@@ -174,6 +175,74 @@ namespace OpenPixel.Rendering
         public void EndLayeredFrame(IntPtr hwnd, Point windowScreenPos, byte globalAlpha = 255)
         {
             EndLayeredFrameChecked(hwnd, windowScreenPos, globalAlpha);
+        }
+
+        // Sub-pixel 256-level antialiased Skia DstIn alpha mask directly on the layered DIB bits.
+        // Replaces GDI+ Graphics.SetClip(GraphicsPath) which is 1-bit aliased and creates jagged pixels on curves.
+        public void ApplyAntialiasedSkiaPathMask(SKPath dipPath)
+        {
+            if (_g == null || _dibBits == IntPtr.Zero || dipPath == null || _surfaceW <= 0 || _surfaceH <= 0) return;
+            try
+            {
+                _g.Flush(FlushIntention.Flush);
+                var info = new SKImageInfo(_surfaceW, _surfaceH, SKColorType.Bgra8888, SKAlphaType.Premul);
+                using var surface = SKSurface.Create(info, _dibBits, _surfaceW * 4);
+                if (surface == null) return;
+                SKCanvas canvas = surface.Canvas;
+                canvas.Save();
+                canvas.Scale(_dpiScale, _dpiScale);
+                // Invert the path and erase everything outside it with DstOut (dst * (1 - srcA)).
+                // Pixels outside become 0x00000000 (no box!), pixels inside stay untouched, and
+                // boundary pixels get exact 256-level sub-pixel antialiasing.
+                using var invPath = new SKPath(dipPath) { FillType = SKPathFillType.InverseWinding };
+                using var paint = new SKPaint
+                {
+                    Color = SKColors.White,
+                    IsAntialias = true,
+                    Style = SKPaintStyle.Fill,
+                    BlendMode = SKBlendMode.DstOut
+                };
+                canvas.DrawPath(invPath, paint);
+                canvas.Restore();
+                canvas.Flush();
+            }
+            catch { }
+        }
+
+        // Sub-pixel antialiased Skia gradient stroke directly on the layered DIB bits (for macOS specular glass rims).
+        public void StrokeAntialiasedSkiaPath(SKPath dipPath, float strokeWidth, Color topColor, Color bottomColor, float gradTopY, float gradBottomY)
+        {
+            if (_g == null || _dibBits == IntPtr.Zero || dipPath == null || _surfaceW <= 0 || _surfaceH <= 0) return;
+            try
+            {
+                _g.Flush(FlushIntention.Flush);
+                var info = new SKImageInfo(_surfaceW, _surfaceH, SKColorType.Bgra8888, SKAlphaType.Premul);
+                using var surface = SKSurface.Create(info, _dibBits, _surfaceW * 4);
+                if (surface == null) return;
+                SKCanvas canvas = surface.Canvas;
+                canvas.Save();
+                canvas.Scale(_dpiScale, _dpiScale);
+                var skTop = new SKColor(topColor.R, topColor.G, topColor.B, topColor.A);
+                var skBot = new SKColor(bottomColor.R, bottomColor.G, bottomColor.B, bottomColor.A);
+                using var shader = SKShader.CreateLinearGradient(
+                    new SKPoint(0, gradTopY),
+                    new SKPoint(0, gradBottomY),
+                    new[] { skTop, skBot },
+                    SKShaderTileMode.Clamp);
+                using var paint = new SKPaint
+                {
+                    Shader = shader,
+                    IsAntialias = true,
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = strokeWidth,
+                    StrokeCap = SKStrokeCap.Round,
+                    StrokeJoin = SKStrokeJoin.Round
+                };
+                canvas.DrawPath(dipPath, paint);
+                canvas.Restore();
+                canvas.Flush();
+            }
+            catch { }
         }
 
         public bool EndLayeredFrameChecked(IntPtr hwnd, Point windowScreenPos, byte globalAlpha = 255)

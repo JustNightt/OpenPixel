@@ -37,6 +37,12 @@ namespace OpenPixel
         private NotifyIcon _trayIcon;
 
         private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly ManualResetEventSlim _vsyncWake = new(false);
+        private Thread _vsyncThread;
+        private volatile bool _vsyncDisposed;
+        private int _vsyncFrameQueued;
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmFlush();
         private readonly System.Windows.Forms.Timer _telemetryTimer;
         private readonly System.Windows.Forms.Timer _oneHzTimer;
         private readonly System.Windows.Forms.Timer _hoverOpenTimer;
@@ -694,7 +700,12 @@ namespace OpenPixel
             if (_activeFollowMonitorIdx < 0) _activeFollowMonitorIdx = idx;
             Rectangle mon = screens.Length > 0 ? screens[idx].Bounds : new Rectangle(0, 0, 1920, 1080);
 
-            float scale = Math.Clamp(_state.Settings.OpenSizePercent / 100.0f, 0.7f, 1.8f);
+            float textFit = _state.Settings.TextScale > 1.0f
+                ? Math.Clamp(1.0f + (_state.Settings.TextScale - 1.0f) * 0.45f, 1.0f, 1.30f)
+                : 1.0f;
+            float scale = Math.Clamp(Math.Max(
+                _state.Settings.OpenSizePercent / 100.0f,
+                1.0f + Math.Max(0.0f, _state.Settings.PillSizePercent / 100.0f - 1.0f) * 0.55f) * textFit, 0.7f, 2.0f);
             float maxCardW = Math.Max(DipMetrics.CardW + 24.0f, Math.Max(DipMetrics.CardWTerminal, DipMetrics.CardWGitHub));
             float maxCardH = Math.Max(
                 Math.Max(DipMetrics.HNotifications, DipMetrics.HMusic + 152.0f),
@@ -793,7 +804,7 @@ namespace OpenPixel
                 // When collapsing over another app with auto-hide/slim-strip active, go directly
                 // into the idle state instead of flashing the intermediate normal/voice pill first.
                 bool slimOverApps = _state.Settings.NotchAutoHide;
-                if (slimOverApps && !_state.IsDesktopForeground && !_state.ToastActive && !_state.IsFullscreenGameActive)
+                if (slimOverApps && _state.IsForegroundMaximized && !_state.ToastActive && !_state.IsFullscreenGameActive)
                 {
                     _state.SlimIdleSpring.Snap(100.0f);
                 }
@@ -884,7 +895,7 @@ namespace OpenPixel
                                      (_state.Sensors.MicCallStartMs <= 0 || (nowTickMs - _state.Sensors.MicCallStartMs) < 30_000L);
                 bool wantSlimIdle = !_state.IslandOpen &&
                                     slimOverApps &&
-                                    !_state.IsDesktopForeground &&
+                                    _state.IsForegroundMaximized &&
                                     !_state.ToastActive &&
                                     !_state.IsFullscreenGameActive &&
                                     !micBlocksIdle;
@@ -1020,8 +1031,12 @@ namespace OpenPixel
                                     || _state.ToastActive
                                     || _state.ActivePanel == PanelId.Terminal
                                     || AmbienceShouldAnimate();
-                int wantedInterval = (moving || _state.IsThemeBlending)
-                    ? 8
+                bool needsHighHz = (moving || _state.IsThemeBlending) && !_state.IsFullscreenGameActive && !_state.Settings.ReduceMotion;
+                if (needsHighHz) _vsyncWake.Set();
+                else _vsyncWake.Reset();
+
+                int wantedInterval = needsHighHz
+                    ? 16
                     : (_state.IslandOpen
                         ? (needsLiveMotion ? 22 : 66)
                         : ((_state.ToastActive || _state.IsFullscreenGameActive) ? 22 : 50));
@@ -1031,17 +1046,67 @@ namespace OpenPixel
             }
         }
 
+        private void EnsureVsyncThreadStarted()
+        {
+            if (_vsyncThread != null || _vsyncDisposed) return;
+            _vsyncThread = new Thread(() =>
+            {
+                while (!_vsyncDisposed)
+                {
+                    _vsyncWake.Wait();
+                    if (_vsyncDisposed) break;
+                    // Sync directly to the monitor's native hardware VSync (120Hz / 144Hz / 165Hz / 240Hz / 360Hz)!
+                    int hr = DwmFlush();
+                    if (hr < 0) Thread.Sleep(4);
+                    if (_vsyncDisposed || !_vsyncWake.IsSet) continue;
+                    if (Interlocked.CompareExchange(ref _vsyncFrameQueued, 1, 0) == 0)
+                    {
+                        try
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke(new Action(() =>
+                                {
+                                    Interlocked.Exchange(ref _vsyncFrameQueued, 0);
+                                    if (!IsDisposed && Visible && _vsyncWake.IsSet)
+                                        StepSpringsAndRender();
+                                }));
+                            }
+                            else
+                            {
+                                Interlocked.Exchange(ref _vsyncFrameQueued, 0);
+                            }
+                        }
+                        catch
+                        {
+                            Interlocked.Exchange(ref _vsyncFrameQueued, 0);
+                        }
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "OpenPixelVsyncPump",
+                Priority = ThreadPriority.AboveNormal
+            };
+            _vsyncThread.Start();
+        }
+
         private void StartAnimTimer()
         {
+            EnsureVsyncThreadStarted();
+            if (!_state.IsFullscreenGameActive && !_state.Settings.ReduceMotion)
+                _vsyncWake.Set();
             if (_animTimer.Enabled) return;
             _lastAnimTimestamp = Stopwatch.GetTimestamp();
             Win32Layered.BeginHighResolutionTimer();
-            _animTimer.Interval = 8;
+            _animTimer.Interval = 16;
             _animTimer.Start();
         }
 
         private void StopAnimTimer()
         {
+            _vsyncWake.Reset();
             if (!_animTimer.Enabled) return;
             _animTimer.Stop();
             Win32Layered.EndHighResolutionTimer();
@@ -1695,6 +1760,7 @@ namespace OpenPixel
         {
             if (_state.IslandOpen && e.Delta != 0)
             {
+                float dipX = e.X / Math.Max(1.0f, _renderer.DpiScale);
                 float dipY = e.Y / Math.Max(1.0f, _renderer.DpiScale);
                 bool inTabBar = dipY <= (_state.Settings.TopEdgeDistanceDip + 58.0f);
 
@@ -1718,7 +1784,8 @@ namespace OpenPixel
                             return;
                         }
                     }
-                    if (_state.ActivePanel == PanelId.AiUsage && _state.AiUsage.Models.Count > 4)
+                    if (_state.ActivePanel == PanelId.AiUsage && _state.AiUsage.Models.Count > 4 &&
+                        _state.AiUsageModelListRect.Contains(dipX, dipY))
                     {
                         int maxScroll = Math.Max(0, _state.AiUsage.Models.Count - 4);
                         int nextScroll = Math.Clamp(_state.AiUsageScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
@@ -1973,6 +2040,9 @@ namespace OpenPixel
             _onboardingWindow?.Dispose();
             _settingsWindow?.Close();
             _settingsWindow?.Dispose();
+            _vsyncDisposed = true;
+            _vsyncWake.Set();
+            _vsyncWake.Dispose();
             _renderer.Dispose();
             base.OnFormClosed(e);
         }
@@ -2462,9 +2532,41 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                         GlobalAppState wpState = GlobalAppState.Instance;
                         ConfigManager.Load(wpState);
                         wpState.Settings.LiveVideoWallpaperEnabled = true;
-                        wpState.Settings.LiveVideoWallpaperPath = wpPath;
+                        if (string.IsNullOrWhiteSpace(wpState.Settings.LiveVideoWallpaperPath))
+                            wpState.Settings.LiveVideoWallpaperPath = wpPath;
 
-                        var form = new LiveVideoWallpaperForm(wpState);
+                        // Spawn one hardware WebView2 wallpaper host per connected monitor inside this single OpenPlayer process!
+                        // Supports both "same video across all monitors" AND per-monitor videos from MonitorVideoWallpapers.
+                        Screen[] allScreens = Screen.AllScreens;
+                        int screenCount = Math.Max(1, allScreens.Length);
+                        var forms = new System.Collections.Generic.List<LiveVideoWallpaperForm>();
+                        var perMon = wpState.Settings.MonitorVideoWallpapers ?? new System.Collections.Generic.Dictionary<int, string>();
+                        bool hasCustomPerMon = perMon.Count > 0;
+
+                        for (int mi = 0; mi < screenCount; ++mi)
+                        {
+                            string monVideo = null;
+                            if (perMon.TryGetValue(mi, out string assigned))
+                                monVideo = assigned;
+                            else if (!hasCustomPerMon)
+                                monVideo = wpPath;
+
+                            if (string.IsNullOrWhiteSpace(monVideo) || !File.Exists(monVideo)) continue;
+                            var f = new LiveVideoWallpaperForm(wpState, mi);
+                            f.UpdateSource(monVideo);
+                            f.Show();
+                            f.StepAndRenderFrame();
+                            forms.Add(f);
+                        }
+                        if (forms.Count == 0)
+                        {
+                            var f = new LiveVideoWallpaperForm(wpState, 0);
+                            f.UpdateSource(wpPath);
+                            f.Show();
+                            f.StepAndRenderFrame();
+                            forms.Add(f);
+                        }
+
                         // Watch parent OpenPixel PID — if main app closes or is killed, restore static wallpaper and exit cleanly
                         _ = System.Threading.Tasks.Task.Run(() =>
                         {
@@ -2477,16 +2579,16 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
                             try
                             {
                                 DesktopLayer.RestoreStaticWallpaper();
-                                if (!form.IsDisposed && form.IsHandleCreated)
-                                    form.BeginInvoke(new Action(() => { try { form.Close(); } catch { } }));
+                                foreach (var f in forms)
+                                {
+                                    if (!f.IsDisposed && f.IsHandleCreated)
+                                        f.BeginInvoke(new Action(() => { try { f.Close(); } catch { } }));
+                                }
                             }
                             catch { }
                             Environment.Exit(0);
                         });
-                        form.UpdateSource(wpPath);
-                        form.Show();
-                        form.StepAndRenderFrame();
-                        Application.Run(form);
+                        Application.Run(new ApplicationContext());
                     }
                     catch (Exception ex)
                     {

@@ -327,8 +327,7 @@ namespace OpenPixel.Services
         {
             replyJson = "";
             if (state == null || string.IsNullOrEmpty(msg)) return false;
-            if (!msg.StartsWith("OPENPIXEL_DECK_DISCOVER", StringComparison.Ordinal) &&
-                !msg.StartsWith("NOTCHPIXEL_DECK_DISCOVER", StringComparison.Ordinal))
+            if (!msg.StartsWith("OPENPIXEL_DECK_DISCOVER", StringComparison.Ordinal))
             {
                 return false;
             }
@@ -625,7 +624,7 @@ namespace OpenPixel.Services
             return req;
         }
 
-        private static string SanitizeAsciiFilename(string name)
+        internal static string SanitizeAsciiFilename(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "file";
             var sb = new StringBuilder(name.Length);
@@ -768,6 +767,12 @@ namespace OpenPixel.Services
             ParsedHttpRequest req = ParseHttpRequest(rawRequest);
             string path = req.Path;
             string ExtractParam(string key) => req.Params.TryGetValue(key, out string val) ? val : "";
+
+            // 0. Installable iOS / iPadOS Liquid Glass Web App (PWA) at /ios
+            if (IosDeckWebApp.TryHandleRequest(state, path, req.Params, remoteIp, out var iosResp))
+            {
+                return iosResp;
+            }
 
             // 1. Send-to-Phone Wi-Fi File Shelf (No phone app or account required)
             if (path.Equals("/shelf", StringComparison.OrdinalIgnoreCase))
@@ -1207,34 +1212,9 @@ namespace OpenPixel.Services
             if (path.Equals("/deck/pad", StringComparison.OrdinalIgnoreCase))
             {
                 string act = ExtractParam("a");
-                if (act == "move")
-                {
-                    int dx = int.TryParse(ExtractParam("dx"), out int x) ? x : 0;
-                    int dy = int.TryParse(ExtractParam("dy"), out int y) ? y : 0;
-                    var pt = Cursor.Position;
-                    Cursor.Position = new Point(pt.X + dx, pt.Y + dy);
-                }
-                else if (act == "lclick") SendMouseFlag(0x0002 | 0x0004);
-                else if (act == "rclick") SendMouseFlag(0x0008 | 0x0010);
-                else if (act == "drag_start") SendMouseFlag(0x0002);
-                else if (act == "drag_end") SendMouseFlag(0x0004);
-                else if (act == "scroll")
-                {
-                    int dy = int.TryParse(ExtractParam("dy"), out int s) ? s : 0;
-                    mouse_event(0x0800, 0, 0, dy * 120, UIntPtr.Zero);
-                }
-                else if (act == "type")
-                {
-                    string txt = ExtractParam("text");
-                    if (!string.IsNullOrEmpty(txt))
-                    {
-                        SendUnicodeTextInput(txt);
-                    }
-                }
-                else if (act == "copy") SendCtrlKey(0x43);
-                else if (act == "paste") SendCtrlKey(0x56);
-                else if (act == "undo") SendCtrlKey(0x5A);
-
+                int dx = int.TryParse(ExtractParam("dx"), out int px) ? px : 0;
+                int dy = int.TryParse(ExtractParam("dy"), out int py) ? py : 0;
+                ExecutePadCommand(act, dx, dy, ExtractParam("text"));
                 return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
             }
 
@@ -1343,41 +1323,13 @@ namespace OpenPixel.Services
                 string act = ExtractParam("a");
                 if (act == "add")
                 {
-                    string label = ExtractParam("label");
-                    string appPath = ExtractParam("path");
-                    if (string.IsNullOrWhiteSpace(appPath))
+                    var (ok, err) = ExecuteAddAppSlot(state, ExtractParam("label"), ExtractParam("path"));
+                    if (!ok)
                     {
-                        return ("400 Bad Request", "application/json",
-                                Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Missing app path\"}"), "");
+                        string status = err.Contains("full") ? "409 Conflict" : "400 Bad Request";
+                        string body = JsonSerializer.Serialize(new { ok = false, error = err });
+                        return (status, "application/json", Encoding.UTF8.GetBytes(body), "");
                     }
-                    string safeLabel = label;
-                    if (string.IsNullOrWhiteSpace(safeLabel))
-                    {
-                        try { safeLabel = Path.GetFileNameWithoutExtension(appPath); }
-                        catch { safeLabel = ""; }
-                        if (string.IsNullOrWhiteSpace(safeLabel)) safeLabel = appPath;
-                    }
-
-                    bool added = false;
-                    lock (state.SyncRoot)
-                    {
-                        for (int i = 0; i < 6; ++i)
-                        {
-                            if (string.IsNullOrEmpty(state.LauncherSlots[i].TargetPath))
-                            {
-                                state.LauncherSlots[i].Label = safeLabel;
-                                state.LauncherSlots[i].TargetPath = appPath;
-                                added = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!added)
-                    {
-                        return ("409 Conflict", "application/json",
-                                Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"All 6 launcher slots are full\"}"), "");
-                    }
-                    ConfigManager.SaveAtomic(state);
                 }
                 else if (int.TryParse(ExtractParam("idx"), out int slotIdx) && slotIdx >= 0 && slotIdx < 6)
                 {
@@ -1394,60 +1346,7 @@ namespace OpenPixel.Services
             // 10. Modes Endpoint (/deck/mode — Game, Present/Slides, Movie, Work)
             if (path.Equals("/deck/mode", StringComparison.OrdinalIgnoreCase))
             {
-                string act = ExtractParam("a");
-                switch (act)
-                {
-                    case "gamebar":
-                    case "game_bar":
-                        SendKeyChord(new byte[] { 0x5B, (byte)'G' }); // Win+G
-                        break;
-                    case "screenshot":
-                    case "game_shot":
-                        WindowsSystemHooks.CaptureFullScreenshot(state);
-                        break;
-                    case "clip":
-                    case "game_clip":
-                        SendKeyChord(new byte[] { 0x5B, 0x12, (byte)'G' }); // Win+Alt+G
-                        break;
-                    case "record":
-                    case "game_rec":
-                        SendKeyChord(new byte[] { 0x5B, 0x12, (byte)'R' }); // Win+Alt+R (Windows Game Bar Record)
-                        lock (state.SyncRoot)
-                        {
-                            state.IsRecordingScreen = !state.IsRecordingScreen;
-                            state.RecordingStartMs = ConfigManager.GetTickMs();
-                            state.RecSpring.SetTarget(state.IsRecordingScreen ? 100.0f : 0.0f, state.Settings.ReduceMotion);
-                        }
-                        break;
-                    case "switch":
-                        SendKeyChord(new byte[] { 0x12, 0x09 }); // Alt+Tab
-                        break;
-                    case "mic":
-                        WindowsSystemHooks.ToggleGlobalMicMute(state);
-                        break;
-                    case "slide_start": TapKey(0x74); break; // F5
-                    case "slide_next":  TapExtendedKey(0x27); break; // Right
-                    case "slide_prev":  TapExtendedKey(0x25); break; // Left
-                    case "slide_black": TapKey((byte)'B'); break;
-                    case "slide_end":   TapKey(0x1B); break; // Esc
-                    case "movie_play":  WindowsSystemHooks.MediaTogglePlayPause(state); break;
-                    case "movie_back":  TapKey((byte)'J'); break;
-                    case "movie_fwd":   TapKey((byte)'L'); break;
-                    case "movie_full":  TapKey((byte)'F'); break;
-                    case "movie_mute":
-                    {
-                        bool nextM;
-                        lock (state.SyncRoot) nextM = !state.MasterOutputMuted;
-                        if (CoreAudioInterop.TrySetDefaultEndpointMute(false, nextM))
-                            WindowsSystemHooks.SyncSystemAudioState(state, allowPopup: true);
-                        else
-                            lock (state.SyncRoot) state.MasterOutputMuted = nextM;
-                        break;
-                    }
-                    case "work_copy":   SendCtrlKey(0x43); break;
-                    case "work_paste":  SendCtrlKey(0x56); break;
-                    case "work_undo":   SendCtrlKey(0x5A); break;
-                }
+                ExecuteModeCommand(state, ExtractParam("a"));
                 return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
             }
 
@@ -1601,29 +1500,121 @@ namespace OpenPixel.Services
             // 11. PC Power Endpoint (/deck/power — Lock, Lid-Close Sleep, Restart/Shutdown 30s grace, Abort)
             if (path.Equals("/deck/power", StringComparison.OrdinalIgnoreCase))
             {
-                string act = ExtractParam("a");
-                if (PowerActionHandlerForTest != null)
-                {
-                    PowerActionHandlerForTest(act);
-                }
-                else
-                {
-                    if (act == "lock") Win32Layered.LockWorkStation();
-                    else if (act == "sleep")
-                    {
-                        // True Lid-Close / Modern Standby sleep: lock workstation + turn off display
-                        // without triggering a full ACPI shutdown/hibernate, keeping Wi-Fi wake reachable!
-                        Win32Layered.LockWorkStation();
-                        SendMessageW((IntPtr)0xFFFF, 0x0112, (IntPtr)0xF170, (IntPtr)2);
-                    }
-                    else if (act == "restart") Process.Start(new ProcessStartInfo("shutdown", "/r /t 30") { CreateNoWindow = true, UseShellExecute = false });
-                    else if (act == "shutdown") Process.Start(new ProcessStartInfo("shutdown", "/s /t 30") { CreateNoWindow = true, UseShellExecute = false });
-                    else if (act == "abort") Process.Start(new ProcessStartInfo("shutdown", "/a") { CreateNoWindow = true, UseShellExecute = false });
-                }
+                ExecutePowerCommand(state, ExtractParam("a"));
                 return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "");
             }
 
             return ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true,\"service\":\"OpenPixelDeck\"}"), "");
+        }
+
+        internal static void ExecutePadCommand(string act, int dx = 0, int dy = 0, string text = "")
+        {
+            switch (act)
+            {
+                case "move":
+                {
+                    var pt = Cursor.Position;
+                    Cursor.Position = new Point(pt.X + Math.Clamp(dx, -220, 220), pt.Y + Math.Clamp(dy, -220, 220));
+                    break;
+                }
+                case "lclick": SendMouseFlag(0x0002 | 0x0004); break;
+                case "rclick": SendMouseFlag(0x0008 | 0x0010); break;
+                case "drag_start": SendMouseFlag(0x0002); break;
+                case "drag_end": SendMouseFlag(0x0004); break;
+                case "scroll": mouse_event(0x0800, 0, 0, Math.Clamp(dy, -12, 12) * 120, UIntPtr.Zero); break;
+                case "type":
+                    if (!string.IsNullOrEmpty(text)) SendUnicodeTextInput(text);
+                    break;
+                case "copy": SendCtrlKey(0x43); break;
+                case "paste": SendCtrlKey(0x56); break;
+                case "undo": SendCtrlKey(0x5A); break;
+            }
+        }
+
+        internal static (bool Ok, string Error) ExecuteAddAppSlot(GlobalAppState state, string label, string appPath)
+        {
+            if (string.IsNullOrWhiteSpace(appPath)) return (false, "Missing app path");
+            string safeLabel = label;
+            if (string.IsNullOrWhiteSpace(safeLabel))
+            {
+                try { safeLabel = Path.GetFileNameWithoutExtension(appPath); } catch { safeLabel = ""; }
+                if (string.IsNullOrWhiteSpace(safeLabel)) safeLabel = appPath;
+            }
+            lock (state.SyncRoot)
+            {
+                for (int i = 0; i < 6; ++i)
+                {
+                    if (string.IsNullOrEmpty(state.LauncherSlots[i].TargetPath))
+                    {
+                        state.LauncherSlots[i].Label = safeLabel.Trim();
+                        state.LauncherSlots[i].TargetPath = appPath.Trim();
+                        ConfigManager.SaveAtomic(state);
+                        return (true, "");
+                    }
+                }
+            }
+            return (false, "All 6 launcher slots are full");
+        }
+
+        internal static void ExecuteModeCommand(GlobalAppState state, string act)
+        {
+            switch (act)
+            {
+                case "gamebar":
+                case "game_bar": SendKeyChord(new byte[] { 0x5B, (byte)'G' }); break;
+                case "screenshot":
+                case "game_shot": WindowsSystemHooks.CaptureFullScreenshot(state); break;
+                case "clip":
+                case "game_clip": SendKeyChord(new byte[] { 0x5B, 0x12, (byte)'G' }); break;
+                case "record":
+                case "game_rec":
+                    SendKeyChord(new byte[] { 0x5B, 0x12, (byte)'R' });
+                    lock (state.SyncRoot)
+                    {
+                        state.IsRecordingScreen = !state.IsRecordingScreen;
+                        state.RecordingStartMs = ConfigManager.GetTickMs();
+                        state.RecSpring.SetTarget(state.IsRecordingScreen ? 100.0f : 0.0f, state.Settings.ReduceMotion);
+                    }
+                    break;
+                case "switch": SendKeyChord(new byte[] { 0x12, 0x09 }); break;
+                case "mic": WindowsSystemHooks.ToggleGlobalMicMute(state); break;
+                case "slide_start": TapKey(0x74); break;
+                case "slide_next": TapExtendedKey(0x27); break;
+                case "slide_prev": TapExtendedKey(0x25); break;
+                case "slide_black": TapKey((byte)'B'); break;
+                case "slide_end": TapKey(0x1B); break;
+                case "movie_play": WindowsSystemHooks.MediaTogglePlayPause(state); break;
+                case "movie_back": TapKey((byte)'J'); break;
+                case "movie_fwd": TapKey((byte)'L'); break;
+                case "movie_full": TapKey((byte)'F'); break;
+                case "movie_mute":
+                {
+                    bool nextM;
+                    lock (state.SyncRoot) nextM = !state.MasterOutputMuted;
+                    if (CoreAudioInterop.TrySetDefaultEndpointMute(false, nextM))
+                        WindowsSystemHooks.SyncSystemAudioState(state, allowPopup: true);
+                    else
+                        lock (state.SyncRoot) state.MasterOutputMuted = nextM;
+                    break;
+                }
+                case "work_copy": SendCtrlKey(0x43); break;
+                case "work_paste": SendCtrlKey(0x56); break;
+                case "work_undo": SendCtrlKey(0x5A); break;
+            }
+        }
+
+        internal static void ExecutePowerCommand(GlobalAppState state, string act)
+        {
+            if (PowerActionHandlerForTest != null) { PowerActionHandlerForTest(act); return; }
+            if (act == "lock") Win32Layered.LockWorkStation();
+            else if (act == "sleep")
+            {
+                Win32Layered.LockWorkStation();
+                SendMessageW((IntPtr)0xFFFF, 0x0112, (IntPtr)0xF170, (IntPtr)2);
+            }
+            else if (act == "restart") Process.Start(new ProcessStartInfo("shutdown", "/r /t 30") { CreateNoWindow = true, UseShellExecute = false });
+            else if (act == "shutdown") Process.Start(new ProcessStartInfo("shutdown", "/s /t 30") { CreateNoWindow = true, UseShellExecute = false });
+            else if (act == "abort") Process.Start(new ProcessStartInfo("shutdown", "/a") { CreateNoWindow = true, UseShellExecute = false });
         }
 
         private static GlobalAppState _activeState;
@@ -2141,7 +2132,7 @@ namespace OpenPixel.Services
         private static string _cachedArtB64 = "";
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _slotIconCache = new();
 
-        private static string EncodeAlbumArtJpegBase64(Image img)
+        internal static string EncodeAlbumArtJpegBase64(Image img)
         {
             if (img == null) { _cachedArtRef = null; _cachedArtB64 = ""; return ""; }
             if (ReferenceEquals(_cachedArtRef, img)) return _cachedArtB64;
@@ -2164,7 +2155,7 @@ namespace OpenPixel.Services
 
         private static readonly Dictionary<string, string> _shelfThumbCache = new(StringComparer.OrdinalIgnoreCase);
 
-        private static string EncodeShelfThumbJpegBase64(string fullPath)
+        internal static string EncodeShelfThumbJpegBase64(string fullPath)
         {
             if (string.IsNullOrWhiteSpace(fullPath)) return "";
             lock (_shelfThumbCache)
@@ -2198,7 +2189,7 @@ namespace OpenPixel.Services
             catch { return ""; }
         }
 
-        private static string EncodeSlotIconPngBase64(string iconPath)
+        internal static string EncodeSlotIconPngBase64(string iconPath)
         {
             if (string.IsNullOrWhiteSpace(iconPath) || !File.Exists(iconPath)) return "";
             if (_slotIconCache.TryGetValue(iconPath, out string cached)) return cached;

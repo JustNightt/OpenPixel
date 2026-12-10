@@ -128,41 +128,125 @@ namespace OpenPixel.UI
         private static readonly (SettingsCategory Cat, string Label, string Icon)[] Categories =
         {
             (SettingsCategory.General,       "General",       "sliders-horizontal"),
-            (SettingsCategory.Accessibility, "Accessibility", "eye"),
             (SettingsCategory.Appearance,    "Appearance",    "palette"),
-            (SettingsCategory.Island,        "Island",        "island"),
+            (SettingsCategory.Island,        "Notch & Island","island"),
+            (SettingsCategory.Panels,        "Notifications", "bell"),
             (SettingsCategory.Taskbar,       "Taskbar",       "taskbar"),
-            (SettingsCategory.Panels,        "Panels",        "layout-grid"),
             (SettingsCategory.Widgets,       "Widgets",       "gauge"),
             (SettingsCategory.Wallpaper,     "Wallpaper",     "image"),
             (SettingsCategory.Calls,         "Calls",         "mic"),
             (SettingsCategory.Streaming,     "Streaming",     "radio"),
             (SettingsCategory.Gaming,        "Gaming",        "gamepad"),
-            (SettingsCategory.AiAgents,      "AI agents",     "terminal"),
-            (SettingsCategory.Tools,         "Tools",         "zap"),
-            (SettingsCategory.Keys,          "Keys",          "keyboard"),
+            (SettingsCategory.AiAgents,      "AI Agents",     "terminal"),
+            (SettingsCategory.Tools,         "Phone & Tools", "zap"),
+            (SettingsCategory.Keys,          "Shortcuts",     "keyboard"),
+            (SettingsCategory.Accessibility, "Accessibility", "eye"),
             (SettingsCategory.About,         "About",         "info")
         };
 
-        private static string SearchKeywordsFor(SettingsCategory cat) => cat switch
+        private readonly record struct SearchSettingItem(
+            string Title, string Description, SettingsCategory Cat, string Keywords);
+
+        private static readonly SearchSettingItem[] SearchCatalog =
         {
-            SettingsCategory.General => "language startup run windows slim strip maximized last tab music processor cpu",
-            SettingsCategory.Accessibility => "text scale contrast reduce motion notice duration",
-            SettingsCategory.Appearance => "theme liquid glass acrylic blur accent corner radius pill size visualizer",
-            SettingsCategory.Island => "monitor edge placement hover delay auto hide screenshot privacy",
-            SettingsCategory.Taskbar => "openpixel taskbar every screen own apps hide maximized window previews win key number",
-            SettingsCategory.Panels => "notifications volume clipboard history timestamps tab",
-            SettingsCategory.Widgets => "day clock desktop size colour color wheel hex calendar focus timer weather stats todo world clock photos batteries",
-            SettingsCategory.Wallpaper => "live video wallpaper mp4 mkv mov webm hue saturation brightness contrast colours",
-            SettingsCategory.Calls => "microphone mute voice waveform",
-            SettingsCategory.Streaming => "twitch youtube chat obs recording",
-            SettingsCategory.Gaming => "fps strip overlay fullscreen game",
-            SettingsCategory.AiAgents => "claude codex antigravity coding agent",
-            SettingsCategory.Tools => "pc deck phone qr stream deck",
-            SettingsCategory.Keys => "shortcut hotkey keybinding",
-            SettingsCategory.About => "version diagnostic welcome setup onboarding star github reminder support",
-            _ => ""
+            // General
+            new("Language", "Choose the display language for OpenPixel", SettingsCategory.General, "language locale english spanish french german"),
+            new("Run at startup", "Start OpenPixel automatically when signing in to Windows", SettingsCategory.General, "startup boot autostart launch windows login"),
+            new("Draw with the processor", "Software rendering fallback if GPU driver causes black box or flicker", SettingsCategory.General, "cpu processor software render black box flicker gpu"),
+            new("Easy Snap (Window Zones)", "Drag any window + hold Shift to snap into custom per-monitor zones", SettingsCategory.General, "easy snap window zones tiling shift layout spacing gap"),
+
+            // Appearance
+            new("Shape (Island / Notch)", "Floating island or notch joined to the top edge", SettingsCategory.Appearance, "shape island notch pill style"),
+            new("Size & Open size", "Adjust the resting pill size and expanded open notch size", SettingsCategory.Appearance, "size pill open width height scale"),
+            new("Idle length & Idle width", "Customize the length and thickness of the slim idle strip (or hide it)", SettingsCategory.Appearance, "idle length width thickness slim line hidden bar"),
+            new("Font size", "Scale text across OpenPixel (80% – 140%)", SettingsCategory.Appearance, "font size text scale bigger smaller readability"),
+            new("Motion speed", "Fluid, balanced, or battery saver spring animations", SettingsCategory.Appearance, "motion animation speed fluid balanced battery"),
+            new("Theme & Surface (Liquid Glass / Acrylic)", "Switch between Liquid Glass, Candy Glass, Acrylic, Pure Black, Soft themes", SettingsCategory.Appearance, "theme surface liquid glass acrylic candy frosted dark light rose lavender peach sakura"),
+            new("Glass blur", "Adjust Liquid Glass & Acrylic backdrop blur intensity", SettingsCategory.Appearance, "glass blur radius transparency frosted"),
+            new("Accent color & Sync to audio", "Pick a custom accent color or tint UI to match playing music", SettingsCategory.Appearance, "accent color palette sync audio music tint"),
+            new("Card background & Corners", "Album colors vs plain surface and corner roundness", SettingsCategory.Appearance, "card background corners radius roundness"),
+            new("Music visuals (Progress bar & Visualizer)", "Customize scrub bar animation and closed-pill equaliser style", SettingsCategory.Appearance, "music visuals progress bar wave pixels comet visualizer equalizer"),
+
+            // Notch & Island
+            new("Auto-hide notch", "Keep normal pill on desktop and collapse to slim strip over maximized apps", SettingsCategory.Island, "auto hide autohide slim strip collapse idle maximized"),
+            new("When the island opens (Last tab / Music)", "Reopen onto the last-viewed tab or always open on Music", SettingsCategory.Island, "reopen last tab music open behavior"),
+            new("Edge & Monitor placement", "Choose Top centre / Left / Right edge, target display, or follow cursor", SettingsCategory.Island, "edge monitor display multi monitor follow cursor placement"),
+            new("Hover open delay", "How long to hover before the notch expands", SettingsCategory.Island, "hover delay open speed sensitivity"),
+            new("Tab scroll speed", "Customize mouse scroll-wheel speed across notch tabs", SettingsCategory.Island, "tab scroll speed wheel sensitivity"),
+            new("Show clock when idle", "Toggle the live clock on or off in the resting idle notch", SettingsCategory.Island, "clock time idle resting hide show"),
+            new("Show song title in closed island", "Display track name between cover art and equalizer bars", SettingsCategory.Island, "song title track name closed pill"),
+            new("Show live lyrics on resting notch", "Display synced Spotify lyrics directly on the resting notch", SettingsCategory.Island, "lyrics spotify resting notch live"),
+            new("Screenshot mode & Privacy", "Lock notch open (Ctrl+Alt+P), mockup music, or hide from screenshots/OBS", SettingsCategory.Island, "screenshot privacy hide obs discord lock open mockup"),
+            new("Notch modules (Reorder & Toggle)", "Enable, disable, and drag-reorder tabs in the notch", SettingsCategory.Island, "modules tabs reorder drag calendar focus weather stocks notes todo ram storage terminal"),
+
+            // Notifications
+            new("Notifications in the island", "Show incoming Windows & phone notifications in the notch", SettingsCategory.Panels, "notifications alerts banner popup toast"),
+            new("Clock timestamps in notifications", "Show exact time (14:32) instead of relative time", SettingsCategory.Panels, "timestamps clock time notifications"),
+            new("Volume in the island", "Show volume level OSD popup in the top notch", SettingsCategory.Panels, "volume osd sound audio popup"),
+            new("Clipboard history", "Keep local history of copied text & verification codes", SettingsCategory.Panels, "clipboard history copy paste otp"),
+            new("Excluded notification apps", "Block notifications from specific apps (Discord, Chrome, Slack...)", SettingsCategory.Panels, "exclude block mute apps notifications"),
+
+            // Taskbar
+            new("OpenPixel bottom taskbar", "Custom Liquid Glass taskbar with Start, pinned apps, tray overflow & clock", SettingsCategory.Taskbar, "taskbar bottom bar dock tray overflow arrow"),
+            new("Auto-hide taskbar when maximized", "Hide custom taskbar behind maximized windows", SettingsCategory.Taskbar, "taskbar auto hide maximized"),
+            new("Show on every monitor & Window previews", "Multi-monitor taskbar, per-screen apps, hover previews, Win+1-9 shortcuts", SettingsCategory.Taskbar, "taskbar monitor previews win number shortcut"),
+
+            // Widgets
+            new("Desktop widgets", "Day clock, minimal clock, vinyl player, album card, lyrics, calendar, focus, weather, stats, todo, batteries", SettingsCategory.Widgets, "widgets desktop clock vinyl album lyrics calendar focus weather stats todo world clock photos batteries"),
+            new("Widget style & color wheel", "Resize desktop widgets and pick global or per-widget colors", SettingsCategory.Widgets, "widget style color wheel hex size outline"),
+
+            // Wallpaper
+            new("Desktop wallpaper picker", "Carousel picker for images & videos with per-monitor screen selector", SettingsCategory.Wallpaper, "wallpaper picker folder carousel monitor screen per screen"),
+            new("Play a live video wallpaper", "Hardware-accelerated looping MP4/MOV/MKV/WebM wallpaper across all monitors", SettingsCategory.Wallpaper, "live video wallpaper mp4 mkv mov webm openplayer multi monitor"),
+            new("Pause wallpaper under maximized windows", "Automatically pause live video when covered by a maximized window or game", SettingsCategory.Wallpaper, "pause video wallpaper covered maximized battery cpu gpu"),
+            new("Wallpaper colors (Hue, Saturation, Brightness, Contrast)", "Live color grading sliders for your video wallpaper", SettingsCategory.Wallpaper, "hue saturation brightness contrast color grading wallpaper"),
+
+            // Calls
+            new("Global mic mute notice & voice waveform", "Ctrl+Alt+M mute banner and curved voice wave bar along the notch", SettingsCategory.Calls, "microphone mic mute voice waveform discord call"),
+
+            // Streaming
+            new("Stream chat drawer & OBS recording pill", "Movable Twitch/YouTube chat overlay and live OBS recording timer", SettingsCategory.Streaming, "stream twitch youtube chat obs recording"),
+
+            // Gaming
+            new("Fullscreen game overlay & FPS strip", "Show compact telemetry/FPS strip or hide OpenPixel completely in games", SettingsCategory.Gaming, "gaming fps overlay fullscreen strip"),
+
+            // AI Agents
+            new("Coding agent monitor (AI tokens)", "Track Claude Code, Codex, and Antigravity live & all-time token usage", SettingsCategory.AiAgents, "ai agents claude codex antigravity tokens usage tracker"),
+
+            // Phone & Tools
+            new("PC Deck & Phone App (Android & iOS)", "Wireless Wi-Fi remote, QR pairing for Android APK & iOS Web App, OTP sync", SettingsCategory.Tools, "phone deck android ios iphone qr pair wifi otp sms"),
+            new("Stream Deck keys (Phone Apps)", "Configure 6 quick-launch app slots for your phone remote", SettingsCategory.Tools, "stream deck launcher keys phone apps"),
+            new("Radial File Converter", "GTA-style radial wheel to convert images, audio, and video files", SettingsCategory.Tools, "radial file converter png jpg webp mp3 mp4"),
+
+            // Shortcuts
+            new("Quick Start launcher (Alt + Space)", "Raycast-style Rust command palette for apps, math, units & clipboard", SettingsCategory.Keys, "quick start raycast launcher alt space calculator"),
+            new("Global shortcuts", "Customize keyboard hotkeys for OpenPixel actions", SettingsCategory.Keys, "shortcuts hotkeys keybindings keyboard"),
+
+            // Accessibility
+            new("Higher contrast & Reduce motion", "Stronger borders, snap transitions without spring bounce, notice duration", SettingsCategory.Accessibility, "accessibility contrast reduce motion notice duration"),
+
+            // About
+            new("Version, Diagnostics & Discord", "Check updates, export diagnostics, rerun setup, join Discord, star reminder", SettingsCategory.About, "about version update diagnostics onboarding discord github star")
         };
+
+        private static string CategoryLabelFor(SettingsCategory cat)
+        {
+            var found = Array.Find(Categories, c => c.Cat == cat);
+            return string.IsNullOrEmpty(found.Label) ? cat.ToString() : found.Label;
+        }
+
+        private static string SearchKeywordsFor(SettingsCategory cat)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var item in SearchCatalog)
+            {
+                if (item.Cat == cat)
+                {
+                    sb.Append(item.Title).Append(' ').Append(item.Description).Append(' ').Append(item.Keywords).Append(' ');
+                }
+            }
+            return sb.ToString();
+        }
 
         private static readonly Color[] AccentChoices =
         {
@@ -435,6 +519,8 @@ namespace OpenPixel.UI
                 _lastAnimMs = _lastSearchKeystrokeMs;
                 if (!_animTimer.Enabled) _animTimer.Start();
                 _state.SettingsSearchQuery = _state.SettingsSearchQuery.Substring(0, _state.SettingsSearchQuery.Length - 1);
+                _scrollTarget = 0.0f;
+                _scrollShown = 0.0f;
                 RequestRender();
                 e.Handled = true;
             }
@@ -453,6 +539,8 @@ namespace OpenPixel.UI
             _lastAnimMs = _lastSearchKeystrokeMs;
             if (!_animTimer.Enabled) _animTimer.Start();
             _state.SettingsSearchQuery += e.KeyChar;
+            _scrollTarget = 0.0f;
+            _scrollShown = 0.0f;
             RequestRender();
             e.Handled = true;
         }
@@ -903,6 +991,20 @@ namespace OpenPixel.UI
                     if (!_animTimer.Enabled) _animTimer.Start();
                     RequestRender();
                 });
+                if (hasQuery)
+                {
+                    var clrRect = new RectangleF(searchBox.Right - 24, searchBox.Y + 4, 20, 24);
+                    bool clrHov = _renderer.IsHovered(clrRect, _mouseX, _mouseY);
+                    _renderer.DrawTextStr("\u2715", clrRect, 8.8f, true, clrHov ? theme.TextPrimary : Color.FromArgb(255, 145, 145, 152), hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion("settings-search-clear", clrRect, () =>
+                    {
+                        _state.SettingsSearchQuery = "";
+                        _searchFocused = false;
+                        _scrollTarget = 0.0f;
+                        _scrollShown = 0.0f;
+                        RequestRender();
+                    });
+                }
 
                 // Filter the rail live across tab names AND setting keywords
                 _visibleCats.Clear();
@@ -1023,15 +1125,16 @@ namespace OpenPixel.UI
                 var contentTheme = FadedSurface(theme, _contentFade);
                 float fadeOffset = (1.0f - _contentFade) * 6.0f;
 
-                bool appearancePage = _state.ActiveSettingsCat == SettingsCategory.Appearance;
+                bool searchActive = !string.IsNullOrWhiteSpace(query);
+                bool appearancePage = !searchActive && _state.ActiveSettingsCat == SettingsCategory.Appearance;
                 if (appearancePage)
                     RenderAppearancePreview(paneX, Math.Max(160.0f, paneW - 48.0f), 54.0f, islandTheme, s);
 
                 var (_, titleLabel, _) = Array.Find(Categories, c => c.Cat == _state.ActiveSettingsCat);
                 float titleTop = appearancePage ? 206.0f : 54.0f;
                 float viewTop = appearancePage ? 272.0f : ViewTop;
-                _renderer.DrawTextStr("SETTINGS", new RectangleF(paneX, titleTop - fadeOffset, 240, 14), 8.2f, false, Color.FromArgb(255, 116, 116, 122), mono: true);
-                _renderer.DrawTextStr(titleLabel ?? "Settings", new RectangleF(paneX, titleTop + 16 - fadeOffset, 380, 36), 22.0f, true, Color.FromArgb(255, 245, 245, 247));
+                _renderer.DrawTextStr(searchActive ? "SEARCH RESULTS" : "SETTINGS", new RectangleF(paneX, titleTop - fadeOffset, 240, 14), 8.2f, false, Color.FromArgb(255, 116, 116, 122), mono: true);
+                _renderer.DrawTextStr(searchActive ? $"\"{query}\"" : (titleLabel ?? "Settings"), new RectangleF(paneX, titleTop + 16 - fadeOffset, 420, 36), 22.0f, true, Color.FromArgb(255, 245, 245, 247));
 
                 float viewBottom = LH - ViewBottomPad;
                 float viewH = Math.Max(40.0f, viewBottom - viewTop);
@@ -1046,17 +1149,70 @@ namespace OpenPixel.UI
                 _wheelRect = RectangleF.Empty;
                 _valBarRect = RectangleF.Empty;
 
+                if (searchActive)
+                {
+                    string[] terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    int matchCount = 0;
+                    foreach (var item in SearchCatalog)
+                    {
+                        bool allMatch = true;
+                        string catLbl = CategoryLabelFor(item.Cat);
+                        foreach (string t in terms)
+                        {
+                            if (item.Title.IndexOf(t, StringComparison.OrdinalIgnoreCase) < 0 &&
+                                item.Description.IndexOf(t, StringComparison.OrdinalIgnoreCase) < 0 &&
+                                item.Keywords.IndexOf(t, StringComparison.OrdinalIgnoreCase) < 0 &&
+                                catLbl.IndexOf(t, StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                allMatch = false;
+                                break;
+                            }
+                        }
+                        if (!allMatch) continue;
+                        matchCount++;
+                        float rowH = 62.0f;
+                        var rowRect = new RectangleF(paneX, py, paneW, rowH);
+                        bool hov = _renderer.IsHovered(rowRect, _mouseX, _mouseY);
+                        _renderer.FillRoundedRect(rowRect, 12.0f, hov ? Color.FromArgb(255, 28, 28, 34) : cardBg);
+                        _renderer.DrawRoundedRect(rowRect, 12.0f, hov ? theme.Accent : hairline, 1.0f);
+
+                        var badgeRect = new RectangleF(rowRect.Right - 118, py + 18, 104, 24);
+                        _renderer.FillRoundedRect(badgeRect, 12.0f, Color.FromArgb(32, theme.Accent.R, theme.Accent.G, theme.Accent.B));
+                        _renderer.DrawTextStr(catLbl, badgeRect, 8.6f, true, theme.Accent, hAlign: StringAlignment.Center);
+
+                        _renderer.DrawTextStr(item.Title, new RectangleF(paneX + 14, py + 11, paneW - 144, 20), 11.2f, true, contentTheme.TextPrimary);
+                        _renderer.DrawTextStr(item.Description, new RectangleF(paneX + 14, py + 32, paneW - 144, 20), 9.4f, false, contentTheme.TextMuted);
+
+                        if (ControlVisible(rowRect))
+                        {
+                            SettingsCategory destCat = item.Cat;
+                            _renderer.AddHitRegion($"sres-{matchCount}", rowRect, () =>
+                            {
+                                _state.SettingsSearchQuery = "";
+                                _searchFocused = false;
+                                _state.ActiveSettingsCat = destCat;
+                                _scrollTarget = 0.0f;
+                                _scrollShown = 0.0f;
+                                _contentFade = 0.0f;
+                                if (!_animTimer.Enabled) _animTimer.Start();
+                                RequestRender();
+                            });
+                        }
+                        py += rowH + 8.0f;
+                    }
+                    if (matchCount == 0)
+                    {
+                        _renderer.DrawTextStr("No settings matched your search. Try \"video\", \"clock\", \"blur\", \"taskbar\", \"ios\", or \"shortcuts\".",
+                            new RectangleF(paneX, py + 8, paneW, 44), 10.2f, false, contentTheme.TextMuted, noWrap: false);
+                        py += 56.0f;
+                    }
+                }
+                else
                 switch (_state.ActiveSettingsCat)
                 {
                     case SettingsCategory.Appearance:
                     {
                         Section("APPEARANCE", paneX, ref py, contentTheme);
-                        ToggleCard("Auto-hide notch", "Stays in normal pill mode on your home screen and auto-hides to the slim idle line over apps. Turn off to keep normal pill mode everywhere.", paneX, ref py, paneW,
-                            s.NotchAutoHide, "notch_autohide", cardBg, hairline, contentTheme, () =>
-                            {
-                                s.NotchAutoHide = !s.NotchAutoHide;
-                                NotifyChanged();
-                            });
                         // The card has to measure every row it actually draws.
                         float surfaceH = CardHeight(
                             SegH, SliderH, SliderH, SliderH, SliderH, SliderH, SegH, HairH,   // shape, sizes, idle length, idle width, font, motion
@@ -1075,18 +1231,18 @@ namespace OpenPixel.UI
                             });
                         Slider("Size", $"{(int)s.PillSizePercent}%", paneX + 16, ref cy, paneW - 32,
                             (s.PillSizePercent - 70.0f) / 70.0f, "pillsize", contentTheme,
-                            n => { s.PillSizePercent = Math.Clamp(70.0f + n * 70.0f, 70.0f, 140.0f); NotifyChanged(); });
+                            n => { s.PillSizePercent = Math.Clamp(70.0f + n * 70.0f, 70.0f, 140.0f); _state.SnapNextGeometryFrame = true; NotifyChanged(); });
                         Slider("Open size", $"{(int)s.OpenSizePercent}%", paneX + 16, ref cy, paneW - 32,
                             (s.OpenSizePercent - 70.0f) / 80.0f, "opensize", contentTheme,
-                            n => { s.OpenSizePercent = Math.Clamp(70.0f + n * 80.0f, 70.0f, 150.0f); NotifyChanged(); });
+                            n => { s.OpenSizePercent = Math.Clamp(70.0f + n * 80.0f, 70.0f, 150.0f); _state.SnapNextGeometryFrame = true; NotifyChanged(); });
                         string idleLenLabel = s.IdleNotchLengthPercent <= 0.5f ? "Hidden" : $"{(int)Math.Round(s.IdleNotchLengthPercent)}%";
                         Slider("Idle length", idleLenLabel, paneX + 16, ref cy, paneW - 32,
                             Math.Clamp(s.IdleNotchLengthPercent / 150.0f, 0.0f, 1.0f), "idlelen", contentTheme,
-                            n => { float v = n * 150.0f; s.IdleNotchLengthPercent = v < 4.0f ? 0.0f : Math.Clamp(v, 0.0f, 150.0f); NotifyChanged(); });
+                            n => { float v = n * 150.0f; s.IdleNotchLengthPercent = v < 4.0f ? 0.0f : Math.Clamp(v, 0.0f, 150.0f); _state.SnapNextGeometryFrame = true; NotifyChanged(); });
                         string idleWidthLabel = s.IdleNotchWidthPercent <= 0.5f ? "Hidden" : $"{(int)Math.Round(s.IdleNotchWidthPercent)}%";
                         Slider("Idle width", idleWidthLabel, paneX + 16, ref cy, paneW - 32,
                             Math.Clamp(s.IdleNotchWidthPercent / 250.0f, 0.0f, 1.0f), "idlewidth", contentTheme,
-                            n => { float v = n * 250.0f; s.IdleNotchWidthPercent = v < 4.0f ? 0.0f : Math.Clamp(v, 0.0f, 250.0f); NotifyChanged(); });
+                            n => { float v = n * 250.0f; s.IdleNotchWidthPercent = v < 4.0f ? 0.0f : Math.Clamp(v, 0.0f, 250.0f); _state.SnapNextGeometryFrame = true; NotifyChanged(); });
                         Slider("Font size", $"{(int)Math.Round(s.TextScale * 100.0f)}%", paneX + 16, ref cy, paneW - 32,
                             (s.TextScale - 0.80f) / 0.60f, "textsize", contentTheme,
                             n => { s.TextScale = Math.Clamp(0.80f + n * 0.60f, 0.80f, 1.40f); NotifyChanged(); });
@@ -1239,8 +1395,23 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Island:
                     {
-                        Section("PLACEMENT", paneX, ref py, contentTheme);
-                        float placementH = CardHeight(SegH, SegH, ToggleRowH, SliderH, SliderH, ToggleRowH, ToggleRowH);
+                        Section("BEHAVIOR", paneX, ref py, contentTheme);
+                        ToggleCard("Auto-hide notch", "Stays in normal pill mode on your desktop and collapses to the slim idle line over maximized/fullscreen apps.", paneX, ref py, paneW,
+                            s.NotchAutoHide, "notch_autohide", cardBg, hairline, contentTheme, () =>
+                            {
+                                s.NotchAutoHide = !s.NotchAutoHide;
+                                s.SlimStripUnderMaximized = s.NotchAutoHide;
+                                NotifyChanged();
+                            });
+                        ToggleCard("Reopen onto last-viewed tab", "On restores the tab you were last viewing; off always opens onto Music.", paneX, ref py, paneW,
+                            s.ReopenOnLastTab, "lasttab", cardBg, hairline, contentTheme, () =>
+                            {
+                                s.ReopenOnLastTab = !s.ReopenOnLastTab;
+                                NotifyChanged();
+                            });
+
+                        Section("PLACEMENT & IDLE DISPLAY", paneX, ref py, contentTheme);
+                        float placementH = CardHeight(SegH, SegH, ToggleRowH, SliderH, SliderH, ToggleRowH, ToggleRowH, ToggleRowH);
                         Card(py, placementH, paneX, paneW, cardBg, hairline);
                         float cy = py + 14.0f;
                         Segmented("Edge", "Top centre or a side edge", paneX + 16, ref cy, paneW - 32,
@@ -1261,6 +1432,9 @@ namespace OpenPixel.UI
                         Slider("Tab scroll speed", $"{s.TabScrollSpeed:F2}x", paneX + 16, ref cy, paneW - 32,
                             Math.Clamp((s.TabScrollSpeed - 0.25f) / 1.75f, 0.0f, 1.0f), "tabscrollspeed", contentTheme,
                             n => { s.TabScrollSpeed = Math.Clamp(MathF.Round((0.25f + n * 1.75f) * 20.0f) / 20.0f, 0.25f, 2.0f); NotifyChanged(); });
+                        ToggleRow("Show clock when idle", "Display the live time in the resting notch", paneX + 16, ref cy, paneW - 32,
+                            s.ShowIdleClock, "idleclock", contentTheme,
+                            () => { s.ShowIdleClock = !s.ShowIdleClock; NotifyChanged(); });
                         ToggleRow("Show song title in the closed island", "Track name between cover and bars", paneX + 16, ref cy, paneW - 32,
                             s.ShowSongTitleInClosedPill, "songtitle", contentTheme,
                             () => { s.ShowSongTitleInClosedPill = !s.ShowSongTitleInClosedPill; NotifyChanged(); });
@@ -1440,6 +1614,7 @@ namespace OpenPixel.UI
                                                 s.PanelOrder.Add(capPid);
                                             }
                                             _toggleTarget[$"mod-{capPid}"] = s.PanelOrder.Contains(capPid) ? 1.0f : 0.0f;
+                                            ConfigManager.SaveAtomic(_state);
                                             NotifyChanged();
                                         });
                                     }
@@ -1519,56 +1694,6 @@ namespace OpenPixel.UI
                                 ConfigManager.ApplyLaunchAtStartup(s.LaunchAtStartup);
                                 NotifyChanged();
                             });
-
-                        FlatToggleRow(
-                            "Slim strip over open apps",
-                            "Collapse to a thin line whenever an app, the Start menu or another screen is in front, so the full island only shows on the desktop. Hover it to open.",
-                            paneX, ref py, paneW, s.SlimStripUnderMaximized, "slimmax", contentTheme, 82.0f, true,
-                            () =>
-                            {
-                                s.SlimStripUnderMaximized = !s.SlimStripUnderMaximized;
-                                NotifyChanged();
-                            });
-
-                        // When the island opens (Last tab | Music)
-                        {
-                            float rowH = 92.0f;
-                            float segW = 148.0f;
-                            float leftW = paneW - segW - 20.0f;
-                            _renderer.DrawTextStr("When the island opens", new RectangleF(paneX, py + 6, leftW, 20), 11.4f, true, contentTheme.TextPrimary);
-                            _renderer.DrawTextStr(
-                                "Last tab opens the card on the tab you were on when it closed, even after a restart. Music always opens on the music card, or on the widgets while nothing is playing. A tab you have turned off is skipped.",
-                                new RectangleF(paneX, py + 28, leftW, 56), 9.5f, false, contentTheme.TextMuted, noWrap: false);
-
-                            var trackRect = new RectangleF(paneX + paneW - segW, py + 26, segW, 30);
-                            _renderer.FillRoundedRect(trackRect, 15, Color.FromArgb(255, 16, 16, 18));
-                            _renderer.DrawRoundedRect(trackRect, 15, Color.FromArgb(255, 42, 42, 46), 1.0f);
-                            int openIdx = s.ReopenOnLastTab ? 0 : 1;
-                            float anim = GetSeg("openmode", openIdx);
-                            float btnW = (segW - 6.0f) * 0.5f;
-                            float pillX = trackRect.X + 3.0f + Math.Clamp(anim, 0.0f, 1.0f) * btnW;
-                            _renderer.FillRoundedRect(new RectangleF(pillX, trackRect.Y + 3.0f, btnW, 24.0f), 12, Color.FromArgb(255, 237, 237, 237));
-                            string[] openItems = { "Last tab", "Music" };
-                            for (int i = 0; i < 2; ++i)
-                            {
-                                var r = new RectangleF(trackRect.X + 3.0f + i * btnW, trackRect.Y + 3.0f, btnW, 24.0f);
-                                bool act = i == openIdx;
-                                _renderer.DrawTextStr(openItems[i], r, 9.6f, act, act ? Color.FromArgb(255, 16, 16, 18) : Color.FromArgb(255, 205, 205, 210), hAlign: StringAlignment.Center);
-                                int cap = i;
-                                if (ControlVisible(r))
-                                {
-                                    _renderer.AddHitRegion($"openmode-{i}", r, () =>
-                                    {
-                                        _segTarget["openmode"] = cap;
-                                        s.ReopenOnLastTab = cap == 0;
-                                        NotifyChanged();
-                                    });
-                                }
-                            }
-                            py += rowH;
-                            _renderer.DrawLine(paneX, py, paneX + paneW, py, Color.FromArgb(255, 30, 30, 32), 1.0f);
-                            py += 8.0f;
-                        }
 
                         FlatToggleRow(
                             "Draw with the processor",
@@ -1749,13 +1874,11 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Accessibility:
                     {
-                        Section("TEXT & CONTRAST", paneX, ref py, contentTheme);
-                        float textH = CardHeight(SliderH, ToggleRowH);
+                        Section("CONTRAST", paneX, ref py, contentTheme);
+                        float textH = CardHeight(ToggleRowH);
                         Card(py, textH, paneX, paneW, cardBg, hairline);
                         float cy = py + 14.0f;
-                        Slider("Text scale", $"{(int)(s.TextScale * 100)}%", paneX + 16, ref cy, paneW - 32, (s.TextScale - 1.0f) / 0.5f, "textscale", contentTheme,
-                            n => { s.TextScale = Math.Clamp(1.0f + n * 0.5f, 1.0f, 1.5f); NotifyChanged(); });
-                        ToggleRow("Higher contrast", "Stronger borders and adaptive ink", paneX + 16, ref cy, paneW - 32,
+                        ToggleRow("Higher contrast", "Stronger borders and adaptive ink (adjust Font size in Appearance)", paneX + 16, ref cy, paneW - 32,
                             s.HigherContrast, "contrast", contentTheme,
                             () => { s.HigherContrast = !s.HigherContrast; NotifyChanged(); });
                         py += textH + 20.0f;
@@ -1776,10 +1899,7 @@ namespace OpenPixel.UI
 
                     case SettingsCategory.Panels:
                     {
-                        Section("TAB BEHAVIOUR", paneX, ref py, contentTheme);
-                        ToggleCard("Reopen onto the last-viewed tab", "Otherwise always collapses onto Music", paneX, ref py, paneW,
-                            s.ReopenOnLastTab, "lasttab", cardBg, hairline, contentTheme,
-                            () => { s.ReopenOnLastTab = !s.ReopenOnLastTab; NotifyChanged(); });
+                        Section("NOTIFICATIONS, VOLUME & CLIPBOARD", paneX, ref py, contentTheme);
                         ToggleCard("Notifications in the island", "New notifications appear in the island and stay in one list", paneX, ref py, paneW,
                             s.NotificationsInIsland, "notifisland", cardBg, hairline, contentTheme,
                             () => { s.NotificationsInIsland = !s.NotificationsInIsland; NotifyChanged(); });
@@ -1956,6 +2076,7 @@ namespace OpenPixel.UI
                                     };
                                     if (dialog.ShowDialog() == DialogResult.OK)
                                     {
+                                        s.MonitorVideoWallpapers?.Clear();
                                         s.LiveVideoWallpaperPath = dialog.FileName;
                                         s.LiveVideoWallpaperEnabled = true;
                                         AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
@@ -1975,8 +2096,18 @@ namespace OpenPixel.UI
                                     ? "Ready — choose a video to start."
                                     : $"Playing {Path.GetFileName(s.LiveVideoWallpaperPath)}.";
                             _renderer.DrawTextStr(status, new RectangleF(paneX, py, paneW, 20), 9.6f, false, contentTheme.TextMuted);
-                            py += 36.0f;
+                            py += 30.0f;
                         }
+
+                        FlatToggleRow(
+                            "Pause wallpaper under maximized windows",
+                            "Automatically pauses live video decoding when a game or maximized app covers that display.",
+                            paneX, ref py, paneW, s.PauseVideoWallpaperWhenCovered, "wpcovered", contentTheme, 66.0f, true,
+                            () =>
+                            {
+                                s.PauseVideoWallpaperWhenCovered = !s.PauseVideoWallpaperWhenCovered;
+                                NotifyChanged();
+                            });
 
                         Section("COLORS", paneX, ref py, contentTheme);
                         float hueDeg = Math.Clamp(s.WallpaperHue, -180.0f, 180.0f);
@@ -2050,6 +2181,7 @@ namespace OpenPixel.UI
                                 s.StreamChatEnabled = !s.StreamChatEnabled;
                                 _state.ChatDrawerVisible = s.StreamChatEnabled;
                                 AuxiliaryWindows.UpdateDrawers(_state);
+                                ConfigManager.SaveAtomic(_state);
                                 NotifyChanged();
                             });
                         ToggleCard("OBS recording pill", "Live recording timer while OBS records", paneX, ref py, paneW,
@@ -2285,69 +2417,6 @@ namespace OpenPixel.UI
                             });
                         }
                         py += 48.0f;
-
-                        Section("TASKBAR & WALLPAPER", paneX, ref py, contentTheme);
-                        ToggleCard("OpenPixel bottom taskbar", "Start, pinned apps, tray icons and clock", paneX, ref py, paneW,
-                            s.BottomTaskbarEnabled, "taskbar", cardBg, hairline, contentTheme, () =>
-                            {
-                                s.BottomTaskbarEnabled = !s.BottomTaskbarEnabled;
-                                AuxiliaryWindows.UpdateBottomTaskbar(_state);
-                                NotifyChanged();
-                            });
-                        ToggleCard("Auto-hide taskbar when maximized", "Off keeps the taskbar always visible with zero flashing", paneX, ref py, paneW,
-                            s.TaskbarAutoHideMaximized, "taskbar_autohide", cardBg, hairline, contentTheme, () =>
-                            {
-                                s.TaskbarAutoHideMaximized = !s.TaskbarAutoHideMaximized;
-                                AuxiliaryWindows.UpdateBottomTaskbar(_state);
-                                NotifyChanged();
-                            });
-                        ToggleCard("Live video wallpapers", "Looping .mp4 / .mkv desktop wallpaper with glass widget reaction", paneX, ref py, paneW,
-                            s.LiveVideoWallpaperEnabled, "wallpaper", cardBg, hairline, contentTheme, () =>
-                            {
-                                s.LiveVideoWallpaperEnabled = !s.LiveVideoWallpaperEnabled;
-                                AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
-                                NotifyChanged();
-                            });
-
-                        float wpH = 92.0f;
-                        Card(py, wpH, paneX, paneW, cardBg, hairline);
-                        string wpName = string.IsNullOrEmpty(s.LiveVideoWallpaperPath)
-                            ? "No video selected \u2014 the engine shows its animated backdrop"
-                            : System.IO.Path.GetFileName(s.LiveVideoWallpaperPath);
-                        _renderer.DrawTextStr("Wallpaper source", new RectangleF(paneX + 16, py + 10, paneW - 32, 18), 10.5f, true, contentTheme.TextPrimary);
-                        _renderer.DrawTextStr(wpName, new RectangleF(paneX + 16, py + 28, paneW - 32, 18), 9.5f, false, contentTheme.TextMuted);
-                        SmallButton("Choose .mp4 / .mkv\u2026", paneX + 16, py + 50, 172, contentTheme, () =>
-                        {
-                            using var dialog = new OpenFileDialog
-                            {
-                                Title = "Choose a video wallpaper",
-                                Filter = "Video files (*.mp4;*.mkv)|*.mp4;*.mkv|All files (*.*)|*.*",
-                                CheckFileExists = true
-                            };
-                            if (dialog.ShowDialog() == DialogResult.OK)
-                            {
-                                s.LiveVideoWallpaperPath = dialog.FileName;
-                                s.LiveVideoWallpaperEnabled = true;
-                                AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
-                                NotifyChanged();
-                                RenderNow();
-                            }
-                        });
-                        SmallButton("Clear", paneX + 196, py + 50, 72, contentTheme, () =>
-                        {
-                            s.LiveVideoWallpaperPath = "";
-                            AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
-                            NotifyChanged();
-                            RenderNow();
-                        });
-                        py += wpH + 12.0f;
-
-                        ToggleCard("Pause wallpaper under maximized windows", "Stops decoding when a game or maximized app covers the desktop", paneX, ref py, paneW,
-                            s.PauseVideoWallpaperWhenCovered, "wpcovered", cardBg, hairline, contentTheme, () =>
-                            {
-                                s.PauseVideoWallpaperWhenCovered = !s.PauseVideoWallpaperWhenCovered;
-                                NotifyChanged();
-                            });
                         break;
                     }
 

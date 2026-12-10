@@ -33,7 +33,8 @@ namespace OpenPixel.UI
         private float _mouseY = -1000.0f;
         private string _lastHoverId = "";
         private PhoneQrMode _mode = PhoneQrMode.SendFiles;
-        private bool _showAppInstallQr = false;
+        // 0 = Link PC / Send Files, 1 = Android App, 2 = iOS App (Wi-Fi PWA)
+        private int _qrTab = 0;
 
         public static void ShowFor(
             GlobalAppState state, Rectangle? islandScreenRect = null,
@@ -45,7 +46,7 @@ namespace OpenPixel.UI
                 if (_active != null && !_active.IsDisposed)
                 {
                     _active._mode = mode;
-                    _active._showAppInstallQr = startOnAppDownload;
+                    _active._qrTab = startOnAppDownload ? 1 : 0;
                     _active.Text = mode == PhoneQrMode.PairPc ? "Link phone to this PC" : "Send to your phone";
                     _active.PositionNear(islandScreenRect);
                     if (!_active.Visible) _active.Show();
@@ -56,7 +57,7 @@ namespace OpenPixel.UI
                 _active = new PhoneTransferQrWindow(state)
                 {
                     _mode = mode,
-                    _showAppInstallQr = startOnAppDownload
+                    _qrTab = startOnAppDownload ? 1 : 0
                 };
                 _active.Text = mode == PhoneQrMode.PairPc ? "Link phone to this PC" : "Send to your phone";
                 _active.PositionNear(islandScreenRect);
@@ -207,19 +208,23 @@ namespace OpenPixel.UI
                 }
                 _renderer.AddHitRegion("qr-close", closeCircle, ClosePopover);
 
-                // Mode toggle: Pair mode => [ Link PC ] | [ Android App ], Shelf mode => [ Send Files ] | [ Android App ]
+                // Mode toggle: [ Link PC / Send Files ] | [ Android App ] | [ iOS App ]
                 var modeTrack = new RectangleF(20, 48, lw - 40, 28);
                 _renderer.FillRoundedRect(modeTrack, 14.0f, light ? Color.FromArgb(20, 12, 12, 14) : Color.FromArgb(24, 255, 255, 255));
-                float halfW = (modeTrack.Width - 4.0f) * 0.5f;
-                var primaryTab = new RectangleF(modeTrack.X + 2.0f, modeTrack.Y + 2.0f, halfW, 24.0f);
-                var appTab = new RectangleF(primaryTab.Right, modeTrack.Y + 2.0f, halfW, 24.0f);
+                float thirdW = (modeTrack.Width - 4.0f) / 3.0f;
+                var primaryTab = new RectangleF(modeTrack.X + 2.0f, modeTrack.Y + 2.0f, thirdW, 24.0f);
+                var androidTab = new RectangleF(primaryTab.Right, modeTrack.Y + 2.0f, thirdW, 24.0f);
+                var iosTab = new RectangleF(androidTab.Right, modeTrack.Y + 2.0f, thirdW, 24.0f);
                 Color activePill = light ? Color.FromArgb(255, 20, 20, 24) : Color.FromArgb(255, 242, 242, 246);
                 Color activeInk = light ? Color.White : Color.FromArgb(255, 16, 16, 18);
-                _renderer.FillRoundedRect(_showAppInstallQr ? appTab : primaryTab, 12.0f, activePill);
-                _renderer.DrawTextStr(isPairMode ? "Link PC" : "Send Files", primaryTab, 9.2f, !_showAppInstallQr, !_showAppInstallQr ? activeInk : textMuted, hAlign: StringAlignment.Center);
-                _renderer.DrawTextStr("Android App", appTab, 9.2f, _showAppInstallQr, _showAppInstallQr ? activeInk : textMuted, hAlign: StringAlignment.Center);
-                _renderer.AddHitRegion("qr-mode-files", primaryTab, () => { _showAppInstallQr = false; RenderNow(); });
-                _renderer.AddHitRegion("qr-mode-app", appTab, () => { _showAppInstallQr = true; RenderNow(); });
+                RectangleF activeTabRect = _qrTab == 1 ? androidTab : (_qrTab == 2 ? iosTab : primaryTab);
+                _renderer.FillRoundedRect(activeTabRect, 12.0f, activePill);
+                _renderer.DrawTextStr(isPairMode ? "Link PC" : "Send Files", primaryTab, 8.7f, _qrTab == 0, _qrTab == 0 ? activeInk : textMuted, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr("Android App", androidTab, 8.7f, _qrTab == 1, _qrTab == 1 ? activeInk : textMuted, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr("iOS App", iosTab, 8.7f, _qrTab == 2, _qrTab == 2 ? activeInk : textMuted, hAlign: StringAlignment.Center);
+                _renderer.AddHitRegion("qr-mode-files", primaryTab, () => { _qrTab = 0; RenderNow(); });
+                _renderer.AddHitRegion("qr-mode-android", androidTab, () => { _qrTab = 1; RenderNow(); });
+                _renderer.AddHitRegion("qr-mode-ios", iosTab, () => { _qrTab = 2; RenderNow(); });
 
                 // White-backed QR card framed by 4 crisp corner brackets
                 float qrCardSize = 180.0f;
@@ -229,9 +234,13 @@ namespace OpenPixel.UI
                 _renderer.FillRoundedRect(qrCard, 16.0f, Color.White);
 
                 string qrPayload;
-                if (_showAppInstallQr)
+                if (_qrTab == 1)
                 {
                     qrPayload = LocalNetworkServers.AndroidAppDownloadUrl;
+                }
+                else if (_qrTab == 2)
+                {
+                    qrPayload = IosDeckWebApp.BuildIosUrl(_state);
                 }
                 else if (isPairMode)
                 {
@@ -250,7 +259,37 @@ namespace OpenPixel.UI
 
                 // Bold headline + helper copy
                 float ty = qrCard.Bottom + 16.0f;
-                if (isPairMode && !_showAppInstallQr)
+                if (_qrTab == 2)
+                {
+                    _renderer.DrawTextStr("Scan with your iPhone Camera to launch OpenPixel over Wi-Fi.",
+                        new RectangleF(20, ty, lw - 40, 36), 11.0f, true, textPrimary, noWrap: false);
+                    ty += 38.0f;
+                    int iosPort = _state.Settings.PcDeckPort > 0 ? _state.Settings.PcDeckPort : 47824;
+                    string ipShow = string.IsNullOrWhiteSpace(_state.LocalPrivateIp) ? "127.0.0.1" : _state.LocalPrivateIp;
+                    _renderer.DrawTextStr($"http://{ipShow}:{iosPort}/ios", new RectangleF(20, ty, lw - 40, 18), 9.0f, true, theme.Accent, mono: true);
+                    ty += 22.0f;
+                    _renderer.DrawTextStr("In Safari, tap Share -> Add to Home Screen to install it as an app. Same Wi-Fi required.",
+                        new RectangleF(20, ty, lw - 40, 38), 9.0f, false, textMuted, noWrap: false);
+
+                    var previewRect = new RectangleF(20, lh - 92, lw - 40, 32);
+                    bool prevHov = _renderer.IsHovered(previewRect, _mouseX, _mouseY);
+                    _renderer.FillRoundedRect(previewRect, 16.0f,
+                        light ? Color.FromArgb(prevHov ? 36 : 22, 12, 12, 14) : Color.FromArgb(prevHov ? 46 : 28, 255, 255, 255));
+                    _renderer.DrawTextStr("Preview iOS App in PC Browser", previewRect, 9.8f, true, textPrimary, hAlign: StringAlignment.Center);
+                    _renderer.AddHitRegion("qr-preview-ios", previewRect, () =>
+                    {
+                        try
+                        {
+                            int p = _state.Settings.PcDeckPort > 0 ? _state.Settings.PcDeckPort : 47824;
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo($"http://127.0.0.1:{p}/ios")
+                            {
+                                UseShellExecute = true
+                            });
+                        }
+                        catch { }
+                    });
+                }
+                else if (isPairMode && _qrTab == 0)
                 {
                     _renderer.DrawTextStr("Scan in OpenPixel Deck to link your phone to this Windows PC.",
                         new RectangleF(20, ty, lw - 40, 36), 11.2f, true, textPrimary, noWrap: false);
@@ -278,13 +317,14 @@ namespace OpenPixel.UI
                 else
                 {
                     string shelfUrl = LocalNetworkServers.BuildShelfShareUrl(_state);
-                    string headline = _showAppInstallQr
+                    bool showAndroid = _qrTab == 1;
+                    string headline = showAndroid
                         ? "Scan with your phone's camera to install the OpenPixel Android app."
                         : "Scan with your phone's camera to download PC files (no app needed).";
                     _renderer.DrawTextStr(headline, new RectangleF(20, ty, lw - 40, 36), 11.2f, true, textPrimary, noWrap: false);
                     ty += 38.0f;
 
-                    if (!_showAppInstallQr)
+                    if (!showAndroid)
                     {
                         _renderer.DrawTextStr(shelfUrl, new RectangleF(20, ty, lw - 40, 16), 8.6f, false, textMuted, mono: true);
                         ty += 20.0f;

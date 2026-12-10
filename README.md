@@ -5,7 +5,7 @@
 <h1 align="center">OpenPixel</h1>
 
 <p align="center">
-  <strong>Dynamic Island & Liquid Glass widgets for Windows, with a wireless Android deck.</strong>
+  <strong>Dynamic Island &amp; Liquid Glass widgets for Windows, with wireless Android &amp; iOS companion apps.</strong>
 </p>
 
 <p align="center">
@@ -13,18 +13,19 @@
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" />
   <img alt="Rust Native" src="https://img.shields.io/badge/Rust-Native%20Engine-DEA584?logo=rust&logoColor=black" />
   <img alt="Android 9.0+" src="https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white" />
+  <img alt="iOS 15+" src="https://img.shields.io/badge/iOS-15%2B%20Web%20App-000000?logo=apple&logoColor=white" />
   <a href="https://discord.gg/wtTcA6WaaK"><img alt="Join Discord" src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" /></a>
   <a href="https://github.com/JustNightt/OpenPixel"><img alt="Star on GitHub" src="https://img.shields.io/badge/Star%20on%20GitHub-OpenPixel-181717?logo=github&logoColor=white" /></a>
   <a href="https://github.com/JustNightt/OpenPixel/releases"><img alt="Total Downloads (Windows + Android)" src="https://img.shields.io/github/downloads/JustNightt/OpenPixel/total?label=Total%20Downloads%20(Win%20%2B%20Android)&color=30D158&logo=github" /></a>
 </p>
 
 <p align="center">
-  Windows app <code>v0.5.149</code> &nbsp;·&nbsp; Android deck <code>v0.5.149</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
+  Windows app <code>v0.5.150</code> &nbsp;·&nbsp; Android deck <code>v0.5.150</code> &nbsp;·&nbsp; iOS Web Deck <code>v0.5.150</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
 </p>
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and bottom-docked taskbar notch built in **C# / .NET 10 + Rust** (`openpixel_native` + `PublishReadyToRun`) for ultra-fast cold boot times, crisp high-framerate animations, and lower CPU usage, paired with **OpenPixel Deck** (`main.apk`) for wireless Android control over Private Wi-Fi.
 
-> **OpenPixel is not affiliated with, endorsed by, or associated with Notch Pixel in any way.** It is an independent, free, direct alternative built from scratch.
+> **OpenPixel is not affiliated with, endorsed by, or associated with NotchPixel in any way.** It is an independent, free, direct alternative built from scratch.
 
 > **Automatic Updates Built-In (`v0.5.138+`):** Install the Windows setup or Android APK **once**. Both apps check GitHub Releases and update themselves in place from then on—there is no need to manually download future installers or APKs.
 
@@ -35,6 +36,7 @@
 - [Highlights](#highlights)
 - [Windows Desktop Features](#windows-desktop-features)
 - [Android Companion App](#android-companion-app)
+- [iPhone & iPad Companion App (iOS)](#iphone--ipad-companion-app-ios)
 - [Installation](#installation)
 - [Community & Contributing](#community--contributing)
 - [Support the Project](#support-the-project)
@@ -180,6 +182,17 @@
 
 ---
 
+## iPhone & iPad Companion App (iOS)
+
+**OpenPixel Deck for iOS** is a full-featured installable Liquid Glass Web App served directly from your Windows PC over local Wi-Fi—matching the Android OpenPixel Deck app 1:1 with **no App Store, no sideloading, and no 7-day expiry**.
+
+- **Audio-Synced Backdrop & Media**: Dynamic album-art color gradient + smooth 2-layer waveform backdrop, seek/volume sliders, transport controls, and iOS Lock Screen `MediaSession` controls.
+- **Dot-Matrix Trackpad & Keyboard (`Pad`)**: Responsive multi-touch cursor pad with cyan dot-matrix glow and pointer trail, drag-lock, two-finger scroll/right-click, `Left` / `Right` buttons, `Copy` / `Paste` / `Undo`, and floating `Type to PC` bar.
+- **Stream Deck, Modes & PC Control (`Apps`, `Modes`, `PC`)**: Launch PC apps (with real PC app icons) and fullscreen landscape mode; **Game**, **Present**, **Movie**, and **Work** decks; live CPU/GPU/RAM telemetry; Hold-to-confirm **Lock / Sleep / Restart / Shut down**; **Wake-on-LAN** info; **Clean RAM / Temp**; **PC Shelf** downloads; **PC Clipboard** & **PC To-Do** sync; and **Frosted / Auto / Dark / Light** themes.
+- **Verification Codes (SMS & Emails) + Apple Shortcuts**: Paste any OTP/message to copy it straight to your PC clipboard + Dynamic Island popup, or connect Apple's built-in **Shortcuts** automation to forward incoming SMS/Email codes hands-free.
+
+---
+
 ## Installation
 
 ### Windows (`openpixel.exe`)
@@ -190,7 +203,15 @@
 ### Android (`main.apk`)
 
 1. Download and install **`main.apk`** from [Releases](https://github.com/JustNightt/OpenPixel/releases/latest) (Android 9.0+ / API 28+).
-2. Open **Phone → Show QR** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network. Future releases update in place through the app.
+2. Open **Phone → Link → Link PC** in Windows OpenPixel and scan the QR code on the same Private Wi-Fi network. Future releases update in place through the app.
+
+### iPhone & iPad (iOS — No App Store Required)
+
+1. Make sure **`openpixel.exe`** is running on your Windows PC and connect your iPhone/iPad to the **same Private Wi-Fi network**.
+2. In Windows OpenPixel, click the **Phone** tab → click **`Link`** → select the **`iOS App`** tab at the top of the QR card.
+3. Point your iPhone **Camera** at the QR code and tap the link to open OpenPixel Deck in Safari *(it pairs automatically)*.
+4. In **Safari**, tap the **three dots (`···`) / Share** button → tap **Add to Home Screen** → tap **Add**. Launch **OpenPixel** from your Home Screen anytime like a native app.
+5. *(Optional — Auto-Forward SMS & Email Verification Codes)*: Inside the iPhone app, open **PC → Verification Codes (SMS & All Emails)** and tap **Copy Shortcuts URL**. Open the built-in Apple **Shortcuts** app → **Automation → `+` → Message** *(or Email)* → set to **Run Immediately** → add **Get Contents of URL** and paste your link with **Shortcut Input** attached after `text=`.
 
 ---
 

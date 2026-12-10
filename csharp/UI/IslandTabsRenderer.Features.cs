@@ -303,37 +303,139 @@ namespace OpenPixel.UI
             int selYear = state.GitHub.SelectedYear;
             if (selYear < 2008 || selYear > curYear) selYear = curYear;
 
-            r.DrawTextStr("GitHub", new RectangleF(x, y - 1.0f, 110.0f, 24.0f), 15.0f, true, theme.TextPrimary);
-            r.DrawTextStr(user.Length > 0 ? $"@{user} · {selYear}" : "Your full-year contribution graph",
-                new RectangleF(x, y + 21.0f, w - 260.0f, 15.0f), 9.2f, false, theme.TextMuted);
+            r.DrawTextStr("GitHub", new RectangleF(x, y - 1.0f, 90.0f, 24.0f), 15.0f, true, theme.TextPrimary);
+            r.DrawTextStr(user.Length > 0 ? $"@{user} · {(state.GitHub.ShowReposView ? $"{state.GitHub.Repos.Count} repos" : selYear.ToString(CultureInfo.InvariantCulture))}" : "Your GitHub graph & repos",
+                new RectangleF(x, y + 21.0f, w - 310.0f, 15.0f), 9.2f, false, theme.TextMuted);
 
-            // Year switcher (< YYYY >) + user/sync chips
+            // Header controls: [Repos/Graph] [< YYYY >] [User] [Sync]
             float rightX = x + w;
-            var refresh = new RectangleF(rightX - 46.0f, y + 1.0f, 46.0f, 23.0f);
+            var refresh = new RectangleF(rightX - 44.0f, y + 1.0f, 44.0f, 23.0f);
             FeatureChip(r, state, "gh-refresh", "Sync", refresh, theme, false,
                 () => FeatureActions.RefreshGitHub(state), !state.GitHub.Loading);
-            var change = new RectangleF(rightX - 104.0f, y + 1.0f, 52.0f, 23.0f);
-            FeatureChip(r, state, "gh-user", user.Length > 0 ? "User" : "Set user", change, theme, false,
+            var change = new RectangleF(rightX - 96.0f, y + 1.0f, 48.0f, 23.0f);
+            FeatureChip(r, state, "gh-user", user.Length > 0 ? "User" : "Set", change, theme, false,
                 () => FeatureActions.SetGitHubUsername(state));
+            var reposChip = new RectangleF(rightX - 154.0f, y + 1.0f, 54.0f, 23.0f);
+            FeatureChip(r, state, "gh-repos-toggle", state.GitHub.ShowReposView ? "Graph" : "Repos", reposChip, theme,
+                state.GitHub.ShowReposView, () =>
+                {
+                    state.GitHub.ShowReposView = !state.GitHub.ShowReposView;
+                    state.GitHub.RepoPage = 0;
+                    WindowsSystemHooks.RequestUiWake();
+                });
 
-            // Year switcher controls
-            var nextYearBtn = new RectangleF(rightX - 134.0f, y + 1.0f, 24.0f, 23.0f);
-            FeatureChip(r, state, "gh-yr-next", "›", nextYearBtn, theme, false,
-                () => GitHubService.SetYear(state, selYear + 1), selYear < curYear && !state.GitHub.Loading);
-            var yearPill = new RectangleF(rightX - 186.0f, y + 1.0f, 48.0f, 23.0f);
-            FeatureChip(r, state, "gh-yr-cur", selYear.ToString(CultureInfo.InvariantCulture), yearPill, theme, true,
-                () => GitHubService.SetYear(state, curYear), !state.GitHub.Loading);
-            var prevYearBtn = new RectangleF(rightX - 214.0f, y + 1.0f, 24.0f, 23.0f);
-            FeatureChip(r, state, "gh-yr-prev", "‹", prevYearBtn, theme, false,
-                () => GitHubService.SetYear(state, selYear - 1), selYear > 2008 && !state.GitHub.Loading);
+            if (!state.GitHub.ShowReposView)
+            {
+                // Year switcher controls
+                var nextYearBtn = new RectangleF(rightX - 182.0f, y + 1.0f, 22.0f, 23.0f);
+                FeatureChip(r, state, "gh-yr-next", "›", nextYearBtn, theme, false,
+                    () => GitHubService.SetYear(state, selYear + 1), selYear < curYear && !state.GitHub.Loading);
+                var yearPill = new RectangleF(rightX - 230.0f, y + 1.0f, 44.0f, 23.0f);
+                FeatureChip(r, state, "gh-yr-cur", selYear.ToString(CultureInfo.InvariantCulture), yearPill, theme, true,
+                    () => GitHubService.SetYear(state, curYear), !state.GitHub.Loading);
+                var prevYearBtn = new RectangleF(rightX - 256.0f, y + 1.0f, 22.0f, 23.0f);
+                FeatureChip(r, state, "gh-yr-prev", "‹", prevYearBtn, theme, false,
+                    () => GitHubService.SetYear(state, selYear - 1), selYear > 2008 && !state.GitHub.Loading);
+            }
 
             if (string.IsNullOrWhiteSpace(user))
             {
                 FeatureEmpty(r, x, y + 40.0f, w, 196.0f, "github", "Show your GitHub year",
-                    "Set a username to see your full-year contribution graph and streaks.", theme);
+                    "Set a username to see your contribution graph and pin your repos.", theme);
                 FeatureButton(r, state, "gh-setup", "Set GitHub username",
                     new RectangleF(x + w * 0.5f - 78.0f, y + 202.0f, 156.0f, 30.0f), theme,
                     () => FeatureActions.SetGitHubUsername(state), primary: true);
+                return;
+            }
+
+            // ================================================================
+            // REPOS BROWSER & PINNER VIEW
+            // ================================================================
+            if (state.GitHub.ShowReposView)
+            {
+                if (state.GitHub.ReposLoading && state.GitHub.Repos.Count == 0)
+                {
+                    r.DrawTextStr($"Loading repositories for @{user}…", new RectangleF(x, y + 96.0f, w, 20.0f),
+                        10.2f, false, theme.TextMuted, hAlign: StringAlignment.Center);
+                    return;
+                }
+                if (state.GitHub.Repos.Count == 0)
+                {
+                    string msg = !string.IsNullOrWhiteSpace(state.GitHub.ReposError)
+                        ? state.GitHub.ReposError
+                        : $"No public repositories found for @{user}.";
+                    FeatureEmpty(r, x, y + 44.0f, w, 156.0f, "github", "No repositories", msg, theme);
+                    return;
+                }
+
+                // Sort pinned repos first, then by stars descending
+                var orderedRepos = state.GitHub.Repos
+                    .OrderByDescending(rp => GitHubService.IsRepoPinned(state, rp.FullName))
+                    .ThenByDescending(rp => rp.Stars)
+                    .ToList();
+
+                const int perPage = 4;
+                int totalPages = Math.Max(1, (orderedRepos.Count + perPage - 1) / perPage);
+                state.GitHub.RepoPage = Math.Clamp(state.GitHub.RepoPage, 0, totalPages - 1);
+                int startIdx = state.GitHub.RepoPage * perPage;
+                int count = Math.Min(perPage, orderedRepos.Count - startIdx);
+
+                float rowY = y + 40.0f;
+                const float rowH = 38.0f;
+                const float rowGap = 5.0f;
+                for (int i = 0; i < count; i++)
+                {
+                    GitHubRepoInfo repo = orderedRepos[startIdx + i];
+                    bool isPinned = GitHubService.IsRepoPinned(state, repo.FullName);
+                    var rowRect = new RectangleF(x, rowY + i * (rowH + rowGap), w, rowH);
+                    float hov = EaseHover(state, $"gh-repo-{i}", r.IsHovered(rowRect, state.PointerDipX, state.PointerDipY));
+                    r.FillRoundedRect(rowRect, 10.0f, isPinned
+                        ? Color.FromArgb((int)(28 + 14 * hov), theme.Accent.R, theme.Accent.G, theme.Accent.B)
+                        : FeatureInk(theme, (int)(16 + 12 * hov)));
+                    if (isPinned)
+                        r.DrawRoundedRect(rowRect, 10.0f, Color.FromArgb(110, theme.Accent.R, theme.Accent.G, theme.Accent.B), 1.0f);
+
+                    string capUrl = repo.HtmlUrl;
+                    r.AddHitRegion($"gh-repo-open-{i}", rowRect, () => GitHubService.OpenRepoUrl(capUrl));
+
+                    // Left: Repo Name + Language + Description snippet
+                    string titleLine = repo.Name;
+                    if (!string.IsNullOrWhiteSpace(repo.Language)) titleLine += $" · {repo.Language}";
+                    r.DrawTextStr(EndEllipsis(titleLine, 34), new RectangleF(rowRect.X + 10.0f, rowRect.Y + 4.0f, rowRect.Width - 205.0f, 16.0f),
+                        10.4f, true, theme.TextPrimary);
+
+                    string subLine = !string.IsNullOrWhiteSpace(repo.Description)
+                        ? EndEllipsis(repo.Description, 48)
+                        : $"github.com/{repo.FullName}";
+                    r.DrawTextStr(subLine, new RectangleF(rowRect.X + 10.0f, rowRect.Y + 20.0f, rowRect.Width - 205.0f, 14.0f),
+                        8.4f, false, theme.TextMuted);
+
+                    // Middle-right: live ★ Stars · ⑂ Forks (plus exact watchers if pinned & fetched)
+                    string statsLine = repo.HasExactWatchers
+                        ? $"★ {repo.Stars:N0}   ⑂ {repo.Forks:N0}   👁 {repo.Watchers:N0}"
+                        : $"★ {repo.Stars:N0}   ⑂ {repo.Forks:N0}";
+                    r.DrawTextStr(statsLine, new RectangleF(rowRect.Right - 192.0f, rowRect.Y + 11.0f, 126.0f, 16.0f),
+                        8.8f, true, theme.TextPrimary, hAlign: StringAlignment.Far, mono: true);
+
+                    // Far-right: Pin / Pinned button (registered AFTER rowRect so it wins clicks)
+                    var pinBtn = new RectangleF(rowRect.Right - 60.0f, rowRect.Y + 8.0f, 52.0f, 22.0f);
+                    string capFull = repo.FullName;
+                    FeatureChip(r, state, $"gh-repo-pin-{i}", isPinned ? "Pinned" : "Pin", pinBtn, theme, isPinned,
+                        () => GitHubService.TogglePinRepo(state, capFull));
+                }
+
+                // Footer pagination bar
+                float footY = rowY + perPage * (rowH + rowGap) + 2.0f;
+                r.DrawTextStr($"Page {state.GitHub.RepoPage + 1} of {totalPages} · Click a repo to open, or Pin to show on Graph",
+                    new RectangleF(x, footY + 3.0f, w - 90.0f, 15.0f), 8.2f, false, theme.TextMuted);
+                var prevP = new RectangleF(rightX - 78.0f, footY, 36.0f, 20.0f);
+                var nextP = new RectangleF(rightX - 38.0f, footY, 38.0f, 20.0f);
+                FeatureChip(r, state, "gh-rp-prev", "Prev", prevP, theme, false,
+                    () => { if (state.GitHub.RepoPage > 0) state.GitHub.RepoPage--; WindowsSystemHooks.RequestUiWake(); },
+                    state.GitHub.RepoPage > 0);
+                FeatureChip(r, state, "gh-rp-next", "Next", nextP, theme, false,
+                    () => { if (state.GitHub.RepoPage < totalPages - 1) state.GitHub.RepoPage++; WindowsSystemHooks.RequestUiWake(); },
+                    state.GitHub.RepoPage < totalPages - 1);
                 return;
             }
 
@@ -353,18 +455,65 @@ namespace OpenPixel.UI
                 return;
             }
 
-            // Stats row
-            float statY = y + 40.0f;
+            // Pinned repo live summary strip (if user has pinned any repo!)
+            var pinnedRepos = new List<GitHubRepoInfo>();
+            if (state.Settings.PinnedGitHubRepos != null && state.Settings.PinnedGitHubRepos.Count > 0)
+            {
+                foreach (string pf in state.Settings.PinnedGitHubRepos)
+                {
+                    var match = state.GitHub.Repos.FirstOrDefault(rp => string.Equals(rp.FullName, pf, StringComparison.OrdinalIgnoreCase));
+                    if (match != null) pinnedRepos.Add(match);
+                }
+            }
+            bool hasPinned = pinnedRepos.Count > 0;
+
+            // Stats row (compact if pinned repo strip is shown so everything fits cleanly)
+            float statY = y + 38.0f;
             float colW = w / 4.0f;
             string[] numbers = { state.GitHub.Total.ToString("N0", CultureInfo.InvariantCulture), state.GitHub.Today.ToString(), state.GitHub.CurrentStreak.ToString(), state.GitHub.LongestStreak.ToString() };
             string[] labels = { $"total in {selYear}", "today", "day streak", "longest" };
             for (int i = 0; i < 4; i++)
             {
-                var cell = new RectangleF(x + i * colW, statY, colW - 4.0f, 38.0f);
-                r.DrawTextStr(numbers[i], new RectangleF(cell.X, cell.Y, cell.Width, 23.0f), 16.0f, true,
+                var cell = new RectangleF(x + i * colW, statY, colW - 4.0f, 34.0f);
+                r.DrawTextStr(numbers[i], new RectangleF(cell.X, cell.Y, cell.Width, 20.0f), hasPinned ? 14.5f : 16.0f, true,
                     i == 0 ? theme.TextPrimary : theme.Accent, mono: true);
-                r.DrawTextStr(labels[i], new RectangleF(cell.X, cell.Y + 21.0f, cell.Width, 14.0f), 8.2f, false,
+                r.DrawTextStr(labels[i], new RectangleF(cell.X, cell.Y + 19.0f, cell.Width, 13.0f), 8.0f, false,
                     theme.TextMuted);
+            }
+
+            float extraPinnedOffset = 0.0f;
+            if (hasPinned)
+            {
+                // Show up to 2 pinned repos side-by-side (or 1 full-width) with live ★ Stars, ⑂ Forks, ⊙ Issues, Language
+                int showPinCount = Math.Min(2, pinnedRepos.Count);
+                float pinY = statY + 36.0f;
+                float pinH = 26.0f;
+                float pinGap = 6.0f;
+                float pinW = (w - (showPinCount - 1) * pinGap) / showPinCount;
+                for (int pi = 0; pi < showPinCount; pi++)
+                {
+                    var pr = pinnedRepos[pi];
+                    var pRect = new RectangleF(x + pi * (pinW + pinGap), pinY, pinW, pinH);
+                    float pHov = EaseHover(state, $"gh-pin-strip-{pi}", r.IsHovered(pRect, state.PointerDipX, state.PointerDipY));
+                    r.FillRoundedRect(pRect, 8.0f, Color.FromArgb((int)(24 + 14 * pHov), theme.Accent.R, theme.Accent.G, theme.Accent.B));
+                    r.DrawRoundedRect(pRect, 8.0f, Color.FromArgb(95, theme.Accent.R, theme.Accent.G, theme.Accent.B), 1.0f);
+                    string openUrl = pr.HtmlUrl;
+                    r.AddHitRegion($"gh-pin-open-{pi}", pRect, () => GitHubService.OpenRepoUrl(openUrl));
+
+                    string langTag = string.IsNullOrWhiteSpace(pr.Language) ? "" : $" · {pr.Language}";
+                    r.DrawTextStr(EndEllipsis(pr.Name + langTag, showPinCount == 1 ? 30 : 16),
+                        new RectangleF(pRect.X + 8.0f, pRect.Y + 5.0f, pRect.Width * 0.46f, 16.0f), 9.2f, true, theme.TextPrimary);
+
+                    string liveStats = showPinCount == 1
+                        ? (pr.HasExactWatchers
+                            ? $"★ {pr.Stars:N0}   ⑂ {pr.Forks:N0}   👁 {pr.Watchers:N0}"
+                            : $"★ {pr.Stars:N0}   ⑂ {pr.Forks:N0}")
+                        : $"★ {pr.Stars:N0}  ⑂ {pr.Forks:N0}";
+                    r.DrawTextStr(liveStats,
+                        new RectangleF(pRect.X + pRect.Width * 0.44f, pRect.Y + 5.0f, pRect.Width * 0.56f - 8.0f, 16.0f),
+                        8.8f, true, theme.Accent, hAlign: StringAlignment.Far, mono: true);
+                }
+                extraPinnedOffset = 28.0f;
             }
 
             DateTime today = DateTime.Today;
@@ -379,11 +528,11 @@ namespace OpenPixel.UI
             foreach (GitHubDay day in state.GitHub.Days) levels[day.Date.Date] = day.Level;
 
             const float gap = 2.0f;
-            float cellSize = Math.Clamp((w - gap * (cols - 1)) / cols, 7.0f, 10.6f);
+            float cellSize = Math.Clamp((w - gap * (cols - 1)) / cols, 6.4f, hasPinned ? 9.0f : 10.6f);
             float gridW = cols * cellSize + gap * (cols - 1);
             float gridH = rows * cellSize + gap * (rows - 1);
             float gx = x + (w - gridW) * 0.5f;
-            float gy = y + 102.0f;
+            float gy = y + 96.0f + extraPinnedOffset;
 
             // Month labels above the full-year grid
             int lastMonth = -1;
@@ -642,6 +791,7 @@ namespace OpenPixel.UI
             {
                 int totalModels = state.AiUsage.Models.Count;
                 int visibleCount = Math.Min(4, totalModels);
+                state.AiUsageModelListRect = new RectangleF(x, listY - 4.0f, w, visibleCount * 24.0f + 8.0f);
                 int maxScroll = Math.Max(0, totalModels - visibleCount);
                 int offset = Math.Clamp(state.AiUsageScroll, 0, maxScroll);
                 if (totalModels > visibleCount)
@@ -730,69 +880,87 @@ namespace OpenPixel.UI
             string clientId = state.Settings.DiscordClientId ?? "";
             if (string.IsNullOrWhiteSpace(clientId))
             {
-                r.DrawTextStr("Bring your own Discord app", new RectangleF(x, y + 47.0f, w, 20.0f), 11.0f, true, theme.TextPrimary);
-                r.DrawTextStr("Create an application at discord.com/developers, add http://localhost as a redirect, then paste its Client ID here. The app talks to the Discord desktop client through local RPC.",
-                    new RectangleF(x, y + 68.0f, w - 8.0f, 54.0f), 9.0f, false, theme.TextMuted, noWrap: false);
-                float setupW = MeasureButtonWidth(r, state, "Set Client ID", 10.4f, true, 26.0f, 114.0f, w * 0.44f);
-                float devW = MeasureButtonWidth(r, state, "Developer portal", 10.4f, true, 28.0f, 142.0f, Math.Max(142.0f, w - setupW - 8.0f));
-                FeatureButton(r, state, "disc-setup", "Set Client ID",
-                    new RectangleF(x, y + 130.0f, setupW, 30.0f), theme,
-                    () => FeatureActions.EditDiscordClientId(state), primary: true);
-                FeatureButton(r, state, "disc-dev", "Developer portal",
-                    new RectangleF(x + setupW + 8.0f, y + 130.0f, devW, 30.0f), theme,
+                r.DrawTextStr("Connect Discord (1-time setup)", new RectangleF(x, y + 40.0f, w, 18.0f), 10.8f, true, theme.TextPrimary);
+                r.DrawTextStr(
+                    "1. Open Portal → New Application → name it OpenPixel\n" +
+                    "2. OAuth2 → Redirects → add http://localhost → Save\n" +
+                    "3. Copy Client ID + Secret → click Setup & Connect",
+                    new RectangleF(x, y + 60.0f, w - 4.0f, 56.0f), 8.8f, false, theme.TextMuted, noWrap: false);
+                float setupW = MeasureButtonWidth(r, state, "Setup & Connect", 10.0f, true, 24.0f, 128.0f, w * 0.42f);
+                float devW = MeasureButtonWidth(r, state, "Open Portal", 9.6f, true, 22.0f, 98.0f, 120.0f);
+                float copyW = Math.Max(78.0f, w - setupW - devW - 14.0f);
+                FeatureButton(r, state, "disc-setup", "Setup & Connect",
+                    new RectangleF(x, y + 124.0f, setupW, 30.0f), theme,
+                    () => FeatureActions.SetupDiscordWizard(state), primary: true);
+                FeatureButton(r, state, "disc-dev", "Open Portal",
+                    new RectangleF(x + setupW + 7.0f, y + 124.0f, devW, 30.0f), theme,
                     FeatureActions.OpenDiscordDeveloper);
+                FeatureChip(r, state, "disc-copy-url", "Copy URL",
+                    new RectangleF(x + setupW + devW + 14.0f, y + 127.0f, Math.Min(copyW, 92.0f), 24.0f), theme, false,
+                    FeatureActions.CopyDiscordRedirectUrl);
+                r.DrawTextStr("Unlocks: mute/deafen, per-member volume, Krisp noise filter, quick-join voice & call timer.",
+                    new RectangleF(x, y + 162.0f, w, 28.0f), 8.2f, false, FeatureInk(theme, 125), noWrap: false);
                 return;
             }
 
             if (!state.Discord.Connected)
             {
                 string line = state.Discord.Connecting
-                    ? (string.IsNullOrWhiteSpace(state.Discord.Error) ? "Waiting for Discord…" : state.Discord.Error)
-                    : "Connect to see the voice channel you are in and mute or deafen without leaving the notch.";
-                r.DrawTextStr(line, new RectangleF(x, y + 50.0f, w, 42.0f), 9.2f, false,
+                    ? (string.IsNullOrWhiteSpace(state.Discord.Error) ? "Waiting for Discord desktop app… Click Authorize in Discord if prompted." : state.Discord.Error)
+                    : "Make sure Discord desktop is open, then click Connect. Authorize once in Discord and it stays linked.";
+                r.DrawTextStr(line, new RectangleF(x, y + 48.0f, w, 46.0f), 9.0f, false,
                     state.Discord.Error.Length > 0 && !state.Discord.Connecting
                         ? Color.FromArgb(255, 255, 112, 102) : theme.TextMuted, noWrap: false);
                 if (state.Discord.Connecting)
                 {
                     float cancelW = Math.Clamp(86.0f * ts, 88.0f, 140.0f);
-                    FeatureButton(r, state, "disc-cancel", "Cancel", new RectangleF(x, y + 100.0f, cancelW, 30.0f),
+                    FeatureButton(r, state, "disc-cancel", "Cancel", new RectangleF(x, y + 102.0f, cancelW, 30.0f),
                         theme, () => FeatureActions.DisconnectDiscord(state));
                 }
                 else
                 {
-                    float connW = Math.Clamp(92.0f * ts, 96.0f, 140.0f);
-                    float cidW = Math.Clamp(76.0f * ts, 80.0f, 120.0f);
-                    float secW = Math.Clamp(64.0f * ts, 68.0f, Math.Max(64.0f, w - connW - cidW - 14.0f));
-                    FeatureButton(r, state, "disc-connect", "Connect", new RectangleF(x, y + 100.0f, connW, 30.0f),
+                    float connW = Math.Clamp(102.0f * ts, 102.0f, 142.0f);
+                    float wizW = Math.Clamp(96.0f * ts, 96.0f, 134.0f);
+                    FeatureButton(r, state, "disc-connect", "Connect", new RectangleF(x, y + 102.0f, connW, 30.0f),
                         theme, () => FeatureActions.ConnectDiscord(state), primary: true);
-                    FeatureChip(r, state, "disc-client", "Client ID",
-                        new RectangleF(x + connW + 8.0f, y + 103.0f, cidW, 24.0f), theme, false,
-                        () => FeatureActions.EditDiscordClientId(state));
-                    FeatureChip(r, state, "disc-secret", "Secret",
-                        new RectangleF(x + connW + 8.0f + cidW + 6.0f, y + 103.0f, secW, 24.0f), theme, false,
-                        () => FeatureActions.EditDiscordSecret(state));
+                    FeatureChip(r, state, "disc-wizard", "Edit Setup",
+                        new RectangleF(x + connW + 8.0f, y + 105.0f, wizW, 24.0f), theme, false,
+                        () => FeatureActions.SetupDiscordWizard(state));
+                    FeatureChip(r, state, "disc-open-pre", "Open Discord",
+                        new RectangleF(x + connW + wizW + 14.0f, y + 105.0f, Math.Max(82.0f, w - connW - wizW - 14.0f), 24.0f), theme, false,
+                        FeatureActions.OpenDiscord);
                 }
                 return;
             }
 
-            if (!state.Discord.InVoice)
+            if (!state.Discord.InVoice || state.Discord.ShowChannelSwitcher)
             {
+                if (state.Discord.InVoice)
+                {
+                    FeatureChip(r, state, "disc-back-call", "Back to Call",
+                        new RectangleF(x + w - 96.0f, y + 2.0f, 80.0f, 22.0f), theme, true,
+                        () => { state.Discord.ShowChannelSwitcher = false; WindowsSystemHooks.RequestUiWake(); });
+                }
+
                 if (state.Discord.VoiceChannels.Count > 0)
                 {
-                    FeatureLabel(r, "Quick-join voice channels", x, y + 40.0f, w, theme);
+                    FeatureLabel(r, state.Discord.InVoice ? "Switch voice channel" : "Quick-join voice channels", x, y + 40.0f, w, theme);
                     int maxCh = Math.Min(3, state.Discord.VoiceChannels.Count);
                     for (int i = 0; i < maxCh; i++)
                     {
                         var ch = state.Discord.VoiceChannels[i];
+                        bool isCurrentCh = state.Discord.InVoice && string.Equals(ch.Id, state.Discord.ChannelId, StringComparison.Ordinal);
                         float cy = y + 58.0f + i * 32.0f;
                         var chRect = new RectangleF(x, cy, w, 28.0f);
                         FeatureCard(r, chRect, theme, 9.0f);
-                        r.DrawLucideIcon("volume", chRect.X + 14.0f, chRect.Y + 14.0f, 12.0f, Color.FromArgb(255, 88, 101, 242), 1.7f);
-                        r.DrawTextStr(ch.Name, new RectangleF(chRect.X + 26.0f, chRect.Y, chRect.Width - 96.0f, 28.0f), 9.6f, true, theme.TextPrimary);
+                        r.DrawLucideIcon("volume", chRect.X + 14.0f, chRect.Y + 14.0f, 12.0f,
+                            isCurrentCh ? Color.FromArgb(255, 48, 209, 88) : Color.FromArgb(255, 88, 101, 242), 1.7f);
+                        string chLabel = string.IsNullOrWhiteSpace(ch.GuildName) ? ch.Name : $"{ch.Name} · {ch.GuildName}";
+                        r.DrawTextStr(EndEllipsis(chLabel, 34), new RectangleF(chRect.X + 26.0f, chRect.Y, chRect.Width - 96.0f, 28.0f), 9.4f, true, theme.TextPrimary);
                         string capturedChId = ch.Id;
-                        FeatureChip(r, state, $"disc-join-{i}", "Join",
-                            new RectangleF(chRect.Right - 58.0f, chRect.Y + 3.0f, 52.0f, 22.0f), theme, false,
-                            () => DiscordService.JoinVoiceChannel(state, capturedChId));
+                        FeatureChip(r, state, $"disc-join-{i}", isCurrentCh ? "Here" : "Join",
+                            new RectangleF(chRect.Right - 58.0f, chRect.Y + 3.0f, 52.0f, 22.0f), theme, isCurrentCh,
+                            () => DiscordService.JoinVoiceChannel(state, capturedChId), !isCurrentCh);
                     }
                 }
                 else
@@ -803,17 +971,19 @@ namespace OpenPixel.UI
 
                 float row1Y = y + 162.0f;
                 FeatureChip(r, state, "disc-idle-mute", state.Discord.SelfMute ? "Unmute" : "Mute",
-                    new RectangleF(x, row1Y, 72.0f, 24.0f), theme, state.Discord.SelfMute, () => DiscordService.ToggleMute(state));
-                FeatureChip(r, state, "disc-idle-deaf", state.Discord.SelfDeaf ? "Undeafen" : "Deafen",
-                    new RectangleF(x + 78.0f, row1Y, 76.0f, 24.0f), theme, state.Discord.SelfDeaf, () => DiscordService.ToggleDeafen(state));
-                FeatureChip(r, state, "disc-idle-ptt", state.Discord.PushToTalk ? "PTT" : "Voice Act",
-                    new RectangleF(x + 160.0f, row1Y, 78.0f, 24.0f), theme, state.Discord.PushToTalk, () => DiscordService.TogglePushToTalk(state));
+                    new RectangleF(x, row1Y, 64.0f, 24.0f), theme, state.Discord.SelfMute, () => DiscordService.ToggleMute(state));
+                FeatureChip(r, state, "disc-idle-deaf", state.Discord.SelfDeaf ? "Undeaf" : "Deafen",
+                    new RectangleF(x + 68.0f, row1Y, 66.0f, 24.0f), theme, state.Discord.SelfDeaf, () => DiscordService.ToggleDeafen(state));
+                FeatureChip(r, state, "disc-idle-ptt", state.Discord.PushToTalk ? "PTT" : "VAD",
+                    new RectangleF(x + 138.0f, row1Y, 48.0f, 24.0f), theme, state.Discord.PushToTalk, () => DiscordService.TogglePushToTalk(state));
+                FeatureChip(r, state, "disc-idle-krisp", "Krisp",
+                    new RectangleF(x + 190.0f, row1Y, 50.0f, 24.0f), theme, state.Discord.NoiseSuppression, () => DiscordService.ToggleNoiseSuppression(state));
                 FeatureChip(r, state, "disc-idle-vol-", "-",
-                    new RectangleF(x + w - 102.0f, row1Y, 24.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, -10.0f));
+                    new RectangleF(x + w - 96.0f, row1Y, 22.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, -10.0f));
                 r.DrawTextStr($"{(int)MathF.Round(state.Discord.OutputVolume)}%",
-                    new RectangleF(x + w - 76.0f, row1Y, 48.0f, 24.0f), 8.6f, true, theme.TextMuted, mono: true, hAlign: StringAlignment.Center);
+                    new RectangleF(x + w - 72.0f, row1Y, 46.0f, 24.0f), 8.6f, true, theme.TextMuted, mono: true, hAlign: StringAlignment.Center);
                 FeatureChip(r, state, "disc-idle-vol+", "+",
-                    new RectangleF(x + w - 26.0f, row1Y, 24.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, 10.0f));
+                    new RectangleF(x + w - 24.0f, row1Y, 22.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, 10.0f));
 
                 float openW = Math.Clamp(114.0f * ts, 118.0f, 175.0f);
                 FeatureButton(r, state, "disc-open", "Open Discord", new RectangleF(x, y + 196.0f, openW, 28.0f),
@@ -824,61 +994,85 @@ namespace OpenPixel.UI
                 return;
             }
 
-            // In Voice: header with channel, guild, member count, and live call duration
+            // In Voice: header with channel, guild, member count, live call duration, and quick Channels switcher
+            if (state.Discord.VoiceChannels.Count > 1)
+            {
+                FeatureChip(r, state, "disc-switch-ch", "Channels",
+                    new RectangleF(x + w - 88.0f, y + 2.0f, 70.0f, 22.0f), theme, false,
+                    () => { state.Discord.ShowChannelSwitcher = true; WindowsSystemHooks.RequestUiWake(); });
+            }
             string callTimer = state.Discord.CallStartedMs > 0
                 ? FormatTimeSec(Math.Max(0.0, (ConfigManager.GetTickMs() - state.Discord.CallStartedMs) / 1000.0))
                 : "0:00";
-            r.DrawTextStr(state.Discord.ChannelName, new RectangleF(x, y + 40.0f, w - 96.0f, 20.0f), 12.2f, true, theme.TextPrimary);
+            r.DrawTextStr(state.Discord.ChannelName, new RectangleF(x, y + 40.0f, w - 122.0f, 20.0f), 12.0f, true, theme.TextPrimary);
             r.DrawTextStr($"{state.Discord.Members.Count} in call · {callTimer}",
-                new RectangleF(x + w - 120.0f, y + 41.0f, 120.0f, 18.0f), 8.6f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
+                new RectangleF(x + w - 122.0f, y + 41.0f, 122.0f, 18.0f), 8.5f, true, Color.FromArgb(255, 48, 209, 88), mono: true, hAlign: StringAlignment.Far);
             if (!string.IsNullOrWhiteSpace(state.Discord.GuildName))
-                r.DrawTextStr(state.Discord.GuildName, new RectangleF(x, y + 59.0f, w, 14.0f), 8.4f, false, theme.TextMuted);
+                r.DrawTextStr(state.Discord.GuildName, new RectangleF(x, y + 59.0f, w, 14.0f), 8.2f, false, theme.TextMuted);
 
             int max = Math.Min(3, state.Discord.Members.Count);
             for (int i = 0; i < max; i++)
             {
                 DiscordMemberInfo member = state.Discord.Members[i];
-                float my = y + 78.0f + i * 26.0f;
+                float my = y + 77.0f + i * 27.0f;
                 Color colour = MemberColor(member.Name);
                 if (member.Speaking)
                     r.FillCircle(x + 11.0f, my + 10.0f, 11.8f, Color.FromArgb(220, 48, 209, 88));
                 r.FillCircle(x + 11.0f, my + 10.0f, 9.6f, Color.FromArgb(225, colour.R, colour.G, colour.B));
                 r.DrawTextStr(Initials(member.Name), new RectangleF(x + 1.0f, my, 20.0f, 20.0f), 7.4f, true,
                     Color.White, hAlign: StringAlignment.Center);
-                r.DrawTextStr(member.Name, new RectangleF(x + 27.0f, my, w - 90.0f, 20.0f), 9.5f, member.Speaking,
+                r.DrawTextStr(EndEllipsis(member.Name, 18), new RectangleF(x + 26.0f, my, w - 178.0f, 20.0f), 9.3f, member.Speaking,
                     member.Speaking ? Color.FromArgb(255, 134, 255, 168) : theme.TextPrimary);
-                if (member.Deafened || member.SelfDeaf)
-                    r.DrawTextStr("deaf", new RectangleF(x + w - 58.0f, my, 52.0f, 20.0f), 7.6f, false,
-                        Color.FromArgb(255, 255, 159, 10), hAlign: StringAlignment.Far);
-                else if (member.Muted || member.SelfMute)
-                    r.DrawTextStr("muted", new RectangleF(x + w - 58.0f, my, 52.0f, 20.0f), 7.6f, false,
-                        Color.FromArgb(255, 255, 120, 110), hAlign: StringAlignment.Far);
-                else if (member.Speaking)
-                    r.DrawTextStr("speaking", new RectangleF(x + w - 66.0f, my, 60.0f, 20.0f), 7.6f, true,
-                        Color.FromArgb(255, 48, 209, 88), hAlign: StringAlignment.Far);
+
+                // Per-member quick controls: local Vol - / Vol% / Vol + / Local Mute
+                string capUid = member.Id;
+                if (!string.IsNullOrWhiteSpace(capUid))
+                {
+                    FeatureChip(r, state, $"disc-m-vdn-{i}", "-",
+                        new RectangleF(x + w - 134.0f, my, 20.0f, 20.0f), theme, false,
+                        () => DiscordService.AdjustMemberVolume(state, capUid, -20.0f));
+                    r.DrawTextStr($"{(int)MathF.Round(member.LocalVolume)}%",
+                        new RectangleF(x + w - 112.0f, my, 36.0f, 20.0f), 7.6f, true, theme.TextMuted, mono: true, hAlign: StringAlignment.Center);
+                    FeatureChip(r, state, $"disc-m-vup-{i}", "+",
+                        new RectangleF(x + w - 74.0f, my, 20.0f, 20.0f), theme, false,
+                        () => DiscordService.AdjustMemberVolume(state, capUid, 20.0f));
+                    FeatureChip(r, state, $"disc-m-mute-{i}", member.LocalMute ? "Muted" : "Mute",
+                        new RectangleF(x + w - 50.0f, my, 48.0f, 20.0f), theme, member.LocalMute,
+                        () => DiscordService.ToggleMemberLocalMute(state, capUid));
+                }
             }
             if (state.Discord.Members.Count == 0)
                 r.DrawTextStr("You're the only one here.", new RectangleF(x, y + 82.0f, w, 18.0f), 9.2f, false, theme.TextMuted);
 
-            // Audio settings row: PTT/VAD toggle + Output Volume -/+
+            // Audio settings row: PTT/VAD + Krisp + Mic Vol + Out Vol
             float utilY = y + 162.0f;
-            FeatureChip(r, state, "disc-ptt", state.Discord.PushToTalk ? "Push-to-Talk" : "Voice Activity",
-                new RectangleF(x, utilY, 108.0f, 24.0f), theme, state.Discord.PushToTalk, () => DiscordService.TogglePushToTalk(state));
-            FeatureChip(r, state, "disc-vol-down", "Vol -",
-                new RectangleF(x + 114.0f, utilY, 46.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, -10.0f));
+            FeatureChip(r, state, "disc-ptt", state.Discord.PushToTalk ? "PTT" : "Voice Act",
+                new RectangleF(x, utilY, 74.0f, 24.0f), theme, state.Discord.PushToTalk, () => DiscordService.TogglePushToTalk(state));
+            FeatureChip(r, state, "disc-krisp", "Krisp",
+                new RectangleF(x + 78.0f, utilY, 48.0f, 24.0f), theme, state.Discord.NoiseSuppression, () => DiscordService.ToggleNoiseSuppression(state));
+            // Mic input volume
+            FeatureChip(r, state, "disc-mic-dn", "Mic-",
+                new RectangleF(x + 132.0f, utilY, 38.0f, 24.0f), theme, false, () => DiscordService.AdjustInputVolume(state, -10.0f));
+            r.DrawTextStr($"{(int)MathF.Round(state.Discord.InputVolume)}%",
+                new RectangleF(x + 171.0f, utilY, 34.0f, 24.0f), 8.0f, true, theme.TextMuted, mono: true, hAlign: StringAlignment.Center);
+            FeatureChip(r, state, "disc-mic-up", "Mic+",
+                new RectangleF(x + 206.0f, utilY, 38.0f, 24.0f), theme, false, () => DiscordService.AdjustInputVolume(state, 10.0f));
+            // Output volume
+            FeatureChip(r, state, "disc-vol-down", "Out-",
+                new RectangleF(x + w - 114.0f, utilY, 38.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, -10.0f));
             r.DrawTextStr($"{(int)MathF.Round(state.Discord.OutputVolume)}%",
-                new RectangleF(x + 162.0f, utilY, 44.0f, 24.0f), 8.6f, true, theme.TextPrimary, mono: true, hAlign: StringAlignment.Center);
-            FeatureChip(r, state, "disc-vol-up", "Vol +",
-                new RectangleF(x + 208.0f, utilY, 46.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, 10.0f));
-            FeatureChip(r, state, "disc-open-call", "Open",
-                new RectangleF(x + w - 58.0f, utilY, 58.0f, 24.0f), theme, false, FeatureActions.OpenDiscord);
+                new RectangleF(x + w - 75.0f, utilY, 36.0f, 24.0f), 8.0f, true, theme.TextPrimary, mono: true, hAlign: StringAlignment.Center);
+            FeatureChip(r, state, "disc-vol-up", "Out+",
+                new RectangleF(x + w - 38.0f, utilY, 38.0f, 24.0f), theme, false, () => DiscordService.AdjustOutputVolume(state, 10.0f));
 
-            // Main call actions: Mute, Deafen, Leave Call
+            // Main call actions: Mute, Deafen, Open, Leave Call
             float controlsY = y + 194.0f;
             FeatureButton(r, state, "disc-mute", state.Discord.SelfMute ? "Unmute" : "Mute",
                 new RectangleF(x, controlsY, 82.0f, 28.0f), theme, () => DiscordService.ToggleMute(state), primary: state.Discord.SelfMute);
             FeatureButton(r, state, "disc-deafen", state.Discord.SelfDeaf ? "Undeafen" : "Deafen",
                 new RectangleF(x + 88.0f, controlsY, 88.0f, 28.0f), theme, () => DiscordService.ToggleDeafen(state), primary: state.Discord.SelfDeaf);
+            FeatureChip(r, state, "disc-open-call", "Open",
+                new RectangleF(x + 182.0f, controlsY + 2.0f, 54.0f, 24.0f), theme, false, FeatureActions.OpenDiscord);
             var leaveRect = new RectangleF(x + w - 92.0f, controlsY, 92.0f, 28.0f);
             float lHov = EaseHover(state, "disc-leave-call", r.IsHovered(leaveRect, state.PointerDipX, state.PointerDipY));
             r.FillRoundedRect(leaveRect, 14.0f, Color.FromArgb((int)(210 + 40 * lHov), 255, 69, 58));

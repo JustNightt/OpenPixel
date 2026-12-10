@@ -13,6 +13,7 @@ using Microsoft.Web.WebView2.WinForms;
 using OpenPixel.Core;
 using OpenPixel.Rendering;
 using OpenPixel.Services;
+using SkiaSharp;
 
 namespace OpenPixel.UI
 {
@@ -94,6 +95,7 @@ namespace OpenPixel.UI
                 existing.Close();
                 existing.Dispose();
                 state.Settings.PinnedWidgets.RemoveAll(p => p.Type == (int)type);
+                SaveCurrentWallpaperLayout(state);
                 ConfigManager.SaveAtomic(state);
                 return;
             }
@@ -125,6 +127,7 @@ namespace OpenPixel.UI
                 ScalePercent = form.ScalePercent,
                 StyleMode = form.StyleMode
             });
+            SaveCurrentWallpaperLayout(state);
             ConfigManager.SaveAtomic(state);
         }
 
@@ -172,6 +175,8 @@ namespace OpenPixel.UI
                 if (w.IsDisposed) { _widgets.RemoveAt(i); continue; }
                 if (w.Visible) w.ForceRenderNow();
             }
+            if (_taskbarForm != null && !_taskbarForm.IsDisposed && _taskbarForm.Visible)
+                _taskbarForm.RenderNow();
         }
 
         private static (string Key, string Stamp) GetCurrentWallpaperIdentity(GlobalAppState state)
@@ -405,11 +410,18 @@ namespace OpenPixel.UI
             if (state.Settings.LiveVideoWallpaperEnabled)
             {
                 string path = state.Settings.LiveVideoWallpaperPath ?? "";
-                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+                bool hasPerMonitor = state.Settings.MonitorVideoWallpapers != null &&
+                                     state.Settings.MonitorVideoWallpapers.Values.Any(v => !string.IsNullOrWhiteSpace(v) && File.Exists(v));
+                bool hasDefault = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+                if (!hasDefault && !hasPerMonitor) return;
+
+                string sig = path + "|" + (state.Settings.MonitorVideoWallpapers == null
+                    ? ""
+                    : string.Join(";", state.Settings.MonitorVideoWallpapers.OrderBy(k => k.Key).Select(k => $"{k.Key}={k.Value}")));
                 lock (_wallpaperLock)
                 {
                     if (_wallpaperProc != null && !_wallpaperProc.HasExited &&
-                        string.Equals(_wallpaperProcPath, path, StringComparison.OrdinalIgnoreCase))
+                        string.Equals(_wallpaperProcPath, sig, StringComparison.OrdinalIgnoreCase))
                     {
                         return;
                     }
@@ -417,14 +429,12 @@ namespace OpenPixel.UI
                 StopLiveVideoWallpaper();
 
                 // Launch Live Video Wallpaper as a completely separate "OpenPlayer" process in Task Manager
-                // ("OpenPlayer.exe --wallpaper <parentPid> <path>") so you can inspect its exact CPU/RAM independently!
+                // ("OpenPlayer.exe --wallpaper <parentPid> <path>") hosting ALL active monitors cleanly!
                 try
                 {
                     string exe = Environment.ProcessPath;
                     if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
                     {
-                        // Place OpenPlayer.exe right next to OpenPixel.exe so it shares OpenPixel.dll & WebView2 DLLs
-                        // in dev builds AND works identically in single-file release builds!
                         string exeDir = Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory;
                         string playerExe = Path.Combine(exeDir, "OpenPlayer.exe");
                         try
@@ -438,7 +448,6 @@ namespace OpenPixel.UI
                         }
                         catch
                         {
-                            // If exeDir is read-only (e.g. Program Files), fall back to launching exe directly
                             playerExe = exe;
                         }
 
@@ -450,12 +459,12 @@ namespace OpenPixel.UI
                         };
                         psi.ArgumentList.Add("--wallpaper");
                         psi.ArgumentList.Add(Environment.ProcessId.ToString());
-                        psi.ArgumentList.Add(path);
+                        psi.ArgumentList.Add(hasDefault ? path : state.Settings.MonitorVideoWallpapers.Values.First(v => !string.IsNullOrWhiteSpace(v) && File.Exists(v)));
                         Process proc = Process.Start(psi);
                         lock (_wallpaperLock)
                         {
                             _wallpaperProc = proc;
-                            _wallpaperProcPath = path;
+                            _wallpaperProcPath = sig;
                         }
                     }
                 }
@@ -638,6 +647,7 @@ namespace OpenPixel.UI
         private readonly GlobalAppState _state;
         private readonly WebView2 _webView;
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 150 };
+        private readonly int _monitorIndex;
         private string _path = "";
         private string _loadedPath = "";
         private Rectangle _lastAttachedScreen;
@@ -646,16 +656,24 @@ namespace OpenPixel.UI
         private bool _paused;
         private bool _lastSentPaused;
 
-        public LiveVideoWallpaperForm(GlobalAppState state)
+        private Screen ResolveTargetScreen()
+        {
+            Screen[] all = Screen.AllScreens;
+            if (_monitorIndex >= 0 && _monitorIndex < all.Length) return all[_monitorIndex];
+            return Screen.PrimaryScreen ?? (all.Length > 0 ? all[0] : null);
+        }
+
+        public LiveVideoWallpaperForm(GlobalAppState state, int monitorIndex = -1)
         {
             _state = state;
+            _monitorIndex = monitorIndex;
             Text = "OpenPlayer";
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             BackColor = Color.Black;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            Rectangle scr = ResolveTargetScreen()?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             Bounds = new Rectangle(scr.Left, scr.Top, scr.Width, scr.Height);
 
             _webView = new WebView2
@@ -696,7 +714,7 @@ namespace OpenPixel.UI
                 DesktopLayer.Reset();
                 BeginInvoke(new Action(() =>
                 {
-                    if (!IsDisposed) DesktopLayer.Attach(Handle, asWallpaper: true);
+                    if (!IsDisposed) DesktopLayer.Attach(Handle, asWallpaper: true, targetBounds: ResolveTargetScreen()?.Bounds);
                 }));
             }
             base.WndProc(ref m);
@@ -846,7 +864,7 @@ namespace OpenPixel.UI
         {
             try
             {
-                Rectangle wallMon = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+                Rectangle wallMon = ResolveTargetScreen()?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
                 long monArea = (long)Math.Max(1, wallMon.Width) * Math.Max(1, wallMon.Height);
                 uint ownPid = (uint)Environment.ProcessId;
                 IntPtr cur = GetTopWindow(IntPtr.Zero);
@@ -913,16 +931,16 @@ namespace OpenPixel.UI
             if (IsDisposed || !IsHandleCreated) return;
             if (!_webInitStarted) EnsureWebViewInitializedAsync();
 
-            Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+            Rectangle scr = ResolveTargetScreen()?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             if (!Visible)
             {
                 Show();
-                DesktopLayer.Attach(Handle, asWallpaper: true);
+                DesktopLayer.Attach(Handle, asWallpaper: true, targetBounds: scr);
                 _lastAttachedScreen = scr;
             }
             else if (scr != _lastAttachedScreen || Width != scr.Width || Height != scr.Height)
             {
-                DesktopLayer.Attach(Handle, asWallpaper: true);
+                DesktopLayer.Attach(Handle, asWallpaper: true, targetBounds: scr);
                 _lastAttachedScreen = scr;
             }
 
@@ -989,6 +1007,11 @@ namespace OpenPixel.UI
         private bool _appBarRegistered;
         private Rectangle _appBarMonitor = Rectangle.Empty;
         private float _hideSlide01;       // 0 = docked visible, 1 = slid down off-screen
+        private const float TopWavePad = 8.0f;
+        private float _tbScale = 1.0f;
+        private float _waveX = -1000.0f;
+        private float _waveAmp = 0.0f;
+        private float _waveTargetAmp = 0.0f;
         private float _hideSlideTarget;
 
         private readonly GlobalAppState _state;
@@ -1120,6 +1143,27 @@ namespace OpenPixel.UI
             }
             else moved = true;
             _hideSlide01 = slideNext;
+
+            // Smooth macOS dock-style top-edge wave lift & glide
+            float waveAlpha = 1.0f - MathF.Exp(-dt * 14.0f);
+            float nextAmp = _waveAmp + (_waveTargetAmp - _waveAmp) * waveAlpha;
+            if (MathF.Abs(nextAmp - _waveTargetAmp) < 0.02f)
+            {
+                if (MathF.Abs(_waveAmp - _waveTargetAmp) > 0.01f) moved = true;
+                nextAmp = _waveTargetAmp;
+            }
+            else moved = true;
+            _waveAmp = nextAmp;
+            if (_mouseX > 0.0f)
+            {
+                if (_waveX < 0.0f) _waveX = _mouseX;
+                else
+                {
+                    float nextWx = _waveX + (_mouseX - _waveX) * (1.0f - MathF.Exp(-dt * 18.0f));
+                    if (MathF.Abs(nextWx - _waveX) > 0.15f) moved = true;
+                    _waveX = nextWx;
+                }
+            }
 
             int second = DateTime.Now.Second;
             if (second != _clockSecond) { _clockSecond = second; moved = true; }
@@ -1317,10 +1361,70 @@ namespace OpenPixel.UI
             width += tray * 26;            // tray icons
             width += 24;                   // overflow chevron
             width += 24 + 24 + 26;         // wifi + volume + battery
-            width += 10 + 98;              // clock block
+            width += 8 + 74;               // tight clock block
             width += 8 + 1 + 8;            // divider
             width += 34 + 18;              // bell + show desktop strip + right padding
             return width;
+        }
+
+        private static SKPath CreateWavyBottomTaskbarSkPath(float x, float y, float w, float h, float r, float waveX, float waveAmp)
+        {
+            var path = new SKPath();
+            float right = x + w;
+            float bottom = y + h;
+            float flare = Math.Clamp(FlarePad, 8.0f, 18.0f);
+            float rr = Math.Clamp(r, 4.0f, MathF.Min(w * 0.25f, h * 0.45f));
+
+            // Left outer concave shoulder -> left side -> top-left rounded corner
+            path.MoveTo(x - flare, bottom);
+            path.CubicTo(x - flare * 0.35f, bottom, x, bottom - flare * 0.35f, x, bottom - flare);
+            path.LineTo(x, y + rr);
+            path.ArcTo(new SKRect(x, y, x + rr * 2.0f, y + rr * 2.0f), 180.0f, 90.0f, false);
+
+            // Top edge: mathematically continuous C1-smooth cubic Bezier macOS bell-curve lift under cursor
+            float topStart = x + rr;
+            float topEnd = right - rr;
+            if (waveAmp > 0.05f && topEnd > topStart + 18.0f)
+            {
+                float halfSpan = MathF.Min(132.0f, (topEnd - topStart) * 0.48f);
+                float clampedPeakX = Math.Clamp(waveX, topStart + 20.0f, topEnd - 20.0f);
+                float wL = Math.Max(topStart, clampedPeakX - halfSpan);
+                float wR = Math.Min(topEnd, clampedPeakX + halfSpan);
+                float leftSpan = clampedPeakX - wL;
+                float rightSpan = wR - clampedPeakX;
+
+                // Softly taper amplitude near left/right corners so corner tangents remain seamless
+                float edgeRatio = MathF.Min(leftSpan, rightSpan) / MathF.Max(1.0f, halfSpan * 0.55f);
+                float amp = waveAmp * Math.Clamp(edgeRatio, 0.25f, 1.0f);
+                float peakY = y - amp;
+
+                if (wL > topStart + 0.25f)
+                    path.LineTo(wL, y);
+
+                // Smooth rising & descending cubic Beziers with horizontal tangents at base & crest
+                path.CubicTo(
+                    wL + leftSpan * 0.50f, y,
+                    clampedPeakX - leftSpan * 0.48f, peakY,
+                    clampedPeakX, peakY);
+                path.CubicTo(
+                    clampedPeakX + rightSpan * 0.48f, peakY,
+                    wR - rightSpan * 0.50f, y,
+                    wR, y);
+
+                if (wR < topEnd - 0.25f)
+                    path.LineTo(topEnd, y);
+            }
+            else
+            {
+                path.LineTo(topEnd, y);
+            }
+
+            // Top-right corner -> right side -> right outer concave shoulder -> bottom
+            path.ArcTo(new SKRect(right - rr * 2.0f, y, right, y + rr * 2.0f), 270.0f, 90.0f, false);
+            path.LineTo(right, bottom - flare);
+            path.CubicTo(right, bottom - flare * 0.35f, right + flare * 0.35f, bottom, right + flare, bottom);
+            path.Close();
+            return path;
         }
 
         public void RenderNow()
@@ -1335,25 +1439,38 @@ namespace OpenPixel.UI
                 return;
             }
 
+            // Sync taskbar size automatically with Notch Size (PillSizePercent) and guarantee it fits the monitor!
+            float tbScale = Math.Clamp(_state.Settings.PillSizePercent / 100.0f, 0.72f, 1.25f);
+            _tbScale = tbScale;
+
             Rectangle monitor = TargetMonitor().Bounds;
             long nowTick = Environment.TickCount64;
-            if (nowTick - _lastAppsRefreshMs >= 400 || _cachedDockApps.Count == 0)
+            int maxLogicalW = (int)MathF.Floor((monitor.Width - 16) / tbScale);
+            int maxFitApps = Math.Max(3, Math.Min(16, (maxLogicalW - 430) / 46));
+            if (nowTick - _lastAppsRefreshMs >= 400 || _cachedDockApps.Count == 0 || _cachedDockApps.Count > maxFitApps)
             {
                 _lastAppsRefreshMs = nowTick;
                 TaskbarApps.Refresh();
                 _cachedTray = TrayIcons.SnapshotEntries();
-                int maxFitApps = Math.Max(4, Math.Min(16, (monitor.Width - 440) / 46));
                 _cachedDockApps = TaskbarApps.DockItems(maxFitApps);
             }
             IReadOnlyList<TrayEntry> tray = _cachedTray;
             int trayCount = _trayExpanded ? Math.Min(tray.Count, 12) : Math.Min(tray.Count, 4);
             List<TaskbarApp> dockApps = _cachedDockApps;
 
-            int width = MeasureWidth(dockApps.Count, trayCount);
-            int x = monitor.Left + (monitor.Width - width) / 2;
-            int slideOffset = (int)MathF.Round(_hideSlide01 * (BarHeight + 2));
-            int y = monitor.Bottom - BarHeight - BottomMargin + slideOffset;
-            var target = new Rectangle(x, y, width, BarHeight);
+            int logicalW = MeasureWidth(dockApps.Count, trayCount);
+            while (logicalW > maxLogicalW && dockApps.Count > 2)
+            {
+                dockApps = dockApps.GetRange(0, dockApps.Count - 1);
+                logicalW = MeasureWidth(dockApps.Count, trayCount);
+            }
+            float logicalH = BarHeight + TopWavePad;
+            int physW = Math.Min(monitor.Width - 8, (int)MathF.Round(logicalW * tbScale));
+            int physH = (int)MathF.Round(logicalH * tbScale);
+            int x = monitor.Left + (monitor.Width - physW) / 2;
+            int slideOffset = (int)MathF.Round(_hideSlide01 * (physH + 2));
+            int y = monitor.Bottom - physH - BottomMargin + slideOffset;
+            var target = new Rectangle(x, y, physW, physH);
             if (Bounds != target) Bounds = target;
 
             if (_hideSlide01 >= 0.99f && _hideSlideTarget >= 0.99f)
@@ -1363,27 +1480,27 @@ namespace OpenPixel.UI
             }
 
             if (!Visible) Show();
-            if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
+            if (!_renderer.BeginLayeredFrame(Width, Height, tbScale)) return;
             _renderer.ClearHitRegions();
             _dragZones.Clear();
             _hoverZones.Clear();
 
             ThemeSpec theme = ThemeSpec.Get(_state.Settings.Theme);
-            var barRect = new RectangleF(FlarePad, 2, Width - FlarePad * 2, Height - 2);
-            float notchR = Math.Min((Height - 4) * 0.45f, 18.0f * Math.Clamp(_state.Settings.CornerRadiusScale, 0.4f, 1.4f));
-            // Flush bottom-docked upside-down notch with inverted concave outer shoulders
-            using GraphicsPath path = _renderer.CreateBottomTaskbarNotchPath(barRect.X, barRect.Y, barRect.Width, barRect.Height, notchR);
-            Graphics g = _renderer.G;
-            Region prev = g.Clip;
-            g.SetClip(path, CombineMode.Replace);
+            var barRect = new RectangleF(FlarePad, TopWavePad, logicalW - FlarePad * 2, BarHeight);
+            float notchR = Math.Min((BarHeight - 4) * 0.45f, 18.0f * Math.Clamp(_state.Settings.CornerRadiusScale, 0.4f, 1.4f));
+            bool dockHovered = _mouseX >= barRect.X && _mouseX <= barRect.Right && _mouseY >= 0 && _mouseY <= logicalH;
+            _waveTargetAmp = dockHovered ? 6.5f : 0.0f;
 
-            bool dockHovered = _mouseX >= barRect.X && _mouseX <= barRect.Right && _mouseY >= 0 && _mouseY <= Height;
+            // Flush bottom-docked upside-down notch with sub-pixel 256-level antialiased macOS top wave curve
+            using SKPath skPath = CreateWavyBottomTaskbarSkPath(barRect.X, barRect.Y, barRect.Width, barRect.Height, notchR, _waveX, _waveAmp);
+            Graphics g = _renderer.G;
+
             bool drewGlass = false;
             if (theme.IsGlass || _state.Settings.Theme == SurfaceTheme.Acrylic)
             {
                 // Hold backdrop capture while hovered so dock magnification never stutters mid-animation
                 drewGlass = _renderer.RenderLiquidGlassBackdrop(
-                    Bounds, 0, 0, Width, Height,
+                    Bounds, 0, 0, logicalW, logicalH,
                     MathF.Max(8.0f, _state.Settings.GlassBlurRadius),
                     _state.Settings.Theme,
                     notchR, FlarePad,
@@ -1396,14 +1513,16 @@ namespace OpenPixel.UI
                     ? Color.FromArgb(240, 34, 18, 36)
                     : (theme.IsGlass ? Color.FromArgb(236, 14, 15, 20) : theme.Fill);
                 using var fillBrush = new SolidBrush(solidFill);
-                g.FillPath(fillBrush, path);
+                g.FillRectangle(fillBrush, 0, 0, logicalW, logicalH);
             }
             else if (!theme.IsLight)
             {
                 // Adaptive Apple-style Liquid Glass legibility scrim over dark & bright/white windows
                 _renderer.ApplyAdaptiveGlassLegibilityScrim(
-                    new RectangleF(0, 0, Width, Height), 1.0f, _state.Settings.Theme, minAlpha: 96, maxAlpha: 188);
+                    new RectangleF(0, 0, logicalW, logicalH), 1.0f, _state.Settings.Theme, minAlpha: 96, maxAlpha: 188);
             }
+            // Apply razor-smooth 256-level Skia DstIn alpha mask (zero jagged GDI+ SetClip pixels!)
+            _renderer.ApplyAntialiasedSkiaPathMask(skPath);
             Color tbInk = theme.IsLight ? theme.TextPrimary : Color.FromArgb(255, 246, 246, 250);
             Color tbMuted = theme.IsLight ? theme.TextMuted : Color.FromArgb(210, 214, 218, 228);
 
@@ -1421,29 +1540,37 @@ namespace OpenPixel.UI
             _renderer.AddHitRegion("tb-start", startBtn, OpenStartMenu);
             cursor += 40 + 8;
 
-            // Pinned + running apps with macOS Dock-style smooth neighbor magnification & lift (no flat gray box)
+            // Pinned + running apps with true macOS Dock cosine magnification, neighbor spatial nudge & bottom-anchored lift
+            const float macRadius = 112.0f;
             for (int i = 0; i < dockApps.Count; ++i)
             {
                 TaskbarApp app = dockApps[i];
                 var slot = new RectangleF(cursor, cy - 21, 42, 42);
                 _dragZones.Add((slot, app, false));
                 float iconCenterX = slot.X + slot.Width * 0.5f;
-                float dist = dockHovered ? MathF.Abs(_mouseX - iconCenterX) : 999.0f;
-                float proximity = dockHovered ? MathF.Exp(-(dist * dist) / (2.0f * 44.0f * 44.0f)) : 0.0f;
+                float signedDx = iconCenterX - _mouseX;
+                float dist = dockHovered ? MathF.Abs(signedDx) : 999.0f;
+                float cosT = Math.Clamp(dist / macRadius, 0.0f, 1.0f);
+                float proximity = dockHovered ? 0.5f * (1.0f + MathF.Cos(MathF.PI * cosT)) : 0.0f;
                 float hover = Animate($"dock-{i}", proximity);
-                float mag = (_state.Settings.TaskbarDockMagnification ? 8.5f : 3.5f) * hover;
-                float liftY = mag * 0.65f;
+                float mag = (_state.Settings.TaskbarDockMagnification ? 10.5f : 3.5f) * hover;
+                // Gentle macOS lateral spatial nudge pushing adjacent icons outward from the magnified center
+                float nudge = (_state.Settings.TaskbarDockMagnification && dockHovered && dist > 1.0f && dist < macRadius)
+                    ? MathF.Sign(signedDx) * MathF.Sin(MathF.PI * cosT) * 3.8f * Math.Clamp(_waveAmp / 6.5f, 0.0f, 1.0f)
+                    : 0.0f;
+                // Bottom-anchored upward lift so icons rise smoothly into the dock wave crest
+                float liftY = mag * 0.72f;
 
                 Bitmap icon = AppIcons.ForPinnedShortcut(app.LaunchPath, app.Window);
                 if (icon != null)
                 {
                     float side = 27.0f + mag * 1.15f;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(icon, slot.X + (slot.Width - side) * 0.5f, slot.Y + (slot.Height - side) * 0.5f - liftY - 1.0f, side, side);
+                    g.DrawImage(icon, slot.X + nudge + (slot.Width - side) * 0.5f, slot.Y + (slot.Height - side) * 0.5f - liftY - 1.0f, side, side);
                 }
                 else
                 {
-                    _renderer.FillCircle(slot.X + 21, slot.Y + 20 - liftY, 9.0f + mag * 0.35f,
+                    _renderer.FillCircle(slot.X + nudge + 21, slot.Y + 20 - liftY, 9.0f + mag * 0.35f,
                         Color.FromArgb(160, 215, 218, 226));
                 }
 
@@ -1549,7 +1676,7 @@ namespace OpenPixel.UI
             }
 
             var chevron = new RectangleF(cursor, cy - 12, 22, 24);
-            _chevronScreenX = Left + (int)(chevron.X + chevron.Width * 0.5f);
+            _chevronScreenX = Left + (int)((chevron.X + chevron.Width * 0.5f) * tbScale);
             float chevHov = Animate("tb-chev", _renderer.IsHovered(chevron, _mouseX, _mouseY) ? 1.0f : 0.0f);
             if (chevHov > 0.01f || _trayExpanded)
                 _renderer.FillRoundedRect(chevron, 7, Color.FromArgb((int)(_trayExpanded ? 46 : 34 * chevHov), 255, 255, 255));
@@ -1585,18 +1712,18 @@ namespace OpenPixel.UI
             }
             cursor += 26;
 
-            // Clock: two stacked lines -> click opens Native Notification Center & Calendar (Win+N)
-            cursor += 10;
+            // Clock: two stacked lines with tight centered hover pill -> click opens Notification Center (Win+N)
+            cursor += 8;
             DateTime now = DateTime.Now;
-            var clockZone = new RectangleF(cursor, cy - 19, 98, 38);
+            var clockZone = new RectangleF(cursor, cy - 18, 74, 36);
             _hoverZones.Add((clockZone, now.ToString("dddd, MMMM d, yyyy"), null));
             float clkHover = Animate("tb-clock", _renderer.IsHovered(clockZone, _mouseX, _mouseY) ? 1.0f : 0.0f);
             if (clkHover > 0.01f) _renderer.FillRoundedRect(clockZone, 9, Color.FromArgb((int)(36 * clkHover), 255, 255, 255));
             string timeText = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm tt");
-            _renderer.DrawTextStr(timeText, new RectangleF(cursor, cy - 18, 94, 19), 12.2f, true, tbInk, mono: false, hAlign: StringAlignment.Far);
-            _renderer.DrawTextStr(now.ToString("M/d/yyyy"), new RectangleF(cursor, cy + 2, 94, 16), 10.0f, false, tbMuted, mono: false, hAlign: StringAlignment.Far);
+            _renderer.DrawTextStr(timeText, new RectangleF(cursor, cy - 17, 74, 18), 11.8f, true, tbInk, mono: false, hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(now.ToString("M/d/yyyy"), new RectangleF(cursor, cy + 2, 74, 15), 9.6f, false, tbMuted, mono: false, hAlign: StringAlignment.Center);
             _renderer.AddHitRegion("tb-clock", clockZone, OpenNotificationCenter);
-            cursor += 98;
+            cursor += 74;
 
             cursor += 8;
             _renderer.DrawLine(cursor, cy - 12, cursor, cy + 12, Color.FromArgb(40, 255, 255, 255), 1.0f);
@@ -1619,15 +1746,13 @@ namespace OpenPixel.UI
             _renderer.DrawLine(showDesk.X + 5, cy - 8, showDesk.X + 5, cy + 8, Color.FromArgb(46, 255, 255, 255), 1.2f);
             _renderer.AddHitRegion("tb-showdesktop", showDesk, TriggerShowDesktop);
 
-            g.Clip = prev;
-            // Crisp 1.25px specular gradient rim shine tracing the top edge, rounded corners, and concave outer shoulders
-            Color rimTop = theme.IsLight ? Color.FromArgb(62, 12, 12, 14) : Color.FromArgb(drewGlass ? 92 : 68, 255, 255, 255);
-            Color rimBot = theme.IsLight ? Color.FromArgb(18, 12, 12, 14) : Color.FromArgb(14, theme.Edge.R, theme.Edge.G, theme.Edge.B);
-            using (var rimGrad = new LinearGradientBrush(new RectangleF(0, barRect.Y, Width, barRect.Height), rimTop, rimBot, 90.0f))
-            using (var pen = new Pen(rimGrad, 1.25f))
-            {
-                g.DrawPath(pen, path);
-            }
+            // macOS Liquid Glass Dock dual-stroke rim: subtle dark outer edge + crisp overhead specular top highlight (sub-pixel Skia AA)
+            Color outerRim = theme.IsLight ? Color.FromArgb(32, 0, 0, 0) : Color.FromArgb(84, 0, 0, 0);
+            _renderer.StrokeAntialiasedSkiaPath(skPath, 1.8f, outerRim, Color.FromArgb(12, 0, 0, 0), barRect.Y - _waveAmp, barRect.Bottom);
+
+            Color rimTop = theme.IsLight ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(drewGlass ? 132 : 86, 255, 255, 255);
+            Color rimBot = theme.IsLight ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, theme.Edge.R, theme.Edge.G, theme.Edge.B);
+            _renderer.StrokeAntialiasedSkiaPath(skPath, 1.15f, rimTop, rimBot, barRect.Y - _waveAmp, barRect.Bottom);
             _renderer.EndLayeredFrame(Handle, Location, 254);
         }
 
@@ -1647,6 +1772,10 @@ namespace OpenPixel.UI
             if (_trayExpanded && _trayOverflowPopup != null && _trayOverflowPopup.Visible)
             {
                 _trayOverflowPopup.HidePopup();
+                return;
+            }
+            if (_trayOverflowPopup != null && Environment.TickCount64 - _trayOverflowPopup.LastHiddenMs < 240)
+            {
                 return;
             }
 
@@ -1788,10 +1917,11 @@ namespace OpenPixel.UI
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            _mouseX = e.X;
-            _mouseY = e.Y;
+            float sc = Math.Max(0.5f, _tbScale);
+            _mouseX = e.X / sc;
+            _mouseY = e.Y / sc;
             _paintPending = true;
-            UpdateHoverPopup(e.X, e.Y);
+            UpdateHoverPopup(_mouseX, _mouseY);
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -1799,6 +1929,7 @@ namespace OpenPixel.UI
             base.OnMouseLeave(e);
             _mouseX = -1000;
             _mouseY = -1000;
+            _waveTargetAmp = 0.0f;
             _paintPending = true;
             ScheduleHideHoverPopup();
         }
@@ -1817,8 +1948,8 @@ namespace OpenPixel.UI
                 _pendingHoverKey = key;
                 _pendingHoverLabel = z.Label;
                 _pendingHoverApp = (_state.Settings.TaskbarLiveHoverPreviews && z.App != null && z.App.Running && z.App.Window != IntPtr.Zero) ? z.App : null;
-                _pendingHoverX = Left + (int)(z.Rect.X + z.Rect.Width * 0.5f);
-                _pendingHoverTop = Top - 6;
+                _pendingHoverX = Left + (int)((z.Rect.X + z.Rect.Width * 0.5f) * _tbScale);
+                _pendingHoverTop = Top + (int)(TopWavePad * _tbScale) - 6;
 
                 // Wait 280ms of hover dwell before capturing live window preview so sweeping across the dock stays silky smooth
                 if (_hoverDwellTimer == null)
@@ -1917,13 +2048,16 @@ namespace OpenPixel.UI
         {
             base.OnMouseDown(e);
             if (_hoverPopup != null && _hoverPopup.Visible) _hoverPopup.Hide();
+            float sc = Math.Max(0.5f, _tbScale);
+            int lx = (int)MathF.Round(e.X / sc);
+            int ly = (int)MathF.Round(e.Y / sc);
 
             if (e.Button == MouseButtons.Right)
             {
-                ShowContextMenuAt(e.X, e.Y);
+                ShowContextMenuAt(lx, ly);
                 return;
             }
-            _renderer.DispatchClick(e.X, e.Y);
+            _renderer.DispatchClick(lx, ly);
             RenderNow();
         }
 
