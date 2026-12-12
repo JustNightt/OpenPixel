@@ -73,6 +73,8 @@ namespace OpenPixel
         private bool _renderingIsland = false;
         private bool _islandRepaintQueued = false;
         private Point _mouseDownPt;
+        // DPI factor of the monitor the island sits on (225% -> 2.25): window = DIP * K, hit points = px / K.
+        private float K => Math.Max(1.0f, DeviceDpi / 96.0f);
         private bool _shelfCandidateDrag = false;
         private bool _pendingMusicSeek = false;
 
@@ -285,7 +287,6 @@ namespace OpenPixel
                                 (!_state.Settings.GameOverlayMasterEnabled ||
                                  _state.Settings.GameOverlayMode == GameOverlayMode.OffHideCompletely);
                 bool hiddenForFs = gameHide && !_state.IslandOpen && !_state.ToastActive;
-
                 if (windowStateChanged)
                 {
                     if (!hiddenForFs && !_state.IslandHidden && !Visible) Show();
@@ -334,21 +335,21 @@ namespace OpenPixel
                             }
                         }
                     }
-                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / K, out float il, out float it, out float iw, out float ih, out _);
                     bool inZone;
                     if (iw > 1.0f)
                     {
-                        int hitL = Bounds.Left + (int)(il - 8.0f);
-                        int hitR = Bounds.Left + (int)(il + iw + 8.0f);
+                        int hitL = Bounds.Left + (int)((il - 8.0f) * K);
+                        int hitR = Bounds.Left + (int)((il + iw + 8.0f) * K);
                         int hitT = Bounds.Top;
-                        int hitB = Bounds.Top + (int)Math.Max(it + ih + 10.0f, 16.0f);
+                        int hitB = Bounds.Top + (int)(Math.Max(it + ih + 10.0f, 16.0f) * K);
                         inZone = cur.X >= hitL && cur.X <= hitR && cur.Y >= hitT && cur.Y <= hitB;
                     }
                     else
                     {
                         // Idle line hidden (IdleNotchLengthPercent == 0): reveal when mouse touches very top-center of monitor
                         int cx = Bounds.Left + Width / 2;
-                        inZone = cur.X >= cx - 88 && cur.X <= cx + 88 && cur.Y >= Bounds.Top && cur.Y <= Bounds.Top + 10;
+                        inZone = cur.X >= cx - (int)(88 * K) && cur.X <= cx + (int)(88 * K) && cur.Y >= Bounds.Top && cur.Y <= Bounds.Top + (int)(10 * K);
                     }
                     if (inZone)
                     {
@@ -710,8 +711,8 @@ namespace OpenPixel
             float maxCardH = Math.Max(
                 Math.Max(DipMetrics.HNotifications, DipMetrics.HMusic + 152.0f),
                 Math.Max(DipMetrics.HAiChat, Math.Max(DipMetrics.HTerminal, DipMetrics.HGitHub)));
-            int w = Math.Min(mon.Width, Math.Max(520, (int)MathF.Ceiling(maxCardW * scale) + 80));
-            int h = Math.Min(mon.Height, Math.Max(300, (int)MathF.Ceiling(maxCardH * scale) + 64));
+            int w = Math.Min(Math.Min(4096, mon.Width), (int)MathF.Ceiling(Math.Max(520, (int)MathF.Ceiling(maxCardW * scale) + 80) * K));
+            int h = Math.Min(Math.Min(4096, mon.Height), (int)MathF.Ceiling(Math.Max(300, (int)MathF.Ceiling(maxCardH * scale) + 64) * K));
             int x = mon.Left + (mon.Width - w) / 2;
             int y = mon.Top;
             if (_state.Settings.Edge == EdgePlacement.LeftEdge) x = mon.Left;
@@ -1193,11 +1194,11 @@ namespace OpenPixel
             try
             {
                 PositionOnTargetMonitor();
-                if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
+                if (!_renderer.BeginLayeredFrame(Width, Height, K)) return;
 
                 float timeSec = (float)Stopwatch.GetElapsedTime(AnimClockStart).TotalSeconds;
                 IslandTabsRenderer.RenderIslandFrame(
-                    _renderer, _state, Bounds, Width, Height, timeSec,
+                    _renderer, _state, Bounds, Width / K, Height / K, timeSec,
                     onOpenSettings: () => EnsureSettingsWindow().ToggleVisibility(),
                     onToggleDesktopWidget: wt => AuxiliaryWindows.ToggleDesktopWidget(_state, wt));
 
@@ -1273,8 +1274,9 @@ namespace OpenPixel
             if (m.Msg == WM_NCHITTEST)
             {
                 int lp = m.LParam.ToInt32();
-                Point pt = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
-                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float left, out float top, out float w, out float h, out _);
+                Point ptPx = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                var pt = new PointF(ptPx.X / K, ptPx.Y / K);
+                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / K, out float left, out float top, out float w, out float h, out _);
                 float hitPadY = h <= 10.0f ? 10.0f : 4.0f;
                 if (w > 1 && h > 1 && pt.X >= left - 4 && pt.X <= left + w + 4 && pt.Y >= top && pt.Y <= top + h + hitPadY)
                 {
@@ -1423,8 +1425,8 @@ namespace OpenPixel
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            _state.PointerDipX = e.X;
-            _state.PointerDipY = e.Y;
+            _state.PointerDipX = (e.X / K);
+            _state.PointerDipY = (e.Y / K);
 
             // /support Section 7: Moving mouse while aiming in a game NEVER opens the island or Web Drawer
             // unless the user brings up the game cursor (Esc/menu) or presses Ctrl+Alt+N!
@@ -1455,13 +1457,13 @@ namespace OpenPixel
                 if (_state.IslandOpen && _state.ActivePanel == PanelId.Widgets && !_state.ShowRemindersInWidgets &&
                     (Math.Abs(e.X - _mouseDownPt.X) > 8 || Math.Abs(e.Y - _mouseDownPt.Y) > 8))
                 {
-                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / K, out float il, out float it, out float iw, out float ih, out _);
                     RectangleF[] wSlots = IslandTabsRenderer.GetIslandWidgetSlotRects(il + 18.0f, it + 32.0f, iw - 36.0f, ih);
                     if (_state.DraggingWidgetSlot < 0)
                     {
                         for (int si = 0; si < wSlots.Length; ++si)
                         {
-                            if (wSlots[si].Contains(_mouseDownPt.X, _mouseDownPt.Y))
+                            if (wSlots[si].Contains(_mouseDownPt.X / K, _mouseDownPt.Y / K))
                             {
                                 _state.DraggingWidgetSlot = si;
                                 break;
@@ -1473,14 +1475,14 @@ namespace OpenPixel
                         int hoverSlot = -1;
                         for (int si = 0; si < wSlots.Length; ++si)
                         {
-                            if (wSlots[si].Contains(e.X, e.Y)) { hoverSlot = si; break; }
+                            if (wSlots[si].Contains((e.X / K), (e.Y / K))) { hoverSlot = si; break; }
                         }
                         _state.HoverDropWidgetSlot = hoverSlot;
                         RenderIslandNow();
                         return;
                     }
                 }
-                if (_renderer.DispatchDrag(e.X, e.Y) && _state.ActivePanel == PanelId.Music &&
+                if (_renderer.DispatchDrag((e.X / K), (e.Y / K)) && _state.ActivePanel == PanelId.Music &&
                     string.Equals(_renderer.ActiveDragId, "music-scrub", StringComparison.Ordinal))
                 {
                     _pendingMusicSeek = true;
@@ -1652,8 +1654,8 @@ namespace OpenPixel
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            _state.PointerDipX = e.X;
-            _state.PointerDipY = e.Y;
+            _state.PointerDipX = (e.X / K);
+            _state.PointerDipY = (e.Y / K);
             _mouseDownPt = e.Location;
             _shelfCandidateDrag = false;
 
@@ -1664,7 +1666,7 @@ namespace OpenPixel
                 if (_state.IslandOpen)
                 {
                     // 1. Right-click a pinned widget icon in the top bar -> unpin it
-                    string hId = _renderer.HoverId(e.X, e.Y);
+                    string hId = _renderer.HoverId((e.X / K), (e.Y / K));
                     if (!string.IsNullOrEmpty(hId) && hId.StartsWith("pinw-", StringComparison.Ordinal))
                     {
                         string wid = hId.Substring(5);
@@ -1697,11 +1699,11 @@ namespace OpenPixel
                             }
                             else
                             {
-                                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / K, out float il, out float it, out float iw, out float ih, out _);
                                 RectangleF[] wSlots = IslandTabsRenderer.GetIslandWidgetSlotRects(il + 18.0f, it + 32.0f, iw - 36.0f, ih);
                                 for (int si = 0; si < wSlots.Length && si < chosen.Count; ++si)
                                 {
-                                    if (wSlots[si].Contains(e.X, e.Y))
+                                    if (wSlots[si].Contains((e.X / K), (e.Y / K)))
                                     {
                                         targetWid = chosen[si];
                                         break;
@@ -1737,8 +1739,8 @@ namespace OpenPixel
                 try
                 {
                     bool hitScrub = _state.ActivePanel == PanelId.Music &&
-                                    string.Equals(_renderer.HoverId(e.X, e.Y), "music-scrub", StringComparison.Ordinal);
-                    if (_renderer.DispatchClick(e.X, e.Y) && hitScrub)
+                                    string.Equals(_renderer.HoverId((e.X / K), (e.Y / K)), "music-scrub", StringComparison.Ordinal);
+                    if (_renderer.DispatchClick((e.X / K), (e.Y / K)) && hitScrub)
                         _pendingMusicSeek = true;
                 }
                 catch { /* island actions must never crash the host */ }
@@ -1911,7 +1913,7 @@ namespace OpenPixel
         private bool TryHandleShelfOrLauncherInteraction(MouseEventArgs e)
         {
             if (!_state.IslandOpen) return false;
-            IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float left, out float top, out float width, out float height, out _);
+            IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / K, out float left, out float top, out float width, out float height, out _);
             float bodyTop = top + 32.0f;
             float bodyLeft = left + 18.0f;
             float bodyW = width - 36.0f;
@@ -1922,11 +1924,11 @@ namespace OpenPixel
                 for (int i = 0; i < visCount; ++i)
                 {
                     RectangleF cardRect = IslandTabsRenderer.GetShelfTileRect(bodyLeft, bodyTop, bodyW, i);
-                    if (!cardRect.Contains(e.X, e.Y)) continue;
+                    if (!cardRect.Contains((e.X / K), (e.Y / K))) continue;
 
                     // Let the top-right hover remove button handle its own click
                     var rmRect = new RectangleF(cardRect.X + cardRect.Width * 0.5f + 20.0f, cardRect.Y, 20.0f, 20.0f);
-                    if (rmRect.Contains(e.X, e.Y) && e.Button == MouseButtons.Left) return false;
+                    if (rmRect.Contains((e.X / K), (e.Y / K)) && e.Button == MouseButtons.Left) return false;
 
                     if (e.Button == MouseButtons.Right)
                     {
@@ -1982,7 +1984,7 @@ namespace OpenPixel
                 for (int i = 0; i < 6; ++i)
                 {
                     var sRect = new RectangleF(bodyLeft + i * (slotW + slotGap), slotY, slotW, 56.0f);
-                    if (!sRect.Contains(e.X, e.Y)) continue;
+                    if (!sRect.Contains((e.X / K), (e.Y / K))) continue;
                     if (e.Button == MouseButtons.Right)
                     {
                         WindowsSystemHooks.ConfigureLauncherSlot(_state, i);

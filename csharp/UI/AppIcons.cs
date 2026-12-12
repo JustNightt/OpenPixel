@@ -95,6 +95,24 @@ namespace OpenPixel.UI
             Bitmap result = null;
             try
             {
+                GetWindowThreadProcessId(hwnd, out uint wpid);
+                try
+                {
+                    using var wp = Process.GetProcessById((int)wpid);
+                    string wexe = wp.MainModule?.FileName;
+                    if (!string.IsNullOrEmpty(wexe) && !wexe.EndsWith("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
+                        result = HighResIcon(wexe);
+                }
+                catch { }
+                if (result != null)
+                {
+                    lock (Sync)
+                    {
+                        if (WindowIconCache.Count > 128) WindowIconCache.Clear();
+                        WindowIconCache[hwnd] = (result, now);
+                    }
+                    return result;
+                }
                 IntPtr icon = SendMessageW(hwnd, WM_GETICON, new IntPtr(ICON_BIG), IntPtr.Zero);
                 if (icon == IntPtr.Zero) icon = GetClassLongPtrW(hwnd, GCLP_HICON);
                 if (icon == IntPtr.Zero) icon = SendMessageW(hwnd, WM_GETICON, new IntPtr(ICON_SMALL2), IntPtr.Zero);
@@ -393,6 +411,41 @@ namespace OpenPixel.UI
             return path;
         }
 
+        // ---- High-resolution shell icons (IShellItemImageFactory, up to 256 px) ----
+        [StructLayout(LayoutKind.Sequential)] private struct SIZE { public int cx, cy; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAP { public int bmType, bmWidth, bmHeight, bmWidthBytes; public ushort bmPlanes, bmBitsPixel; public IntPtr bmBits; }
+        [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellItemImageFactory { [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr phbm); }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv);
+        [DllImport("gdi32.dll")] private static extern int GetObject(IntPtr h, int c, ref BITMAP bm);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr h);
+
+        // Icon of an exe/lnk at 128 px with alpha, or null (caller falls back to the 32 px path).
+        private static Bitmap HighResIcon(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            try
+            {
+                Guid iid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
+                if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out IShellItemImageFactory f) != 0 || f == null) return null;
+                // SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY
+                if (f.GetImage(new SIZE { cx = 128, cy = 128 }, 0x1 | 0x4, out IntPtr hbm) != 0 || hbm == IntPtr.Zero) return null;
+                try
+                {
+                    var bm = new BITMAP();
+                    if (GetObject(hbm, Marshal.SizeOf<BITMAP>(), ref bm) == 0 || bm.bmBits == IntPtr.Zero || bm.bmBitsPixel != 32) return null;
+                    using var view = new Bitmap(bm.bmWidth, bm.bmHeight, bm.bmWidthBytes, PixelFormat.Format32bppPArgb, bm.bmBits);
+                    // the shell hands back a bottom-up DIB: flip it upright
+                    view.RotateFlip(RotateFlipType.RotateNoneFlipY);
+                    return Normalise(view);
+                }
+                finally { DeleteObject(hbm); }
+            }
+            catch { return null; }
+        }
+
         private static Bitmap ExtractFromShell(string path)
         {
             try
@@ -401,6 +454,8 @@ namespace OpenPixel.UI
                 string resolved = ResolveShortcutTargetForIcon(path);
                 if (resolved.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
+                    Bitmap hi = HighResIcon(resolved);
+                    if (hi != null) return hi;
                     Bitmap appx = TryExtractAppxLogo(Path.GetDirectoryName(resolved));
                     if (appx != null) return appx;
                 }
@@ -434,7 +489,7 @@ namespace OpenPixel.UI
         // 32x32 ARGB with a transparent background and clean edges, cached once.
         private static Bitmap Normalise(Bitmap source)
         {
-            const int size = 32;
+            const int size = 128;
             var target = new Bitmap(size, size, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(target))
             {

@@ -2287,14 +2287,14 @@ namespace OpenPixel.UI
 
                         if (s.PcDeckEnabled && _state.IsNetworkPrivate)
                         {
-                            Card(py, 180.0f, paneX, paneW, cardBg, hairline);
+                            Card(py, 264.0f, paneX, paneW, cardBg, hairline);
                             string qrPayload = LocalNetworkServers.BuildDeckPairingQrPayload(_state);
-                            _renderer.DrawQrCode(qrPayload, paneX + 16, py + 16, 148, Color.FromArgb(255, 12, 12, 14), Color.FromArgb(255, 239, 237, 232));
-                            float deckTextX = paneX + 180;
-                            float deckTextW = paneW - 196;
+                            _renderer.DrawQrCode(qrPayload, paneX + 16, py + 16, 232, Color.FromArgb(255, 12, 12, 14), Color.FromArgb(255, 239, 237, 232));
+                            float deckTextX = paneX + 264;
+                            float deckTextW = paneW - 280;
                             _renderer.DrawTextStr($"Pairing code \u00B7 2 min", new RectangleF(deckTextX, py + 16, deckTextW, 16), 9.0f, true, contentTheme.TextFaint, mono: true);
                             _renderer.DrawTextStr(_state.ActivePairingCode, new RectangleF(deckTextX, py + 32, deckTextW, 30), 19.0f, true, contentTheme.Accent, mono: true);
-                            _renderer.DrawTextStr("Scan with OpenPixel Deck on the same Wi-Fi", new RectangleF(deckTextX, py + 64, deckTextW, 18), 10.0f, false, contentTheme.TextMuted);
+                            _renderer.DrawTextStr("Scan with the iPhone camera, then type the code", new RectangleF(deckTextX, py + 64, deckTextW, 18), 10.0f, false, contentTheme.TextMuted);
                             _renderer.DrawTextStr($"TLS pinned \u00B7 {_state.PairedDeckDevices.Count} phone(s)", new RectangleF(deckTextX, py + 82, deckTextW, 18), 9.5f, false, contentTheme.TextFaint);
 
                             SmallButton("New code", deckTextX, py + 106, 96, contentTheme, () =>
@@ -2302,12 +2302,12 @@ namespace OpenPixel.UI
                                 LocalNetworkServers.GenerateTwoMinutePairingCode(_state);
                                 RenderNow();
                             });
-                            SmallButton("Revoke all", deckTextX + 104, py + 106, 96, contentTheme, () =>
+                            SmallButton("Revoke all", deckTextX, py + 140, 96, contentTheme, () =>
                             {
                                 _state.PairedDeckDevices.Clear();
                                 RenderNow();
                             });
-                            py += 188.0f;
+                            py += 272.0f;
                         }
 
                         // Stream Deck App (.exe) & Custom PNG Icon Manager (synced live to Android Deck)

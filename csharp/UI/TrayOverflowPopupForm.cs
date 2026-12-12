@@ -44,10 +44,11 @@ namespace OpenPixel.UI
             "streamdeck", "elgato", "ghub", "amdsoftware", "radeonsoftware"
         };
 
-        private const int CellSize = 40;
-        private const int CellGap = 6;
-        private const int Pad = 12;
-        private const int HeaderH = 26;
+        private float K => Math.Max(1.0f, DeviceDpi / 96.0f);
+        private int CellSize => (int)(40 * K);
+        private int CellGap => (int)(6 * K);
+        private int Pad => (int)(12 * K);
+        private int HeaderH => (int)(26 * K);
         private const int MaxCols = 5;
 
         private readonly GlobalAppState _state;
@@ -115,7 +116,7 @@ namespace OpenPixel.UI
 
             int w = Pad * 2 + cols * CellSize + (cols - 1) * CellGap;
             int h = Pad * 2 + HeaderH + rows * CellSize + Math.Max(0, rows - 1) * CellGap;
-            if (_items.Count == 0) h = Pad * 2 + HeaderH + 34;
+            if (_items.Count == 0) h = Pad * 2 + HeaderH + (int)(34 * K);
 
             int left = Math.Clamp(anchorScreenX - w / 2, monitorBounds.Left + 8, monitorBounds.Right - w - 8);
             int top = Math.Max(monitorBounds.Top + 8, taskbarTopScreenY - h - 10);
@@ -371,7 +372,7 @@ namespace OpenPixel.UI
                 string title = _hoverIdx >= 0 && _hoverIdx < _items.Count
                     ? _items[_hoverIdx].Name
                     : "Hidden Icons";
-                var hRect = new RectangleF(Pad, 9, Width - Pad * 2, 18);
+                var hRect = new RectangleF(Pad, 9 * K, Width - Pad * 2, 18 * K);
                 using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
                 g.DrawString(title, hf, hb, hRect, sf);
             }
@@ -382,7 +383,7 @@ namespace OpenPixel.UI
                 using var ef = new Font("Segoe UI", 8.5f);
                 using var eb = new SolidBrush(mutedCol);
                 using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawString("No hidden tray apps", ef, eb, new RectangleF(Pad, Pad + HeaderH, Width - Pad * 2, 30), sf);
+                g.DrawString("No hidden tray apps", ef, eb, new RectangleF(Pad, Pad + HeaderH, Width - Pad * 2, 30 * K), sf);
                 return;
             }
 
@@ -397,7 +398,7 @@ namespace OpenPixel.UI
                 _cellRects.Add(rect);
 
                 bool hov = i == _hoverIdx;
-                using (var gp = RoundedRect(rect, 9))
+                using (var gp = RoundedRect(rect, (int)(9 * K)))
                 {
                     Color fill = hov
                         ? (theme.IsLight ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(36, 255, 255, 255))
@@ -409,7 +410,7 @@ namespace OpenPixel.UI
                 OverflowItem item = _items[i];
                 if (item.Icon != null)
                 {
-                    try { g.DrawImage(item.Icon, cx + 9, cy + 9, 22, 22); } catch { }
+                    try { g.DrawImage(item.Icon, cx + (int)(9 * K), cy + (int)(9 * K), (int)(22 * K), (int)(22 * K)); } catch { }
                 }
                 else
                 {

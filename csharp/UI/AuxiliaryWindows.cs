@@ -1440,7 +1440,8 @@ namespace OpenPixel.UI
             }
 
             // Sync taskbar size automatically with Notch Size (PillSizePercent) and guarantee it fits the monitor!
-            float tbScale = Math.Clamp(_state.Settings.PillSizePercent / 100.0f, 0.72f, 1.25f);
+            // Times the monitor DPI factor (225% -> 2.25) so the bar is sharp and the right size on 4K.
+            float tbScale = Math.Clamp(_state.Settings.PillSizePercent / 100.0f, 0.72f, 1.25f) * Math.Max(1.0f, DeviceDpi / 96.0f);
             _tbScale = tbScale;
 
             Rectangle monitor = TargetMonitor().Bounds;
@@ -2243,6 +2244,7 @@ namespace OpenPixel.UI
         private TaskbarApp _app;
         private Bitmap _previewThumb;
         private RectangleF _closeRect;
+        private float K => Math.Max(1.0f, DeviceDpi / 96.0f);
 
         [DllImport("user32.dll")]
         private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
@@ -2282,15 +2284,15 @@ namespace OpenPixel.UI
             int w, h;
             if (_app != null && _app.Window != IntPtr.Zero)
             {
-                _previewThumb = CaptureWindowThumb(_app.Window, 204, 114);
-                w = 220;
-                h = 148;
+                _previewThumb = CaptureWindowThumb(_app.Window, (int)(204 * K), (int)(114 * K));
+                w = (int)(220 * K);
+                h = (int)(148 * K);
             }
             else
             {
                 int textW = Math.Clamp(_label.Length * 7 + 26, 64, 280);
-                w = textW;
-                h = 30;
+                w = (int)(textW * K);
+                h = (int)(30 * K);
             }
 
             Rectangle mon = Screen.FromPoint(new Point(anchorCenterX, anchorBottomY)).Bounds;
@@ -2332,8 +2334,8 @@ namespace OpenPixel.UI
         private void RenderNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
-            var box = new RectangleF(1, 1, Width - 2, Height - 2);
+            if (!_renderer.BeginLayeredFrame(Width, Height, K)) return;
+            var box = new RectangleF(1, 1, (Width / K) - 2, (Height / K) - 2);
             float r = _app != null ? 12.0f : 10.0f;
             _renderer.FillRoundedRect(box, r, Color.FromArgb(242, 16, 16, 18));
             _renderer.DrawRoundedRect(box, r, Color.FromArgb(56, 255, 255, 255), 1.0f);
@@ -2348,12 +2350,12 @@ namespace OpenPixel.UI
                     _renderer.G.DrawImage(appIcon, 10, 7, 15, 15);
                     titleX = 30.0f;
                 }
-                _renderer.DrawTextStr(_label, new RectangleF(titleX, 6, Width - titleX - 28, 18), 9.2f, true, Color.FromArgb(255, 242, 242, 246));
-                _closeRect = new RectangleF(Width - 24, 5, 18, 18);
+                _renderer.DrawTextStr(_label, new RectangleF(titleX, 6, (Width / K) - titleX - 28, 18), 9.2f, true, Color.FromArgb(255, 242, 242, 246));
+                _closeRect = new RectangleF((Width / K) - 24, 5, 18, 18);
                 _renderer.FillRoundedRect(_closeRect, 5, Color.FromArgb(32, 255, 255, 255));
                 _renderer.DrawTextStr("\u00D7", _closeRect, 11.0f, true, Color.FromArgb(255, 200, 200, 208), hAlign: StringAlignment.Center);
 
-                var thumbRect = new RectangleF(8, 29, Width - 16, Height - 37);
+                var thumbRect = new RectangleF(8, 29, (Width / K) - 16, (Height / K) - 37);
                 using var thumbClip = _renderer.CreateIslandOrNotchPath(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8, 0, EdgePlacement.TopCenter);
                 Region prevT = _renderer.G.Clip;
                 _renderer.G.SetClip(thumbClip, CombineMode.Replace);
@@ -2373,7 +2375,7 @@ namespace OpenPixel.UI
             else
             {
                 _closeRect = RectangleF.Empty;
-                _renderer.DrawTextStr(_label, new RectangleF(8, 5, Width - 16, Height - 10), 9.0f, false, Color.FromArgb(255, 242, 242, 246), hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr(_label, new RectangleF(8, 5, (Width / K) - 16, (Height / K) - 10), 9.0f, false, Color.FromArgb(255, 242, 242, 246), hAlign: StringAlignment.Center);
             }
 
             _renderer.EndLayeredFrame(Handle, Location, 255);
@@ -2383,7 +2385,7 @@ namespace OpenPixel.UI
         {
             base.OnMouseDown(e);
             if (_app == null) { Hide(); return; }
-            if (!_closeRect.IsEmpty && _closeRect.Contains(e.X, e.Y))
+            if (!_closeRect.IsEmpty && _closeRect.Contains((e.X / K), (e.Y / K)))
             {
                 try { PostMessageW(_app.Window, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch { }
                 Hide();
@@ -2440,6 +2442,7 @@ namespace OpenPixel.UI
         private long _lastMs;
         private float _mouseX = -1000.0f;
         private float _mouseY = -1000.0f;
+        private float K => Math.Max(1.0f, DeviceDpi / 96.0f);
 
         public StartMenuForm(GlobalAppState state)
         {
@@ -2449,7 +2452,7 @@ namespace OpenPixel.UI
             TopMost = true;
             KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
-            Bounds = new Rectangle(-32000, -32000, (int)PanelW, (int)PanelH);
+            Bounds = new Rectangle(-32000, -32000, (int)(PanelW * K), (int)(PanelH * K));
 
             LoadAllInstalledApps();
             ApplyFilter();
@@ -2587,7 +2590,7 @@ namespace OpenPixel.UI
         public void RenderNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
+            if (!_renderer.BeginLayeredFrame(Width, Height, K)) return;
             _renderer.ClearHitRegions();
 
             ThemeSpec theme = _state.CurrentTheme;
@@ -2608,16 +2611,16 @@ namespace OpenPixel.UI
             };
             ThemeSpec fx = ThemeSpec.Lerp(bgView, theme, t);
 
-            var panel = new RectangleF(4, offsetY + 4, Width - 8, Height - 12);
+            var panel = new RectangleF(4, offsetY + 4, (Width / K) - 8, (Height / K) - 12);
             bool glass = false;
             if (!_state.Settings.DrawWithProcessor && theme.IsGlass)
-                glass = _renderer.RenderLiquidGlassBackdrop(Bounds, 4, 4, Width - 8, Height - 12,
+                glass = _renderer.RenderLiquidGlassBackdrop(Bounds, 4, 4, (Width / K) - 8, (Height / K) - 12,
                     _state.Settings.GlassBlurRadius, _state.Settings.Theme == SurfaceTheme.CandyGlass);
             if (!glass) _renderer.FillRoundedRect(panel, 20, theme.IsGlass ? Color.FromArgb(246, 14, 15, 20) : theme.Fill);
             _renderer.DrawRoundedRect(panel, 20, fx.Edge, 1.0f);
 
             // Header + Live Search bar
-            var searchBox = new RectangleF(24, offsetY + 20, Width - 48, 36);
+            var searchBox = new RectangleF(24, offsetY + 20, (Width / K) - 48, 36);
             _renderer.FillRoundedRect(searchBox, 12, Color.FromArgb(24, 255, 255, 255));
             _renderer.DrawRoundedRect(searchBox, 12, Color.FromArgb(40, 255, 255, 255), 1.0f);
             _renderer.DrawLucideIcon("search", searchBox.X + 18, searchBox.Y + 18, 14, fx.TextMuted);
@@ -2630,11 +2633,11 @@ namespace OpenPixel.UI
             _renderer.DrawTextStr(string.IsNullOrEmpty(_searchQuery) ? "All Apps" : $"Results ({_filtered.Count})",
                 new RectangleF(24, offsetY + 66, 260, 20), 11.5f, true, fx.TextMuted);
             _renderer.DrawTextStr("Scroll to browse  \u00B7  Esc to close",
-                new RectangleF(Width - 260, offsetY + 67, 236, 18), 9.0f, false, fx.TextFaint, hAlign: StringAlignment.Far);
+                new RectangleF((Width / K) - 260, offsetY + 67, 236, 18), 9.0f, false, fx.TextFaint, hAlign: StringAlignment.Far);
 
             // Scrollable 5-column All-Apps grid
             float gridTop = offsetY + 94;
-            float gridBottom = Height - 20;
+            float gridBottom = (Height / K) - 20;
             float gridH = Math.Max(60.0f, gridBottom - gridTop);
             int cols = 5;
             float tileW = 118.0f;
@@ -2646,7 +2649,7 @@ namespace OpenPixel.UI
             _scrollY = Math.Clamp(_scrollY, 0.0f, maxScroll);
 
             Region prevClip = _renderer.G.Clip;
-            _renderer.G.SetClip(new RectangleF(20, gridTop, Width - 40, gridH), CombineMode.Replace);
+            _renderer.G.SetClip(new RectangleF(20, gridTop, (Width / K) - 40, gridH), CombineMode.Replace);
 
             for (int i = 0; i < _filtered.Count; ++i)
             {
@@ -2696,7 +2699,7 @@ namespace OpenPixel.UI
 
             if (_filtered.Count == 0)
             {
-                _renderer.DrawTextStr("No matching apps found", new RectangleF(24, gridTop + 20, Width - 48, 24), 11.5f, false, fx.TextMuted, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr("No matching apps found", new RectangleF(24, gridTop + 20, (Width / K) - 48, 24), 11.5f, false, fx.TextMuted, hAlign: StringAlignment.Center);
             }
 
             // Subtle vertical scroll indicator
@@ -2704,7 +2707,7 @@ namespace OpenPixel.UI
             {
                 float barH = Math.Max(28.0f, gridH * (gridH / contentH));
                 float barY = gridTop + (_scrollY / maxScroll) * (gridH - barH);
-                _renderer.FillRoundedRect(new RectangleF(Width - 14, barY, 4, barH), 2, Color.FromArgb(95, 255, 255, 255));
+                _renderer.FillRoundedRect(new RectangleF((Width / K) - 14, barY, 4, barH), 2, Color.FromArgb(95, 255, 255, 255));
             }
 
             _renderer.EndLayeredFrame(Handle, Location, 254);
@@ -2763,18 +2766,18 @@ namespace OpenPixel.UI
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            _mouseX = e.X;
-            _mouseY = e.Y;
+            _mouseX = (e.X / K);
+            _mouseY = (e.Y / K);
             RenderNow();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            _mouseX = e.X;
-            _mouseY = e.Y;
+            _mouseX = (e.X / K);
+            _mouseY = (e.Y / K);
             bool handled = false;
-            try { handled = _renderer.DispatchClick(e.X, e.Y); } catch { }
+            try { handled = _renderer.DispatchClick((e.X / K), (e.Y / K)); } catch { }
             if (!handled) Close();
             else RenderNow();
         }
@@ -2800,6 +2803,7 @@ namespace OpenPixel.UI
         private readonly LiquidGlassRenderer _renderer = new();
         private bool _dragging;
         private int _offX, _offY;
+        private float K => Math.Max(1.0f, DeviceDpi / 96.0f);
 
         public DrawerForm(GlobalAppState state, int kind)
         {
@@ -2811,8 +2815,8 @@ namespace OpenPixel.UI
             StartPosition = FormStartPosition.Manual;
             int scrW = Screen.PrimaryScreen?.Bounds.Width ?? 1920;
             Bounds = kind == 1
-                ? new Rectangle(scrW - 340, 90, 310, 210)
-                : new Rectangle((scrW - 400) / 2, 244, 400, 210);
+                ? new Rectangle(scrW - (int)(340 * K), (int)(90 * K), (int)(310 * K), (int)(210 * K))
+                : new Rectangle((scrW - (int)(400 * K)) / 2, (int)(244 * K), (int)(400 * K), (int)(210 * K));
         }
 
         protected override CreateParams CreateParams
@@ -2830,32 +2834,32 @@ namespace OpenPixel.UI
         public void RenderNow()
         {
             if (IsDisposed || !IsHandleCreated) return;
-            if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
+            if (!_renderer.BeginLayeredFrame(Width, Height, K)) return;
 
             ThemeSpec theme = ThemeSpec.Get(_state.Settings.Theme);
-            var box = new RectangleF(2, 2, Width - 4, Height - 4);
+            var box = new RectangleF(2, 2, (Width / K) - 4, (Height / K) - 4);
             _renderer.FillRoundedRect(box, 18, theme.IsGlass ? Color.FromArgb(238, 14, 16, 22) : theme.Fill);
             _renderer.DrawRoundedRect(box, 18, theme.Edge, 1.0f);
 
             if (_kind == 0)
             {
-                _renderer.DrawTextStr("Synced Lyrics (LRCLIB)", new RectangleF(16, 12, Width - 32, 22), 12.5f, true, theme.Accent, hAlign: StringAlignment.Center);
+                _renderer.DrawTextStr("Synced Lyrics (LRCLIB)", new RectangleF(16, 12, (Width / K) - 32, 22), 12.5f, true, theme.Accent, hAlign: StringAlignment.Center);
                 string body = _state.Media.HasSession
                     ? $"Playing: {_state.Media.Title} - {_state.Media.Artist}"
                     : "Play a track to display synchronized time-coded lyrics.";
-                _renderer.DrawTextStr(body, new RectangleF(16, 48, Width - 32, Height - 64), 12.0f, false, theme.TextMuted, hAlign: StringAlignment.Center, noWrap: false);
+                _renderer.DrawTextStr(body, new RectangleF(16, 48, (Width / K) - 32, (Height / K) - 64), 12.0f, false, theme.TextMuted, hAlign: StringAlignment.Center, noWrap: false);
             }
             else
             {
                 string title = "LIVE CHAT DRAWER";
                 float titleW = title.Length * 7.6f;
-                float groupX = (Width - (12.0f + 8.0f + titleW)) * 0.5f;
+                float groupX = ((Width / K) - (12.0f + 8.0f + titleW)) * 0.5f;
                 _renderer.FillCircle(groupX + 5.0f, 22.0f, 4.5f, Color.FromArgb(255, 255, 69, 58));
                 _renderer.DrawTextStr(title, new RectangleF(groupX + 16.0f, 11.0f, titleW + 24.0f, 22.0f), 11.5f, true, Color.FromArgb(255, 255, 69, 58));
                 string msg = _state.ChatMessages.Count > 0
                     ? $"{_state.ChatMessages[0].Username}: {_state.ChatMessages[0].Message}"
                     : "Connected \u00B7 Waiting for new Twitch / YouTube messages...";
-                _renderer.DrawTextStr(msg, new RectangleF(18, 48, Width - 36, Height - 64), 11.5f, false, theme.TextMuted, hAlign: StringAlignment.Center, noWrap: false);
+                _renderer.DrawTextStr(msg, new RectangleF(18, 48, (Width / K) - 36, (Height / K) - 64), 11.5f, false, theme.TextMuted, hAlign: StringAlignment.Center, noWrap: false);
             }
 
             _renderer.EndLayeredFrame(Handle, Location, 248);
