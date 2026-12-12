@@ -47,6 +47,8 @@ namespace OpenPixel.UI
         // 0 = follow Settings global widget color; non-zero = per-widget color set via right-click "Choose colour..."
         public int CustomColorArgb { get; set; } = 0;
         public int ScalePercent { get; private set; } = 100;
+        // Monitor DPI factor (225% -> 2.25): window = base * ScalePercent * DpiK. Previews draw into another surface, so no DPI there.
+        private float DpiK => _previewOnly ? 1.0f : Math.Max(1.0f, DeviceDpi / 96.0f);
 
         private bool _isDragging;
         private bool _isResizing;
@@ -110,7 +112,7 @@ namespace OpenPixel.UI
             StartPosition = FormStartPosition.Manual;
             _screenX = x;
             _screenY = y;
-            Bounds = new Rectangle(x, y, BaseWidth(type), BaseHeight(type));
+            Bounds = new Rectangle(x, y, (int)(BaseWidth(type) * DpiK), (int)(BaseHeight(type) * DpiK));
             if (type == WidgetType.DayClock || type == WidgetType.AnalogClock || type == WidgetType.PlainWeather || type == WidgetType.MinimalClock)
                 StyleMode = 3; // Float directly on wallpaper with zero box/clutter
             CustomAccent = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
@@ -314,7 +316,7 @@ namespace OpenPixel.UI
         public void ApplyScale(int percent, bool keepTopLeft = false)
         {
             ScalePercent = Math.Clamp(percent, 60, 200);
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             int cx = _screenX + Width / 2;
             int cy = _screenY + Height / 2;
             int w = Math.Max(120, (int)MathF.Round(BaseWidth(WidgetType) * k));
@@ -535,7 +537,7 @@ namespace OpenPixel.UI
                     if (WidgetType == WidgetType.DayClock)
                     {
                         var ds = _state.Settings;
-                        float dk = ScalePercent / 100.0f;
+                        float dk = ScalePercent * DpiK / 100.0f;
                         float usedH = 26.0f * dk;
                         if (ds.DayClockShowWeekday) usedH += 68.0f * dk;
                         if (ds.DayClockShowDate) usedH += 30.0f * dk;
@@ -738,7 +740,7 @@ namespace OpenPixel.UI
         // rows with tabular digits and drop shadows, plus optional media/weather/recycle bin.
         private void DrawDayClock(DateTime now, Color ink, Color muted, Color faint)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 26.0f * k;
             float innerW = Math.Max(120.0f, Width - pad * 2.0f);
             float y = 12.0f * k;
@@ -948,7 +950,7 @@ namespace OpenPixel.UI
             float cx = Width * 0.5f;
             float cy = Height * 0.5f;
             float r = Math.Min(Width, Height) * 0.40f;
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
 
             _renderer.DrawCircle(cx, cy, r, Color.FromArgb(70, ink.R, ink.G, ink.B), 1.4f * k);
             for (int i = 0; i < 12; ++i)
@@ -986,7 +988,7 @@ namespace OpenPixel.UI
 
         private void DrawClock(DateTime now, Color ink, Color muted)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             string t = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm tt");
             _renderer.DrawTextStr(t, new RectangleF(18, 14, Width - 36, 46), 30.0f * k, true, ink, mono: true);
             _renderer.DrawTextStr(now.ToString("dddd, d MMMM"), new RectangleF(18, 62, Width - 36, 24), 11.0f * k, false, muted);
@@ -995,7 +997,7 @@ namespace OpenPixel.UI
         private void DrawWorldClock(DateTime now, Color ink, Color muted)
         {
             // Exact match to OpenPixel glass Clock widget: "2:54 PM | SAT" over "🌐 London   10:54 PM +8h"
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 18.0f * k;
             Color roseAccent = Color.FromArgb(255, 232, 120, 152);
             string localTime = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
@@ -1020,7 +1022,7 @@ namespace OpenPixel.UI
         {
             // Real live weather from WeatherService (auto-located + Open-Meteo)
             WeatherService.EnsureFresh(_state);
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 18.0f * k;
             string cond = string.IsNullOrWhiteSpace(_state.Settings.WeatherCondition) ? "Fair" : _state.Settings.WeatherCondition;
             string wIcon = WeatherService.IconForCondition(cond);
@@ -1035,7 +1037,7 @@ namespace OpenPixel.UI
         private void DrawCalendar(DateTime now, Color ink, Color muted, Color faint, Color accent)
         {
             // Exact match to OpenPixel glass Today widget: "28 SAT/NOV" + "Week 48" + 7-day strip with vertical rose today pill
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float padX = 16.0f * k;
             float innerW = Width - padX * 2.0f;
             int week = System.Globalization.ISOWeek.GetWeekOfYear(now);
@@ -1073,7 +1075,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawTodo(Color ink, Color muted, Color faint, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             int total = _state.TodoList.Count;
 
             _renderer.DrawTextStr("To do", new RectangleF(16 * k, 12 * k, 56 * k, 20 * k), 13.0f * k, true, ink);
@@ -1157,7 +1159,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawPhotos(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             if (_photo == null || Environment.TickCount64 - _photoScanMs > 20000)
             {
                 LoadNextPhoto();
@@ -1246,7 +1248,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawBatteries(Color ink, Color muted, Color faint, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             EnsureBatteryScan();
             _renderer.DrawTextStr("BATTERIES", new RectangleF(16, 10, Width - 32, 20), 9.5f * k, true, ink, mono: true);
 
@@ -1341,7 +1343,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawFocusTimer(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             int total = Math.Max(60, _state.FocusTimerTotalMin * 60);
             int remaining = Math.Clamp(_state.FocusTimerRemainingSec, 0, total);
             float frac = Math.Clamp(remaining / (float)total, 0.0f, 1.0f);
@@ -1439,7 +1441,7 @@ namespace OpenPixel.UI
         private void DrawPcStats(Color ink, Color muted, Color faint)
         {
             // Exact match to OpenPixel glass Stats widget: Rose CPU, Purple GPU, Orange RAM sparklines + temps + network
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             TelemetryHistory.Copy("cpu", _sparkCpu);
             TelemetryHistory.Copy("gpu", _sparkGpu);
             TelemetryHistory.Copy("ram", _sparkRam);
@@ -1457,7 +1459,7 @@ namespace OpenPixel.UI
 
         private void SparkRow(string label, float value, string tempStr, float[] data, Color line, Color ink, Color muted, float y, float max)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 16.0f * k;
             _renderer.DrawTextStr(label, new RectangleF(pad, y, 36.0f * k, 18.0f * k), 10.2f * k, false, muted, mono: true);
             float sparkX = pad + 40.0f * k;
@@ -1501,7 +1503,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawStocks(Color ink, Color muted, Color faint, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             _renderer.DrawTextStr("MARKETS", new RectangleF(16, 9, Width - 32, 18), 9.0f * k, true, muted, mono: true);
             _renderer.DrawTextStr(StockQuotes.IsStale ? "..." : "LIVE",
                 new RectangleF(Width - 60, 9, 44, 18), 8.0f * k, false,
@@ -1551,7 +1553,7 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawMinimalClock(DateTime now, Color ink, Color muted)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             string timeText = _state.Settings.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
             string ampm = _state.Settings.Use24HourClock ? "" : now.ToString("tt");
             string dateText = now.ToString("dddd, MMM d");
@@ -1572,7 +1574,7 @@ namespace OpenPixel.UI
 
         private void DrawVinylPlayer(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 12.0f * k;
             var m = _state.Media;
 
@@ -1657,7 +1659,7 @@ namespace OpenPixel.UI
 
         private void DrawAlbumCard(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             var m = _state.Media;
             var fullRect = new RectangleF(1.0f, 1.0f, Width - 2.0f, Height - 2.0f);
             float rad = 22.0f * k;
@@ -1711,7 +1713,7 @@ namespace OpenPixel.UI
 
         private void DrawLyricsCard(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 14.0f * k;
             var m = _state.Media;
 
@@ -1784,7 +1786,7 @@ namespace OpenPixel.UI
 
         private void DrawNowPlaying(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 14.0f * k;
             var m = _state.Media;
             bool albumGrad = StyleMode == 0 && _state.Settings.CardBackground == CardBackgroundMode.AlbumColours && m.HasSession;
@@ -1889,7 +1891,7 @@ namespace OpenPixel.UI
 
         private void DrawFlipClock(DateTime now, Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 14.0f * k;
             float gap = 10.0f * k;
             float cardW = (Width - pad * 2.0f - gap) * 0.5f;
@@ -1923,7 +1925,7 @@ namespace OpenPixel.UI
 
         private void DrawNetSpeed(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 14.0f * k;
             float down = _state.Telemetry.NetDownKbps;
             float up = _state.Telemetry.NetUpKbps;
@@ -1951,7 +1953,7 @@ namespace OpenPixel.UI
 
         private void DrawCountdown(DateTime now, Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 14.0f * k;
             string label = "Next Weekend";
             DateTime target = now.Date.AddDays(((int)DayOfWeek.Saturday - (int)now.DayOfWeek + 7) % 7);
@@ -1987,7 +1989,7 @@ namespace OpenPixel.UI
         private void DrawOnlineFriends(Color ink, Color muted, Color faint, Color accent)
         {
             OnlineFriendsService.RefreshIfStale(_state);
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 14.0f * k;
 
             List<OnlineFriendInfo> snapshot;
@@ -2135,7 +2137,7 @@ namespace OpenPixel.UI
 
         private void DrawDailyQuote(Color ink, Color muted, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             float pad = 16.0f * k;
             string q = CuratedQuotes[_quoteIndex % CuratedQuotes.Length];
             _renderer.DrawTextStr("\u201C", new RectangleF(pad - 2.0f * k, pad - 8.0f * k, 24.0f * k, 28.0f * k), 24.0f * k, true, accent);
@@ -2152,7 +2154,7 @@ namespace OpenPixel.UI
 
         private void DrawCustomTile(Color ink, Color muted, Color faint, Color accent)
         {
-            float k = ScalePercent / 100.0f;
+            float k = ScalePercent * DpiK / 100.0f;
             if (_state.CustomTiles.Count == 0)
             {
                 _renderer.DrawTextStr("\u25A2", new RectangleF(16, 18, Width - 32, 34), 24.0f * k, false, faint, hAlign: StringAlignment.Center);
@@ -2247,7 +2249,7 @@ namespace OpenPixel.UI
 
                 try
                 {
-                    if (_renderer.DispatchClick(e.X, e.Y))
+                    if (_renderer.DispatchClick(e.X / DpiK, e.Y / DpiK))
                     {
                         if (!string.IsNullOrEmpty(_renderer.ActiveDragId)) Capture = true;
                         return;
@@ -2268,11 +2270,11 @@ namespace OpenPixel.UI
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            _hoverX = e.X;
-            _hoverY = e.Y;
+            _hoverX = e.X / DpiK;
+            _hoverY = e.Y / DpiK;
             if (!string.IsNullOrEmpty(_renderer.ActiveDragId) && (Control.MouseButtons & MouseButtons.Left) != 0)
             {
-                _renderer.DispatchDrag(e.X, e.Y);
+                _renderer.DispatchDrag(e.X / DpiK, e.Y / DpiK);
                 return;
             }
             if (!_pointerInside)

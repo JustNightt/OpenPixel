@@ -319,7 +319,8 @@ namespace OpenPixel.Services
             {
                 // Only the fields the phone scanner consumes; keeping the payload short
                 // lets the code stay at a large, scannable module size (<= 213 bytes).
-                return $"openpixel-deck://pair?ip={state.LocalPrivateIp}&port={state.Settings.PcDeckTlsPort}&code={state.ActivePairingCode}&cert={state.PcCertFingerprint}";
+                // Opens the iPhone/iPad web app in Safari (the custom openpixel-deck:// link only works with the native Deck app).
+                return $"https://{state.LocalPrivateIp}:{state.Settings.PcDeckTlsPort}/ios";
             }
         }
 

@@ -109,6 +109,8 @@ namespace OpenPixel.Rendering
 
                     _oldBitmap = Win32Layered.SelectObject(_memDc, _dibBitmap);
                     _managedSurface = new Bitmap(widthPx, heightPx, widthPx * 4, PixelFormat.Format32bppPArgb, _dibBits);
+                    // GDI+ gives the bitmap the system DPI (216 at 225%): point-sized fonts would come out 2.25x too big.
+                    _managedSurface.SetResolution(96.0f, 96.0f);
                     _g = Graphics.FromImage(_managedSurface);
                     _surfaceW = widthPx;
                     _surfaceH = heightPx;
@@ -1633,22 +1635,29 @@ namespace OpenPixel.Rendering
 
             // 4-module quiet zone is required for reliable camera scanning.
             int n = qr.Size;
-            float cell = sizeDip / (n + 8.0f);
+            // Work in whole DEVICE pixels with no anti-aliasing: fractional module edges at 225% blur the code and break scanning.
+            float sc = _dpiScale;
+            int totalPx = (int)MathF.Floor(sizeDip * sc);
+            int cellPx = Math.Max(1, totalPx / (n + 8));
+            int originX = (int)MathF.Round(left * sc) + (totalPx - cellPx * n) / 2;
+            int originY = (int)MathF.Round(top * sc) + (totalPx - cellPx * n) / 2;
             using var brush = new SolidBrush(fgColor);
-            for (int y = 0; y < n; ++y)
+            var state = _g.Save();
+            try
             {
-                for (int x = 0; x < n; ++x)
+                _g.ResetTransform();
+                _g.SmoothingMode = SmoothingMode.None;
+                _g.PixelOffsetMode = PixelOffsetMode.None;
+                for (int y = 0; y < n; ++y)
                 {
-                    if (!qr.Modules[y, x]) continue;
-                    float x0 = left + (x + 4) * cell;
-                    float y0 = top + (y + 4) * cell;
-                    float x1 = left + (x + 5) * cell;
-                    float y1 = top + (y + 5) * cell;
-                    float rx0 = MathF.Floor(x0), ry0 = MathF.Floor(y0);
-                    float rx1 = MathF.Ceiling(x1), ry1 = MathF.Ceiling(y1);
-                    _g.FillRectangle(brush, rx0, ry0, Math.Max(1.0f, rx1 - rx0), Math.Max(1.0f, ry1 - ry0));
+                    for (int x = 0; x < n; ++x)
+                    {
+                        if (!qr.Modules[y, x]) continue;
+                        _g.FillRectangle(brush, originX + x * cellPx, originY + y * cellPx, cellPx, cellPx);
+                    }
                 }
             }
+            finally { _g.Restore(state); }
         }
 
         public void ClearHitRegions() => _hitRegions.Clear();

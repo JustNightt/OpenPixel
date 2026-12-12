@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using OpenPixel.Core;
@@ -52,6 +53,28 @@ namespace OpenPixel.UI
         private static readonly List<TaskbarApp> Cached = new();
         private static long _lastRefreshMs;
 
+        // Names of the .lnk files Windows itself keeps pinned (Explorer's Taskband\Favorites blob).
+        // The pinned folder also holds stale shortcuts that are no longer on the real taskbar.
+        private static HashSet<string> RegistryPinnedLnk()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+                if (key?.GetValue("Favorites") is byte[] blob)
+                {
+                    for (int off = 0; off < 2; ++off)
+                    {
+                        string text = Encoding.Unicode.GetString(blob, off, (blob.Length - off) & ~1);
+                        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"[A-Za-z0-9 ._()\-]+\.lnk"))
+                            set.Add(m.Value);
+                    }
+                }
+            }
+            catch { }
+            return set;
+        }
+
         public static IReadOnlyList<TaskbarApp> Pinned()
         {
             var list = new List<TaskbarApp>();
@@ -61,10 +84,14 @@ namespace OpenPixel.UI
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
                 if (!Directory.Exists(dir)) return list;
+                HashSet<string> real = RegistryPinnedLnk();
                 foreach (string file in Directory.GetFiles(dir, "*.lnk"))
                 {
                     string label = Path.GetFileNameWithoutExtension(file);
                     if (string.IsNullOrWhiteSpace(label)) continue;
+                    // shortcut: no registry info -> keep everything; otherwise only what Windows really pins
+                    string fn = Path.GetFileName(file);
+                    if (real.Count > 0 && !real.Any(r => r.EndsWith(fn, StringComparison.OrdinalIgnoreCase))) continue;
                     list.Add(new TaskbarApp { Label = label, LaunchPath = file, Accent = AccentFor(label) });
                 }
             }
