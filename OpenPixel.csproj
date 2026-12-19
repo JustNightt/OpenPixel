@@ -29,6 +29,9 @@
        metadata and (through App/build_apk.ps1) the Android APK. -->
   <PropertyGroup>
     <AppVersion>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\version.txt').Trim())</AppVersion>
+    <!-- GitHub owner/repo the auto-updater installs releases from. A fork build passes
+         -p:UpdateRepository=owner/repo so upstream releases never replace it. -->
+    <UpdateRepository Condition="'$(UpdateRepository)' == ''">JustNightt/OpenPixel</UpdateRepository>
   </PropertyGroup>
 
   <ItemGroup>
@@ -68,7 +71,7 @@
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <WriteLinesToFile
       File="$(AppVersionGeneratedFile)"
-      Lines="// &lt;auto-generated/&gt; generated from version.txt;namespace OpenPixel.Core;{;    internal static class AppVersion;    {;        public const string Value = &quot;$(AppVersion)&quot;%3B;    };;}"
+      Lines="// &lt;auto-generated/&gt; generated from version.txt;namespace OpenPixel.Core;{;    internal static class AppVersion;    {;        public const string Value = &quot;$(AppVersion)&quot;%3B;        public const string UpdateRepository = &quot;$(UpdateRepository)&quot;%3B;    };;}"
       Overwrite="true"
       WriteOnlyWhenDifferent="true" />
     <ItemGroup>

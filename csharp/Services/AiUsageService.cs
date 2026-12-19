@@ -188,6 +188,14 @@ namespace OpenPixel.Services
             // 2. Codex / ChatGPT
             await ScanFolderAsync(Path.Combine(userProfile, ".codex", "sessions"),
                 cutoff, now, isCodex: true, snapshot, models).ConfigureAwait(false);
+            // 1b/2b. Claude Code and Codex running inside WSL. Only distros that are already
+            // running are read: opening a stopped distro's path would boot it.
+            var wslDistros = WslPaths.RunningDistros();
+            foreach (string dir in WslPaths.HomeFolders(wslDistros, ".claude"))
+                await ScanFolderAsync(dir, cutoff, now, isCodex: false, snapshot, models).ConfigureAwait(false);
+            foreach (string dir in WslPaths.HomeFolders(wslDistros, ".codex"))
+                await ScanFolderAsync(Path.Combine(dir, "sessions"), cutoff, now, isCodex: true, snapshot, models).ConfigureAwait(false);
+            PruneFileCache();
             // 3. Antigravity / Gemini (transcript.jsonl with top-level input_tokens/output_tokens/cache_read_tokens)
             await ScanAntigravityAndGeminiAsync(Path.Combine(userProfile, ".gemini"), cutoff, now, snapshot, models).ConfigureAwait(false);
             // 4. Freebuff (local logs & Codebuff/Freebuff credits API if authenticated)
@@ -377,38 +385,75 @@ namespace OpenPixel.Services
 
             foreach (string file in files)
             {
-                string currentModel = isCodex ? "Codex" : "Claude Code";
-                try
-                {
-                    using var reader = new StreamReader(file);
-                    string line;
-                    while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
-                    {
-                        if (line.Length == 0 || line.Length > 250000) continue;
-                        bool maybe = isCodex
-                            ? line.Contains("\"token_count\"", StringComparison.Ordinal)
-                            : line.Contains("\"usage\"", StringComparison.Ordinal);
-                        if (!maybe) continue;
+                foreach (UsageEntry e in ReadFileUsage(file, isCodex))
+                    AddUsage(snapshot, models, e.Model, e.In, e.Out, e.CacheCreate, e.CacheRead, e.Ts, now);
+            }
+        }
 
+        // Parsed usage per log file, reused until the file's size or write time changes, so a
+        // rescan only reads new or growing sessions (WSL logs are read over the slow 9P share).
+        private readonly record struct UsageEntry(string Model, long In, long Out, long CacheCreate, long CacheRead, DateTimeOffset Ts);
+        private static readonly Dictionary<string, (long Len, DateTime Mtime, List<UsageEntry> Entries)> FileCache =
+            new(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> FilesSeenThisScan = new(StringComparer.OrdinalIgnoreCase);
+
+        private static List<UsageEntry> ReadFileUsage(string file, bool isCodex)
+        {
+            long len; DateTime mtime;
+            try { var fi = new FileInfo(file); len = fi.Length; mtime = fi.LastWriteTimeUtc; }
+            catch { return new List<UsageEntry>(); }
+            lock (FileCache)
+            {
+                FilesSeenThisScan.Add(file);
+                if (FileCache.TryGetValue(file, out var hit) && hit.Len == len && hit.Mtime == mtime) return hit.Entries;
+            }
+
+            var entries = new List<UsageEntry>();
+            string currentModel = isCodex ? "Codex" : "Claude Code";
+            try
+            {
+                using var reader = new StreamReader(file);
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (line.Length == 0 || line.Length > 250000) continue;
+                    bool maybe = isCodex
+                        ? line.Contains("\"token_count\"", StringComparison.Ordinal)
+                        : line.Contains("\"usage\"", StringComparison.Ordinal);
+                    if (!maybe) continue;
+                    try
+                    {
                         using JsonDocument doc = JsonDocument.Parse(line);
                         JsonElement root = doc.RootElement;
                         if (isCodex)
                         {
                             TryTrackCodexModel(root, ref currentModel);
-                            if (!TryParseCodexUsage(root, currentModel, out string model, out long input, out long output, out DateTimeOffset ts))
-                                continue;
-                            AddUsage(snapshot, models, model, input, output, 0, 0, ts, now);
+                            if (TryParseCodexUsage(root, currentModel, out string model, out long input, out long output, out DateTimeOffset ts))
+                                entries.Add(new UsageEntry(model, input, output, 0, 0, ts));
                         }
-                        else
+                        else if (TryParseClaudeUsage(root, out string model, out long input, out long output,
+                                     out long cacheCreate, out long cacheRead, out DateTimeOffset ts))
                         {
-                            if (!TryParseClaudeUsage(root, out string model, out long input, out long output,
-                                    out long cacheCreate, out long cacheRead, out DateTimeOffset ts))
-                                continue;
-                            AddUsage(snapshot, models, model, input, output, cacheCreate, cacheRead, ts, now);
+                            entries.Add(new UsageEntry(model, input, output, cacheCreate, cacheRead, ts));
                         }
                     }
+                    catch { } // one bad line must not drop the rest of the file
                 }
-                catch { }
+            }
+            catch { }
+            lock (FileCache) FileCache[file] = (len, mtime, entries);
+            return entries;
+        }
+
+        // Drops cached files that no longer exist (or were not scanned, e.g. WSL stopped).
+        private static void PruneFileCache()
+        {
+            lock (FileCache)
+            {
+                var stale = new List<string>();
+                foreach (string key in FileCache.Keys) if (!FilesSeenThisScan.Contains(key)) stale.Add(key);
+                foreach (string key in stale) FileCache.Remove(key);
+                FilesSeenThisScan.Clear();
             }
         }
 

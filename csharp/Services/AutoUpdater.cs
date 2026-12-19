@@ -34,14 +34,15 @@ namespace OpenPixel.Services
     /// </summary>
     public static class AutoUpdater
     {
-        public const string RepoOwner = "JustNightt";
-        public const string RepoName = "OpenPixel";
+        // Set at build time (OpenPixel.csproj UpdateRepository), so a fork build
+        // updates from its own releases instead of being replaced by upstream's.
+        public const string Repository = OpenPixel.Core.AppVersion.UpdateRepository;
         // Generated from version.txt by OpenPixel.csproj. AssemblyInfo, the tray,
         // the Settings About pane and the Android build all use this same number.
         public const string CurrentVersion = OpenPixel.Core.AppVersion.Value;
 
         private const string ReleasesApi =
-            $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases?per_page=50";
+            $"https://api.github.com/repos/{Repository}/releases?per_page=50";
 
         private static readonly HttpClient Http = CreateHttpClient(TimeSpan.FromSeconds(45));
         private static readonly HttpClient DownloadHttp = CreateHttpClient(TimeSpan.FromMinutes(15));
@@ -80,6 +81,9 @@ namespace OpenPixel.Services
 
         /// <summary>The newest published release tag, or empty when the list is not loaded.</summary>
         public static string LatestTag => _latestTag ?? "";
+
+        /// <summary>True once at least one release check has finished (found releases or not).</summary>
+        public static bool ReleasesChecked => Volatile.Read(ref _releasesFetchedMs) != 0;
 
         /// <summary>Bumps whenever the release list changes, so a window can repaint once.</summary>
         public static int ReleasesRevision => Volatile.Read(ref _releasesRevision);
@@ -243,6 +247,16 @@ namespace OpenPixel.Services
             try
             {
                 using var resp = await Http.GetAsync(ReleasesApi).ConfigureAwait(false);
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    // A fork with no releases yet: nothing to install, and not an error.
+                    lock (ReleasesLock) _releases.Clear();
+                    _latestTag = "";
+                    _lastError = "";
+                    if (force) SetStatus($"No releases published on {Repository} yet.", 0);
+                    Interlocked.Increment(ref _releasesRevision);
+                    return;
+                }
                 if (!resp.IsSuccessStatusCode)
                 {
                     _lastError = $"Could not read the version list (HTTP {(int)resp.StatusCode}).";

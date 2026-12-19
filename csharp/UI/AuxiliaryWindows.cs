@@ -416,6 +416,10 @@ namespace OpenPixel.UI
             StockQuotes.Refresh(state.Settings.StockSymbols, state);
             WeatherService.EnsureFresh(state);
             SyncWallpaperChangeIfNeeded(state);
+            // Keep Claude Code session state current while its island tile is in use; a status
+            // change wakes the island to repaint.
+            if (state.Settings.IslandWidgets != null && state.Settings.IslandWidgets.Contains("claudecode"))
+                ClaudeCodeSessions.Snapshot();
 
             for (int i = _widgets.Count - 1; i >= 0; --i)
             {

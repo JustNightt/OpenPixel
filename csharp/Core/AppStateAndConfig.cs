@@ -166,6 +166,8 @@ namespace OpenPixel.Core
         public bool DayClockShowWeather { get; set; } = true;
         public bool DayClockShowRecycleBin { get; set; } = true;
         public int DayClockLetterSpacing { get; set; } = 16;
+        // Index into UiFonts.DisplayFontNames for the weekday line; 0 = Anurati.
+        public int DayClockFont { get; set; } = 0;
 
         // 6. Calls & Voice
         public bool ShowGlobalMuteNotice { get; set; } = true;
@@ -755,6 +757,7 @@ namespace OpenPixel.Core
         public static string GetConfigFilePath() => Path.Combine(GetAppDataDirectory(), "settings.json");
         public static string GetClipboardPinsPath() => Path.Combine(GetAppDataDirectory(), "clipboard_pins.json");
         public static string GetRemindersPath() => Path.Combine(GetAppDataDirectory(), "reminders.json");
+        public static string GetTodosPath() => Path.Combine(GetAppDataDirectory(), "todos.json");
 
         public static string GetClipboardImagesDirectory()
         {
@@ -961,12 +964,14 @@ namespace OpenPixel.Core
             catch { }
             LoadClipboardPins(state);
             LoadReminders(state);
+            LoadTodos(state);
             return loadedSettings;
         }
 
         private static string _lastPinnedDigest = "";
         private static bool _clipboardPinsLoadFailed;
         private static string _lastReminderDigest = "";
+        private static string _lastTodoDigest = "";
 
         public static void SyncSettingsToLauncherSlots(GlobalAppState state)
         {
@@ -1131,6 +1136,53 @@ namespace OpenPixel.Core
             catch { return false; }
         }
 
+        // To-dos used to live only in memory and vanished on restart.
+        public static bool SaveTodosAtomic(GlobalAppState state)
+        {
+            try
+            {
+                string finalPath = GetTodosPath();
+                string tmpPath = finalPath + ".tmp";
+                List<TodoItem> snapshot;
+                lock (state.SyncRoot) snapshot = state.TodoList.FindAll(t => t != null);
+                File.WriteAllText(tmpPath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
+                File.Move(tmpPath, finalPath, overwrite: true);
+                _lastTodoDigest = ComputeTodoDigest(snapshot);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static bool LoadTodos(GlobalAppState state)
+        {
+            try
+            {
+                string path = GetTodosPath();
+                if (!File.Exists(path)) return false;
+                var loaded = JsonSerializer.Deserialize<List<TodoItem>>(File.ReadAllText(path));
+                if (loaded == null) return false;
+                lock (state.SyncRoot)
+                {
+                    state.TodoList.Clear();
+                    state.TodoList.AddRange(loaded.FindAll(t => t != null && !string.IsNullOrWhiteSpace(t.Text)));
+                    _lastTodoDigest = ComputeTodoDigest(state.TodoList);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static string ComputeTodoDigest(List<TodoItem> todos)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var t in todos)
+            {
+                if (t == null) continue;
+                sb.Append(t.Done ? '1' : '0').Append(t.Text).Append('\u001F');
+            }
+            return sb.ToString();
+        }
+
         public static bool LoadReminders(GlobalAppState state)
         {
             try
@@ -1168,14 +1220,17 @@ namespace OpenPixel.Core
             if (state == null) return;
             string pinDigest;
             string remDigest;
+            string todoDigest;
             lock (state.SyncRoot)
             {
                 var pins = state.ClipboardHistory.FindAll(e => e != null && (e.IsPinned || e.Category == ClipboardCategory.Snippets));
                 pinDigest = ComputePinnedDigest(pins);
                 remDigest = ComputeReminderDigest(state.Reminders);
+                todoDigest = ComputeTodoDigest(state.TodoList);
             }
             if (pinDigest != _lastPinnedDigest) SaveClipboardPinsAtomic(state);
             if (remDigest != _lastReminderDigest) SaveRemindersAtomic(state);
+            if (todoDigest != _lastTodoDigest) SaveTodosAtomic(state);
         }
 
         private static string ComputePinnedDigest(List<ClipboardEntry> pins)
@@ -1229,6 +1284,7 @@ namespace OpenPixel.Core
                 File.Move(tmpPath, finalPath, overwrite: true);
                 SaveClipboardPinsAtomic(state);
                 SaveRemindersAtomic(state);
+                SaveTodosAtomic(state);
                 return true;
             }
             catch

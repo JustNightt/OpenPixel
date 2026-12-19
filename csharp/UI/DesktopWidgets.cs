@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -111,18 +113,20 @@ namespace OpenPixel.UI
             _screenX = x;
             _screenY = y;
             Bounds = new Rectangle(x, y, BaseWidth(type), BaseHeight(type));
-            if (type == WidgetType.DayClock || type == WidgetType.AnalogClock || type == WidgetType.PlainWeather || type == WidgetType.MinimalClock)
+            if (type == WidgetType.DayClock || type == WidgetType.AnalogClock || type == WidgetType.PlainWeather || type == WidgetType.MinimalClock || type == WidgetType.GlowLyrics)
                 StyleMode = 3; // Float directly on wallpaper with zero box/clutter
             CustomAccent = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
             if (!previewOnly) UpdateStockWidget();
-            if (!previewOnly && (type == WidgetType.AnalogClock || type == WidgetType.VinylPlayer))
+            if (!previewOnly && (type == WidgetType.AnalogClock || type == WidgetType.VinylPlayer || type == WidgetType.GlowLyrics))
             {
-                // Smooth 20fps sweeping second hand / spinning vinyl (vinyl only repaints while playing -> 0% idle CPU)
-                _analogSweepTimer = new System.Windows.Forms.Timer { Interval = 50 };
+                // Smooth 20fps sweeping second hand / spinning vinyl (vinyl only repaints while playing -> 0% idle CPU).
+                // Glow lyrics runs at 30fps but only repaints when the scroll or the sung sweep moved.
+                _analogSweepTimer = new System.Windows.Forms.Timer { Interval = type == WidgetType.GlowLyrics ? 33 : 50 };
                 _analogSweepTimer.Tick += (_, _) =>
                 {
                     if (IsDisposed || !Visible) return;
                     if (type == WidgetType.VinylPlayer && !_state.Media.IsPlaying) return;
+                    if (type == WidgetType.GlowLyrics && !AdvanceGlowLyrics()) return;
                     RenderNow();
                 };
                 _analogSweepTimer.Start();
@@ -144,6 +148,9 @@ namespace OpenPixel.UI
             WidgetType.Countdown => 236,
             WidgetType.DailyQuote => 286,
             WidgetType.OnlineFriends => 296,
+            WidgetType.GitHubGraph => 480,
+            WidgetType.AiUsage => 300,
+            WidgetType.GlowLyrics => 560,
             WidgetType.MinimalClock => 260,
             WidgetType.VinylPlayer => 292,
             WidgetType.AlbumCard => 196,
@@ -171,6 +178,9 @@ namespace OpenPixel.UI
             WidgetType.Countdown => 112,
             WidgetType.DailyQuote => 114,
             WidgetType.OnlineFriends => 196,
+            WidgetType.GitHubGraph => 188,
+            WidgetType.AiUsage => 206,
+            WidgetType.GlowLyrics => 230,
             WidgetType.MinimalClock => 116,
             WidgetType.VinylPlayer => 116,
             WidgetType.AlbumCard => 196,
@@ -265,6 +275,14 @@ namespace OpenPixel.UI
                     => minute + ":" + DateTime.Now.Second + ":" + look,
                 WidgetType.NowPlaying or WidgetType.DayClock
                     => minute + ":" + look + ":" + mediaKey,
+                // Repaint when the sung line changes, not only once a minute.
+                WidgetType.LyricsCard
+                    => minute + ":" + look + ":" + mediaKey + ":" + _state.Media.ActiveLyricIndex + ":" + _state.Media.Lyrics?.Count + ":" + _state.Media.LyricsFetching,
+                // Repaint as soon as a fetch starts or lands, not at the next minute.
+                WidgetType.GitHubGraph
+                    => minute + ":" + look + ":" + _state.GitHub.FetchedMs + ":" + _state.GitHub.Loading + ":" + _state.GitHub.SelectedYear,
+                WidgetType.AiUsage
+                    => minute + ":" + look + ":" + _state.AiUsage.PlanFetchedMs + ":" + _state.AiUsage.PlanLoading + ":" + _state.AiUsage.ScannedAtMs,
                 _ => minute + ":" + look
             };
             if (key == _lastRefreshKey) return;
@@ -438,6 +456,9 @@ namespace OpenPixel.UI
                     case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
                     case WidgetType.DailyQuote: DrawDailyQuote(ink, muted, accent); break;
                     case WidgetType.OnlineFriends: DrawOnlineFriends(ink, muted, faint, accent); break;
+                    case WidgetType.GitHubGraph: DrawGitHubGraph(ink, muted, accent); break;
+                    case WidgetType.AiUsage: DrawAiUsage(ink, muted, accent); break;
+                    case WidgetType.GlowLyrics: DrawGlowLyrics(); break;
                 }
                 return true;
             }
@@ -648,6 +669,9 @@ namespace OpenPixel.UI
                     case WidgetType.Countdown: DrawCountdown(now, ink, muted, accent); break;
                     case WidgetType.DailyQuote: DrawDailyQuote(ink, muted, accent); break;
                     case WidgetType.OnlineFriends: DrawOnlineFriends(ink, muted, faint, accent); break;
+                    case WidgetType.GitHubGraph: DrawGitHubGraph(ink, muted, accent); break;
+                    case WidgetType.AiUsage: DrawAiUsage(ink, muted, accent); break;
+                    case WidgetType.GlowLyrics: DrawGlowLyrics(); break;
                     case WidgetType.CustomTile: DrawCustomTile(ink, muted, faint, accent); break;
                     default: DrawPcStats(ink, muted, faint); break;
                 }
@@ -669,10 +693,13 @@ namespace OpenPixel.UI
                         WidgetType.NetSpeed => "Net Speed",
                         WidgetType.DailyQuote => "Daily Quote",
                         WidgetType.OnlineFriends => "Online Friends",
+                        WidgetType.GitHubGraph => "GitHub",
+                        WidgetType.AiUsage => "AI Usage",
                         WidgetType.MinimalClock => "Minimal Clock",
                         WidgetType.VinylPlayer => "Vinyl Player",
                         WidgetType.AlbumCard => "Album Cover",
                         WidgetType.LyricsCard => "Live Lyrics",
+                        WidgetType.GlowLyrics => "Glow Lyrics",
                         _ => WidgetType.ToString()
                     };
                     var tagR = new RectangleF(8.0f, 6.0f, Math.Clamp(tag.Length * 6.0f + 14.0f, 54.0f, 108.0f), 17.0f);
@@ -752,16 +779,17 @@ namespace OpenPixel.UI
                 float tracking = Math.Clamp(s.DayClockLetterSpacing, 4, 28) * k * 1.10f;
                 float cap = 54.0f * k;
                 // Measure exact SkiaSharp Anurati width and shrink proportionally so wide days like WEDNESDAY never clip
-                float measured = UiFonts.MeasureSkiaTrackedTextWidth(useAnurati: true, cap, weekday, tracking);
+                int dayFont = s.DayClockFont;
+                float measured = UiFonts.MeasureSkiaTrackedTextWidth(dayFont, cap, weekday, tracking);
                 if (measured > innerW && measured > 1.0f)
                 {
                     float fit = innerW / measured;
                     cap = Math.Max(14.0f * k, cap * fit);
                     tracking = Math.Max(1.0f * k, tracking * fit);
                 }
-                // Render weekday in the real uploaded Anurati-Regular.otf font via SkiaSharp
-                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: true, cap, weekday, Width * 0.5f + shadowOff, y + shadowOff, tracking, shadowCol);
-                UiFonts.DrawSkiaTrackedText(_renderer.G, useAnurati: true, cap, weekday, Width * 0.5f, y, tracking, ink);
+                // Render weekday in the picked display font (Anurati by default) via SkiaSharp
+                UiFonts.DrawSkiaTrackedText(_renderer.G, dayFont, cap, weekday, Width * 0.5f + shadowOff, y + shadowOff, tracking, shadowCol);
+                UiFonts.DrawSkiaTrackedText(_renderer.G, dayFont, cap, weekday, Width * 0.5f, y, tracking, ink);
                 y += cap + 14.0f * k;
             }
 
@@ -1137,19 +1165,12 @@ namespace OpenPixel.UI
             // Left-click drags the To-Do widget; right-click opens menu / editor.
         }
 
-        private static TodoListWindow _todoWindow;
 
         internal void OpenTodoWindowPublic() => OpenTodoWindow();
 
         private void OpenTodoWindow()
         {
-            if (_todoWindow != null && !_todoWindow.IsDisposed)
-            {
-                _todoWindow.Activate();
-                return;
-            }
-            _todoWindow = new TodoListWindow(_state, RenderNow);
-            _todoWindow.Show();
+            TodoListWindow.ShowShared(_state);
         }
 
         // ------------------------------------------------------------------
@@ -1714,6 +1735,175 @@ namespace OpenPixel.UI
             _renderer.AddHitRegion("dw-alb-next", nextR, () => { WindowsSystemHooks.MediaNextTrack(_state); ForceRenderNow(); });
         }
 
+        // ---- Glow Lyrics: text-only synced lyrics with a white glow, straight on the wallpaper ----
+        private static readonly SkiaSharp.SKTypeface GlowBold =
+            SkiaSharp.SKTypeface.FromFamilyName("Segoe UI", SkiaSharp.SKFontStyle.Bold) ?? SkiaSharp.SKTypeface.Default;
+        private Bitmap _glowBmp;
+        private float _glowSmooth;
+        private long _glowLastTick;
+        private string _glowFrameKey = "";
+        private readonly List<RectangleF> _glowLineRects = new();
+
+        private int GlowHoverIndex()
+        {
+            for (int i = 0; i < _glowLineRects.Count; ++i)
+                if (_glowLineRects[i].Contains(_hoverX, _hoverY)) return i;
+            return -1;
+        }
+
+        private (bool HasSession, bool Fetching, List<LyricLine> Lines, int Active, float LineProg) GlowLyricsSnapshot()
+        {
+            lock (_state.SyncRoot)
+            {
+                var m = _state.Media;
+                var lines = m.Lyrics != null ? new List<LyricLine>(m.Lyrics) : new List<LyricLine>();
+                int act = lines.Count > 0 ? Math.Clamp(m.ActiveLyricIndex, -1, lines.Count - 1) : -1;
+                float prog = 0.0f;
+                if (act >= 0)
+                {
+                    double start = lines[act].TimestampSec;
+                    double next = act + 1 < lines.Count ? lines[act + 1].TimestampSec : start + 4.0;
+                    prog = Math.Clamp((float)((m.PositionSec + 0.18 - start) / Math.Max(0.4, next - start)), 0.0f, 1.0f);
+                }
+                return (m.HasSession, m.LyricsFetching, lines, act, prog);
+            }
+        }
+
+        // Advances the scroll animation; true when the next frame would look different.
+        private bool AdvanceGlowLyrics()
+        {
+            long now = Environment.TickCount64;
+            float dt = _glowLastTick == 0 ? 0.033f : Math.Clamp((now - _glowLastTick) / 1000.0f, 0.001f, 0.1f);
+            _glowLastTick = now;
+
+            var snap = GlowLyricsSnapshot();
+            float target = Math.Max(0, snap.Active);
+            if (_state.Settings.ReduceMotion || MathF.Abs(target - _glowSmooth) > 6.0f) _glowSmooth = target;
+            else
+            {
+                _glowSmooth += (target - _glowSmooth) * (1.0f - MathF.Exp(-dt * 10.0f));
+                if (MathF.Abs(target - _glowSmooth) < 0.002f) _glowSmooth = target;
+            }
+            string key = $"{snap.HasSession}|{snap.Fetching}|{snap.Lines.Count}|{snap.Active}|{(int)(_glowSmooth * 300)}|{(int)(snap.LineProg * 150)}|{_state.Media.Title}|{GlowHoverIndex()}";
+            if (key == _glowFrameKey) return false;
+            _glowFrameKey = key;
+            return true;
+        }
+
+        private void DrawGlowLyrics()
+        {
+            int w = Math.Max(1, Width), h = Math.Max(1, Height);
+            float k = ScalePercent / 100.0f;
+            var snap = GlowLyricsSnapshot();
+            if (_glowBmp == null || _glowBmp.Width != w || _glowBmp.Height != h)
+            {
+                _glowBmp?.Dispose();
+                _glowBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            }
+
+            BitmapData bd = _glowBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                var info = new SkiaSharp.SKImageInfo(w, h, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                using var surface = SkiaSharp.SKSurface.Create(info, bd.Scan0, bd.Stride);
+                var c = surface.Canvas;
+                c.Clear(SkiaSharp.SKColors.Transparent);
+                _glowLineRects.Clear();
+
+                float cx = w * 0.5f;
+                float maxW = w - 40.0f * k;
+                if (snap.Lines.Count == 0)
+                {
+                    string msg = !snap.HasSession ? "Play a song to see lyrics"
+                        : snap.Fetching ? "Searching lyrics…" : "No synced lyrics for this track";
+                    using var f = new SkiaSharp.SKFont(GlowBold, 17.0f * k) { Edging = SkiaSharp.SKFontEdging.Antialias, Subpixel = true };
+                    GlowText(c, msg, f, cx, h * 0.5f, 200, 110, 7.0f * k);
+                }
+                else
+                {
+                    float rowPitch = 44.0f * k;
+                    float centerY = h * 0.5f;
+                    float fadeBand = h * 0.32f;
+                    int from = Math.Max(0, (int)_glowSmooth - 3), to = Math.Min(snap.Lines.Count - 1, (int)_glowSmooth + 4);
+                    for (int i = from; i <= to; ++i)
+                    {
+                        float rel = i - _glowSmooth;
+                        float y = centerY + rel * rowPitch;
+                        float edge = Math.Clamp(MathF.Min(y, h - y) / fadeBand, 0.0f, 1.0f);
+                        edge = edge * edge * (3.0f - 2.0f * edge);
+                        if (edge <= 0.02f) continue;
+
+                        bool isAct = i == snap.Active;
+                        string text = snap.Lines[i].Text ?? "";
+                        float baseSz = (isAct ? 27.0f : 17.0f) * k;
+                        using var f = new SkiaSharp.SKFont(GlowBold, baseSz) { Edging = SkiaSharp.SKFontEdging.Antialias, Subpixel = true };
+                        float meas = f.MeasureText(text);
+                        if (meas > maxW && meas > 1.0f)
+                        {
+                            f.Size = Math.Max(11.0f * k, baseSz * (maxW / meas));
+                            meas = f.MeasureText(text);
+                        }
+
+                        // Click a line to jump the song to it; the hit box hugs the text.
+                        var hit = new RectangleF(cx - meas * 0.5f - 10.0f * k, y - f.Size * 0.75f, meas + 20.0f * k, f.Size * 1.5f);
+                        bool hov = hit.Contains(_hoverX, _hoverY);
+                        _glowLineRects.Add(hit);
+                        double seekSec = snap.Lines[i].TimestampSec;
+                        if (seekSec >= 0.0)
+                            _renderer.AddHitRegion($"glow-line-{i}", hit, () =>
+                            {
+                                WindowsSystemHooks.SeekMediaPosition(_state, seekSec);
+                                ForceRenderNow();
+                            });
+
+                        if (isAct)
+                        {
+                            // Unsung part dim with a faint glow; the sung part sweeps in bright with a strong glow.
+                            GlowText(c, text, f, cx, y, (byte)(120 * edge), (byte)(60 * edge), 9.0f * k);
+                            float left = cx - meas * 0.5f;
+                            float sweep = (meas + 6.0f) * Math.Clamp(snap.LineProg * 1.05f, 0.03f, 1.0f);
+                            c.Save();
+                            c.ClipRect(new SkiaSharp.SKRect(left - 40.0f * k, 0, left + sweep, h));
+                            GlowText(c, text, f, cx, y, (byte)(255 * edge), (byte)(230 * edge), 11.0f * k);
+                            c.Restore();
+                        }
+                        else
+                        {
+                            float dist = MathF.Abs(rel);
+                            float a01 = hov ? 0.92f : Math.Clamp(0.62f - dist * 0.12f, 0.18f, 0.62f);
+                            byte a = (byte)(a01 * 255 * edge);
+                            GlowText(c, text, f, cx, y, a, (byte)(a * 0.45f), 6.0f * k);
+                        }
+                    }
+                }
+                c.Flush();
+            }
+            finally { _glowBmp.UnlockBits(bd); }
+
+            _renderer.G.DrawImageUnscaled(_glowBmp, 0, 0);
+        }
+
+        // White text, centred on (cx, cy), over a blurred copy of itself as the glow.
+        private static void GlowText(SkiaSharp.SKCanvas c, string text, SkiaSharp.SKFont f, float cx, float cy,
+            byte textAlpha, byte glowAlpha, float sigma)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            var fm = f.Metrics;
+            float baseY = cy - (fm.Ascent + fm.Descent) * 0.5f;
+            if (glowAlpha > 0)
+            {
+                using var glow = new SkiaSharp.SKPaint
+                {
+                    Color = new SkiaSharp.SKColor(255, 255, 255, glowAlpha),
+                    IsAntialias = true,
+                    MaskFilter = SkiaSharp.SKMaskFilter.CreateBlur(SkiaSharp.SKBlurStyle.Normal, sigma)
+                };
+                c.DrawText(text, cx, baseY, SkiaSharp.SKTextAlign.Center, f, glow);
+            }
+            using var p = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(255, 255, 255, textAlpha), IsAntialias = true };
+            c.DrawText(text, cx, baseY, SkiaSharp.SKTextAlign.Center, f, p);
+        }
+
         private void DrawLyricsCard(Color ink, Color muted, Color accent)
         {
             float k = ScalePercent / 100.0f;
@@ -2121,6 +2311,185 @@ namespace OpenPixel.UI
             }
         }
 
+        // Desktop copy of the island GitHub panel: the four totals and the year grid,
+        // drawn by the same IslandTabsRenderer.DrawContributionGrid.
+        private void DrawGitHubGraph(Color ink, Color muted, Color accent)
+        {
+            GitHubService.EnsureFresh(_state);
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            float w = Width - pad * 2.0f;
+
+            string user, error;
+            bool loading, hasData;
+            int year, total, today, streak, longest;
+            long fetchedMs;
+            List<GitHubDay> days;
+            lock (_state.SyncRoot)
+            {
+                user = (_state.Settings.GitHubUsername ?? "").Trim();
+                if (user.Length == 0) user = _state.GitHub.Username ?? "";
+                error = _state.GitHub.Error ?? "";
+                loading = _state.GitHub.Loading;
+                hasData = _state.GitHub.HasData;
+                year = _state.GitHub.SelectedYear;
+                total = _state.GitHub.Total;
+                today = _state.GitHub.Today;
+                streak = _state.GitHub.CurrentStreak;
+                longest = _state.GitHub.LongestStreak;
+                fetchedMs = _state.GitHub.FetchedMs;
+                days = new List<GitHubDay>(_state.GitHub.Days);
+            }
+            if (year < 2008 || year > DateTime.Today.Year) year = DateTime.Today.Year;
+
+            // Header: title, @user · year, refresh
+            _renderer.DrawTextStr("GITHUB", new RectangleF(pad, pad, 60.0f * k, 16.0f * k), 8.6f * k, true, muted);
+            if (user.Length > 0)
+                _renderer.DrawTextStr("@" + user + " · " + year.ToString(CultureInfo.InvariantCulture),
+                    new RectangleF(pad + 52.0f * k, pad, w - 90.0f * k, 16.0f * k), 8.4f * k, false, accent);
+            var refR = new RectangleF(Width - pad - 22.0f * k, pad - 1.0f * k, 22.0f * k, 16.0f * k);
+            _renderer.FillRoundedRect(refR, 7.0f * k, Color.FromArgb(28, ink.R, ink.G, ink.B));
+            _renderer.DrawTextStr(loading ? "…" : "\u21BB", refR, 8.6f * k, true, ink, hAlign: StringAlignment.Center);
+            _renderer.AddHitRegion("dw-github-refresh", refR, () => GitHubService.EnsureFresh(_state, force: true));
+
+            if (!hasData)
+            {
+                string msg = user.Length == 0 ? "Set your GitHub username in the island's GitHub tab."
+                    : loading ? $"Loading {year} contributions for @{user}…"
+                    : error.Length > 0 ? error : "No contribution data yet.";
+                _renderer.DrawTextStr(msg, new RectangleF(pad, pad + 50.0f * k, w, 40.0f * k),
+                    9.6f * k, false, muted, hAlign: StringAlignment.Center, noWrap: false);
+                return;
+            }
+
+            // Stats row: total · today · day streak · longest
+            float statY = pad + 22.0f * k;
+            float colW = w / 4.0f;
+            string[] numbers = { total.ToString("N0", CultureInfo.InvariantCulture), today.ToString(CultureInfo.InvariantCulture),
+                streak.ToString(CultureInfo.InvariantCulture), longest.ToString(CultureInfo.InvariantCulture) };
+            string[] labels = { "total in " + year.ToString(CultureInfo.InvariantCulture), "today", "day streak", "longest" };
+            for (int i = 0; i < 4; i++)
+            {
+                float cx = pad + i * colW;
+                _renderer.DrawTextStr(numbers[i], new RectangleF(cx, statY, colW - 4.0f * k, 18.0f * k), 13.5f * k, true,
+                    i == 0 ? ink : accent, mono: true);
+                _renderer.DrawTextStr(labels[i], new RectangleF(cx, statY + 17.0f * k, colW - 4.0f * k, 12.0f * k), 7.6f * k, false, muted);
+            }
+
+            // Year grid; month labels need 15 dip above its top (the helper's units are unscaled dip).
+            bool light = ink.GetBrightness() < 0.5f;
+            float gridTop = statY + 34.0f * k + 15.0f;
+            float gridBottom = IslandTabsRenderer.DrawContributionGrid(_renderer, days, year, pad, gridTop, w,
+                10.0f * k, light, Color.FromArgb(150, muted.R, muted.G, muted.B));
+            string profile = "https://github.com/" + Uri.EscapeDataString(user);
+            _renderer.AddHitRegion("dw-github-grid", new RectangleF(pad, gridTop - 15.0f, w, gridBottom - gridTop + 15.0f),
+                () => GitHubService.OpenRepoUrl(profile));
+
+            string updated = fetchedMs > 0
+                ? "Updated " + Math.Max(0, (ConfigManager.GetTickMs() - fetchedMs) / 60000) + "m ago"
+                : "";
+            if (error.Length > 0) updated = error; // keeps the last good grid, explains why it is stale
+            _renderer.DrawTextStr(updated, new RectangleF(pad, gridBottom + 6.0f * k, w, 12.0f * k), 7.6f * k, false,
+                Color.FromArgb(150, muted.R, muted.G, muted.B), hAlign: StringAlignment.Far);
+        }
+
+        // Claude plan limits (session + weekly, percent left) over today's and this
+        // week's local token counts from the Claude Code / Codex logs.
+        private void DrawAiUsage(Color ink, Color muted, Color accent)
+        {
+            ClaudePlanUsageService.EnsureFresh(_state);
+            AiUsageService.EnsureFresh(_state);
+            float k = ScalePercent / 100.0f;
+            float pad = 14.0f * k;
+            float w = Width - pad * 2.0f;
+
+            bool hasPlan, loading;
+            string error, plan;
+            double sessionPct, weekPct;
+            DateTime sessionReset, weekReset;
+            long todayTok, weekTok;
+            double todayCost, weekCost;
+            lock (_state.SyncRoot)
+            {
+                var u = _state.AiUsage;
+                hasPlan = u.PlanHasData; loading = u.PlanLoading; error = u.PlanError ?? ""; plan = u.PlanName ?? "";
+                sessionPct = u.PlanSessionPct; weekPct = u.PlanWeekPct;
+                sessionReset = u.PlanSessionResetsUtc; weekReset = u.PlanWeekResetsUtc;
+                todayTok = u.TodayInput + u.TodayOutput; weekTok = u.WeekInput + u.WeekOutput;
+                todayCost = u.TodayCostUsd; weekCost = u.WeekCostUsd;
+            }
+
+            // Header: CLAUDE · plan badge · refresh
+            _renderer.DrawTextStr("CLAUDE", new RectangleF(pad, pad, 60.0f * k, 16.0f * k), 8.6f * k, true, muted);
+            if (plan.Length > 0)
+            {
+                string badge = char.ToUpperInvariant(plan[0]) + plan[1..];
+                var badgeR = new RectangleF(pad + 52.0f * k, pad + 0.5f * k, Math.Max(30.0f, badge.Length * 6.5f + 12.0f) * k, 15.0f * k);
+                _renderer.FillRoundedRect(badgeR, 7.5f * k, Color.FromArgb(52, accent.R, accent.G, accent.B));
+                _renderer.DrawTextStr(badge, badgeR, 7.8f * k, true, accent, hAlign: StringAlignment.Center);
+            }
+            var refR = new RectangleF(Width - pad - 22.0f * k, pad - 1.0f * k, 22.0f * k, 16.0f * k);
+            _renderer.FillRoundedRect(refR, 7.0f * k, Color.FromArgb(28, ink.R, ink.G, ink.B));
+            _renderer.DrawTextStr(loading ? "…" : "\u21BB", refR, 8.6f * k, true, ink, hAlign: StringAlignment.Center);
+            _renderer.AddHitRegion("dw-ai-refresh", refR, () =>
+            {
+                ClaudePlanUsageService.EnsureFresh(_state, force: true);
+                AiUsageService.EnsureFresh(_state, force: true);
+            });
+
+            float y = pad + 26.0f * k;
+            DateTime nowUtc = DateTime.UtcNow;
+            if (!hasPlan)
+            {
+                string msg = loading ? "Reading your Claude limits…" : (error.Length > 0 ? error : "No Claude limits yet.");
+                _renderer.DrawTextStr(msg, new RectangleF(pad, y + 14.0f * k, w, 44.0f * k), 9.4f * k, false, muted,
+                    hAlign: StringAlignment.Center, noWrap: false);
+                y += 104.0f * k;
+            }
+            else
+            {
+                void Meter(string label, double usedPct, DateTime resets)
+                {
+                    Color sev = usedPct >= 90 ? Color.FromArgb(255, 255, 84, 74)
+                        : usedPct >= 75 ? Color.FromArgb(255, 255, 190, 40)
+                        : Color.FromArgb(255, 48, 209, 88);
+                    double left = Math.Max(0.0, 100.0 - usedPct);
+                    _renderer.DrawTextStr(label, new RectangleF(pad, y, w * 0.6f, 16.0f * k), 9.8f * k, true, ink);
+                    _renderer.DrawTextStr($"{left:0}% left", new RectangleF(pad + w * 0.4f, y, w * 0.6f, 16.0f * k), 9.8f * k, true, sev,
+                        mono: true, hAlign: StringAlignment.Far);
+                    var track = new RectangleF(pad, y + 19.0f * k, w, 7.0f * k);
+                    _renderer.FillRoundedRect(track, 3.5f * k, Color.FromArgb(34, ink.R, ink.G, ink.B));
+                    float fill = (float)(w * Math.Clamp(usedPct / 100.0, 0.0, 1.0));
+                    if (fill > 1.0f)
+                        _renderer.FillRoundedRect(new RectangleF(track.X, track.Y, Math.Max(track.Height, fill), track.Height), 3.5f * k, sev);
+                    string sub = $"{usedPct:0}% used";
+                    string reset = ClaudePlanUsageService.ResetsIn(resets, nowUtc);
+                    if (reset.Length > 0) sub += " · " + reset;
+                    _renderer.DrawTextStr(sub, new RectangleF(pad, y + 29.0f * k, w, 13.0f * k), 7.8f * k, false, muted);
+                    y += 52.0f * k;
+                }
+                Meter("Session · 5 hours", sessionPct, sessionReset);
+                Meter("Weekly", weekPct, weekReset);
+            }
+
+            // Footer: local token counts (all tools), so "used" is in tokens too.
+            _renderer.DrawLine(pad, y, Width - pad, y, Color.FromArgb(30, ink.R, ink.G, ink.B), 1.0f);
+            y += 7.0f * k;
+            float colW = w / 2.0f;
+            (string Label, long Tok, double Cost)[] cols = { ("TODAY", todayTok, todayCost), ("THIS WEEK", weekTok, weekCost) };
+            for (int i = 0; i < cols.Length; i++)
+            {
+                float cx = pad + i * colW;
+                _renderer.DrawTextStr(cols[i].Label, new RectangleF(cx, y, colW, 12.0f * k), 7.4f * k, true, muted);
+                _renderer.DrawTextStr($"{IslandTabsRenderer.Compact(cols[i].Tok)} tokens · {IslandTabsRenderer.Money(cols[i].Cost)}",
+                    new RectangleF(cx, y + 12.0f * k, colW - 4.0f * k, 15.0f * k), 9.0f * k, true, ink, mono: true);
+            }
+            // A stale error under good numbers explains why they stopped moving.
+            if (hasPlan && error.Length > 0)
+                _renderer.DrawTextStr(error, new RectangleF(pad, Height - pad - 8.0f * k, w, 12.0f * k), 7.2f * k, false,
+                    Color.FromArgb(255, 255, 190, 40));
+        }
+
         private static void PromptFriendsKeys(GlobalAppState state)
         {
             string steamCurrent = CredentialStore.Read(FeatureCredentialTargets.SteamApiKey);
@@ -2462,6 +2831,9 @@ namespace OpenPixel.UI
                 if (_ownsRenderer) _renderer.Dispose();
                 _photo?.Dispose();
                 _photo = null;
+                _analogSweepTimer?.Dispose();
+                _glowBmp?.Dispose();
+                _glowBmp = null;
             }
             base.Dispose(disposing);
         }
@@ -2470,6 +2842,10 @@ namespace OpenPixel.UI
     // ========================================================================
     // Full to-do list, opened by clicking a To-Do widget.
     // ========================================================================
+    // One shared To-Do window for the desktop widget and the island "+".
+    // Type and press Enter to add (focus stays for the next one), click the
+    // circle or press Space to tick, hover × or press Delete to remove,
+    // double-click to edit, and clear finished tasks in one go.
     public sealed class TodoListWindow : Form
     {
         [DllImport("gdi32.dll")]
@@ -2479,23 +2855,63 @@ namespace OpenPixel.UI
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-        private readonly GlobalAppState _state;
-        private readonly Action _onChanged;
-        private readonly CheckedListBox _list;
-        private readonly TextBox _entry;
+        private static TodoListWindow _shared;
 
-        public TodoListWindow(GlobalAppState state, Action onChanged)
+        private readonly GlobalAppState _state;
+        private readonly GlassListBox _list;
+        private readonly TextBox _entry;
+        private readonly Button _add;
+        private readonly Button _clearDone;
+        private readonly Label _count;
+        private readonly Label _empty;
+        private readonly Color _fg, _muted, _accent, _rowHover, _field, _tint, _solidBg;
+        private int _hoverIndex = -1;
+        // Blurred copy of what is behind the window: the whole virtual screen before the
+        // window is shown, then the area around it, refreshed live. Stored small
+        // (1/BlurScale) and stretched on paint, which is also what makes it soft.
+        private Bitmap _backdrop;
+        private Rectangle _backdropScreen;
+        private const int BlurScale = 10;
+        private const int GlassMargin = 120; // captured beyond the window so a short drag stays covered
+        private readonly System.Windows.Forms.Timer _glassTimer = new() { Interval = 1000 };
+        private readonly System.Windows.Forms.Timer _glassCapture = new() { Interval = 40 };
+        private long _backdropHash;
+        private int _editIndex = -1;
+
+        private const int RowH = 38;
+        private const int CheckX = 14;   // circle centre, relative to row
+        private const int DeleteW = 30;  // hover × hit width at the row's right edge
+
+        public static void ShowShared(GlobalAppState state)
+        {
+            if (_shared != null && !_shared.IsDisposed)
+            {
+                if (_shared.WindowState == FormWindowState.Minimized) _shared.WindowState = FormWindowState.Normal;
+                _shared.Activate();
+                _shared._entry.Focus();
+                return;
+            }
+            _shared = new TodoListWindow(state);
+            _shared.Show();
+        }
+
+        private TodoListWindow(GlobalAppState state)
         {
             _state = state;
-            _onChanged = onChanged;
 
             ThemeSpec theme = ThemeSpec.Get(_state.Settings.Theme);
             bool light = theme.IsLight;
             Color bgWin = light ? Color.FromArgb(245, 245, 248) : (theme.IsGlass ? Color.FromArgb(14, 15, 20) : theme.Fill);
-            Color bgHdr = light ? Color.FromArgb(234, 235, 240) : Color.FromArgb(Math.Min(255, bgWin.R + 8), Math.Min(255, bgWin.G + 8), Math.Min(255, bgWin.B + 10));
-            Color bgList = light ? Color.White : Color.FromArgb(Math.Min(255, bgWin.R + 12), Math.Min(255, bgWin.G + 12), Math.Min(255, bgWin.B + 16));
-            Color fgMain = light ? Color.FromArgb(16, 18, 22) : Color.FromArgb(242, 242, 246);
-            Color accentCol = _state.Settings.AccentColorArgb != 0
+            _solidBg = bgWin;
+            _fg = light ? Color.FromArgb(16, 18, 22) : Color.FromArgb(242, 242, 246);
+            _muted = light ? Color.FromArgb(105, 108, 118) : Color.FromArgb(168, 170, 180);
+            // Translucent layers over the blurred backdrop (solid fallbacks if the capture fails).
+            _tint = light ? Color.FromArgb(178, 248, 248, 250) : Color.FromArgb(150, 12, 13, 18);
+            _rowHover = light ? Color.FromArgb(22, 0, 0, 0) : Color.FromArgb(26, 255, 255, 255);
+            _field = light ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 38, 40, 48);
+            Color bgField = _field;
+            CaptureBackdrop();
+            _accent = _state.Settings.AccentColorArgb != 0
                 ? Color.FromArgb(255, Color.FromArgb(_state.Settings.AccentColorArgb))
                 : theme.Accent;
 
@@ -2503,141 +2919,168 @@ namespace OpenPixel.UI
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = bgWin;
-            ForeColor = fgMain;
-            ClientSize = new Size(368, 438);
+            ForeColor = _fg;
+            ClientSize = new Size(380, 470);
             TopMost = true;
             KeyPreview = true;
-            Padding = new Padding(1);
+            ShowInTaskbar = true;
 
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
             Paint += (_, pe) =>
             {
                 pe.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using var pen = new Pen(light ? Color.FromArgb(40, 0, 0, 0) : Color.FromArgb(48, 255, 255, 255), 1.2f);
-                pe.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                // Glass rim: a bright top edge fading down, like the island and widget cards.
+                using var rim = new LinearGradientBrush(new Rectangle(0, 0, Width, Height),
+                    light ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(70, 255, 255, 255),
+                    light ? Color.FromArgb(40, 0, 0, 0) : Color.FromArgb(18, 255, 255, 255), 90f);
+                using var pen = new Pen(rim, 1.4f);
+                using var path = RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), 11);
+                pe.Graphics.DrawPath(pen, path);
+            };
+            LocationChanged += (_, _) =>
+            {
+                Invalidate(true); // keep the glass aligned while dragging
+                // Moved past the captured margin: refresh now instead of at the next tick.
+                if (_backdrop != null && !_backdropScreen.Contains(Bounds)) ArmGlassCapture();
+            };
+
+            // Live glass: about once a second the window is briefly excluded from screen
+            // capture (WDA_EXCLUDEFROMCAPTURE) so the area behind it can be grabbed without
+            // the window itself, then made capturable again for screenshots.
+            _glassTimer.Tick += (_, _) =>
+            {
+                if (Visible && WindowState != FormWindowState.Minimized) ArmGlassCapture();
+            };
+            _glassCapture.Tick += (_, _) =>
+            {
+                _glassCapture.Stop();
+                try { CaptureAroundWindow(); }
+                finally { SetCaptureExcluded(false); }
             };
             HandleCreated += (_, _) =>
             {
                 try { Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width + 1, Height + 1, 22, 22)); } catch { }
             };
+            MouseDown += DragBar;
 
-            // Draggable theme-matched header bar with Close button
-            var header = new Panel { Left = 0, Top = 0, Width = Width, Height = 44, BackColor = bgHdr };
-            header.MouseDown += DragBar;
-            var title = new Label
-            {
-                Text = "To-Do",
-                Left = 18,
-                Top = 11,
-                Width = 220,
-                Height = 22,
-                ForeColor = fgMain,
-                Font = Rendering.UiFonts.Get(12.0f, true)
-            };
+            // Header: title, "n left · n done", close. The whole strip drags the window.
+            var title = new Label { Text = "To-Do", Left = 20, Top = 14, Width = 200, Height = 24, ForeColor = _fg, BackColor = Color.Transparent, Font = Rendering.UiFonts.Get(13.0f, true) };
             title.MouseDown += DragBar;
-            header.Controls.Add(title);
+            Controls.Add(title);
+            _count = new Label { Left = 20, Top = 38, Width = 280, Height = 18, ForeColor = _muted, BackColor = Color.Transparent, Font = Rendering.UiFonts.Get(9.0f, false) };
+            _count.MouseDown += DragBar;
+            Controls.Add(_count);
 
             var btnClose = new Button
             {
-                Text = "\u00D7",
-                Left = Width - 38,
-                Top = 8,
-                Width = 28,
-                Height = 28,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.Transparent,
-                ForeColor = fgMain,
-                Font = Rendering.UiFonts.Get(13.0f, false),
-                Cursor = Cursors.Hand
+                Text = "\u00D7", Left = ClientSize.Width - 44, Top = 12, Width = 30, Height = 30,
+                FlatStyle = FlatStyle.Flat, BackColor = Color.Transparent, ForeColor = _fg,
+                Font = Rendering.UiFonts.Get(13.0f, false), Cursor = Cursors.Hand, TabStop = false
             };
             btnClose.FlatAppearance.BorderSize = 0;
             btnClose.FlatAppearance.MouseOverBackColor = Color.FromArgb(210, 255, 69, 58);
             btnClose.Click += (_, _) => Close();
-            header.Controls.Add(btnClose);
-            Controls.Add(header);
+            Controls.Add(btnClose);
 
-            _list = new CheckedListBox
-            {
-                Left = 16,
-                Top = 56,
-                Width = 336,
-                Height = 278,
-                BackColor = bgList,
-                ForeColor = fgMain,
-                BorderStyle = BorderStyle.None,
-                CheckOnClick = true,
-                Font = Rendering.UiFonts.Get(10.5f, false)
-            };
-            _list.ItemCheck += (_, e) =>
-            {
-                if (e.Index < 0 || e.Index >= _state.TodoList.Count) return;
-                _state.TodoList[e.Index].Done = e.NewValue == CheckState.Checked;
-                ConfigManager.SaveAtomic(_state);
-                BeginInvoke(new Action(() => _onChanged?.Invoke()));
-            };
-            Controls.Add(_list);
-
+            // Entry row at the top: the first thing focused, Enter adds and keeps focus.
+            var entryBox = new Panel { Left = 18, Top = 68, Width = 262, Height = 36, BackColor = bgField, Padding = new Padding(10, 9, 10, 0) };
             _entry = new TextBox
             {
-                Left = 16,
-                Top = 346,
-                Width = 252,
-                BackColor = bgList,
-                ForeColor = fgMain,
-                BorderStyle = BorderStyle.FixedSingle,
-                Font = Rendering.UiFonts.Get(10.5f, false),
-                PlaceholderText = "Add a task..."
+                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = bgField, ForeColor = _fg,
+                Font = Rendering.UiFonts.Get(10.5f, false), PlaceholderText = "What do you need to do?", MaxLength = 200
             };
             _entry.KeyDown += (_, e) =>
             {
-                if (e.KeyCode == Keys.Enter)
-                {
-                    AddCurrent();
-                    e.SuppressKeyPress = true;
-                }
+                if (e.KeyCode == Keys.Enter) { CommitEntry(); e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Escape && _editIndex >= 0) { CancelEdit(); e.SuppressKeyPress = true; e.Handled = true; }
+                else if (e.KeyCode == Keys.Down && _list.Items.Count > 0) { _list.Focus(); if (_list.SelectedIndex < 0) _list.SelectedIndex = 0; e.SuppressKeyPress = true; }
             };
-            Controls.Add(_entry);
+            _entry.TextChanged += (_, _) => UpdateButtons();
+            entryBox.Controls.Add(_entry);
+            entryBox.Click += (_, _) => _entry.Focus();
+            entryBox.HandleCreated += (_, _) =>
+            {
+                try { entryBox.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, entryBox.Width + 1, entryBox.Height + 1, 14, 14)); } catch { }
+            };
+            Controls.Add(entryBox);
 
-            var add = new Button
+            _add = new Button
             {
-                Text = "Add",
-                Left = 276,
-                Top = 345,
-                Width = 76,
-                Height = 28,
-                BackColor = accentCol,
-                ForeColor = ThemeSpec.AdaptiveInkForBackground(accentCol),
-                FlatStyle = FlatStyle.Flat,
-                Font = Rendering.UiFonts.Get(10.0f, true),
-                Cursor = Cursors.Hand
+                Text = "Add", Left = 288, Top = 68, Width = 74, Height = 36,
+                BackColor = _accent, ForeColor = ThemeSpec.AdaptiveInkForBackground(_accent),
+                FlatStyle = FlatStyle.Flat, Font = Rendering.UiFonts.Get(10.0f, true), Cursor = Cursors.Hand
             };
-            add.FlatAppearance.BorderSize = 0;
-            add.Click += (_, _) => AddCurrent();
-            Controls.Add(add);
+            _add.FlatAppearance.BorderSize = 0;
+            _add.Click += (_, _) => CommitEntry();
+            _add.HandleCreated += (_, _) =>
+            {
+                try { _add.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, _add.Width + 1, _add.Height + 1, 14, 14)); } catch { }
+            };
+            Controls.Add(_add);
 
-            var remove = new Button
+            _list = new GlassListBox
             {
-                Text = "Remove selected",
-                Left = 16,
-                Top = 388,
-                Width = 152,
-                Height = 30,
-                BackColor = bgHdr,
-                ForeColor = fgMain,
-                FlatStyle = FlatStyle.Flat,
-                Font = Rendering.UiFonts.Get(9.5f, false),
-                Cursor = Cursors.Hand
+                Left = 12, Top = 116, Width = 356, Height = 300,
+                BackColor = bgWin, ForeColor = _fg, PaintBackdrop = PaintBackdrop, BorderStyle = BorderStyle.None,
+                DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = RowH, IntegralHeight = false,
+                Font = Rendering.UiFonts.Get(10.5f, false)
             };
-            remove.FlatAppearance.BorderSize = 0;
-            remove.Click += (_, _) =>
+            _list.DrawItem += DrawRow;
+            _list.MouseMove += (_, e) => SetHover(_list.IndexFromPoint(e.Location));
+            _list.MouseLeave += (_, _) => SetHover(-1);
+            _list.MouseClick += OnListClick;
+            _list.MouseDoubleClick += (_, e) =>
             {
-                int i = _list.SelectedIndex;
-                if (i < 0 || i >= _state.TodoList.Count) return;
-                _state.TodoList.RemoveAt(i);
-                ConfigManager.SaveAtomic(_state);
-                RefreshList();
-                _onChanged?.Invoke();
+                int i = _list.IndexFromPoint(e.Location);
+                if (i >= 0 && e.X > CheckX + 14 && e.X < _list.ClientSize.Width - DeleteW) BeginEdit(i);
             };
-            Controls.Add(remove);
+            _list.KeyDown += OnListKey;
+            Controls.Add(_list);
+
+            _empty = new Label
+            {
+                Text = "Nothing to do yet.\nType a task above and press Enter.",
+                Left = 12, Top = 200, Width = 356, Height = 44, TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = _muted, Font = Rendering.UiFonts.Get(10.0f, false), BackColor = Color.Transparent
+            };
+            Controls.Add(_empty);
+            _empty.BringToFront();
+
+            // Footer: clear finished tasks + keyboard hint
+            _clearDone = new Button
+            {
+                Left = 18, Top = 428, Width = 150, Height = 28,
+                BackColor = Color.Transparent, ForeColor = _muted, FlatStyle = FlatStyle.Flat,
+                Font = Rendering.UiFonts.Get(9.2f, false), Cursor = Cursors.Hand, TextAlign = ContentAlignment.MiddleLeft, TabStop = false
+            };
+            _clearDone.FlatAppearance.BorderSize = 0;
+            _clearDone.FlatAppearance.MouseOverBackColor = _rowHover;
+            _clearDone.FlatAppearance.MouseDownBackColor = _rowHover;
+            _clearDone.Click += (_, _) => Mutate(list => list.RemoveAll(t => t.Done));
+            Controls.Add(_clearDone);
+            var hint = new Label
+            {
+                Text = "Double-click to edit · Del removes",
+                Left = 160, Top = 434, Width = 204, Height = 18, TextAlign = ContentAlignment.MiddleRight,
+                ForeColor = _muted, BackColor = Color.Transparent, Font = Rendering.UiFonts.Get(8.2f, false)
+            };
+            Controls.Add(hint);
+
+            Shown += (_, _) =>
+            {
+                _glassTimer.Start();
+                try { Rendering.Win32Layered.SetForegroundWindow(Handle); } catch { }
+                Activate();
+                _entry.Focus();
+            };
+            FormClosed += (_, _) =>
+            {
+                if (_shared == this) _shared = null;
+                _glassTimer.Dispose();
+                _glassCapture.Dispose();
+                _backdrop?.Dispose();
+                _backdrop = null;
+            };
 
             RefreshList();
         }
@@ -2649,33 +3092,403 @@ namespace OpenPixel.UI
             SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
         }
 
-        private void AddCurrent()
+        // Every change goes through here: lock, persist, repaint the list and every to-do surface.
+        private void Mutate(Action<List<TodoItem>> change)
         {
-            string text = _entry.Text?.Trim() ?? "";
-            if (text.Length == 0) return;
-            _state.TodoList.Add(new TodoItem { Text = text });
-            _entry.Clear();
-            ConfigManager.SaveAtomic(_state);
+            lock (_state.SyncRoot) change(_state.TodoList);
+            ConfigManager.FlushPersistentCollectionsIfChanged(_state);
             RefreshList();
-            _onChanged?.Invoke();
+            foreach (DesktopWidgetForm w in AuxiliaryWindows.ActiveWidgets)
+                if (!w.IsDisposed && w.WidgetType == WidgetType.TodoList) w.RenderNow();
+            WindowsSystemHooks.RequestUiWake();
+        }
+
+        private void CommitEntry()
+        {
+            string text = (_entry.Text ?? "").Trim();
+            if (text.Length == 0) return;
+            int edit = _editIndex;
+            if (edit >= 0)
+                Mutate(list => { if (edit < list.Count) list[edit].Text = text; });
+            else
+                Mutate(list => list.Add(new TodoItem { Text = text }));
+            if (edit < 0 && _list.Items.Count > 0) _list.TopIndex = _list.Items.Count - 1; // show the new task
+            CancelEdit();
+            _entry.Focus();
+        }
+
+        private void BeginEdit(int index)
+        {
+            if (index < 0 || index >= _list.Items.Count) return;
+            _editIndex = index;
+            _entry.Text = ((TodoItem)_list.Items[index]).Text;
+            _entry.SelectAll();
+            _entry.Focus();
+            UpdateButtons();
+            _list.Invalidate();
+        }
+
+        private void CancelEdit()
+        {
+            _editIndex = -1;
+            _entry.Clear();
+            UpdateButtons();
+            _list.Invalidate();
+        }
+
+        private void Toggle(int i) => Mutate(list => { if (i >= 0 && i < list.Count) list[i].Done = !list[i].Done; });
+
+        private void Remove(int i)
+        {
+            if (i == _editIndex) CancelEdit();
+            Mutate(list => { if (i >= 0 && i < list.Count) list.RemoveAt(i); });
+        }
+
+        private void OnListClick(object sender, MouseEventArgs e)
+        {
+            int i = _list.IndexFromPoint(e.Location);
+            if (i < 0 || i >= _list.Items.Count) return;
+            if (e.X >= _list.ClientSize.Width - DeleteW) Remove(i);
+            else if (e.X <= CheckX + 14) Toggle(i);
+        }
+
+        private void OnListKey(object sender, KeyEventArgs e)
+        {
+            int i = _list.SelectedIndex;
+            if (e.KeyCode == Keys.Space && i >= 0) { Toggle(i); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Delete && i >= 0)
+            {
+                Remove(i);
+                if (_list.Items.Count > 0) _list.SelectedIndex = Math.Min(i, _list.Items.Count - 1);
+                e.SuppressKeyPress = true;
+            }
+            else if ((e.KeyCode == Keys.Enter || e.KeyCode == Keys.F2) && i >= 0) { BeginEdit(i); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Up && i <= 0) { _entry.Focus(); e.SuppressKeyPress = true; }
+        }
+
+        private void SetHover(int i)
+        {
+            if (i == _hoverIndex) return;
+            int old = _hoverIndex;
+            _hoverIndex = i;
+            if (old >= 0 && old < _list.Items.Count) _list.Invalidate(_list.GetItemRectangle(old));
+            if (i >= 0 && i < _list.Items.Count) _list.Invalidate(_list.GetItemRectangle(i));
+            _list.Cursor = i >= 0 ? Cursors.Hand : Cursors.Default;
+        }
+
+        private void DrawRow(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= _list.Items.Count) return;
+            var item = (TodoItem)_list.Items[e.Index];
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle b = e.Bounds;
+            bool hover = e.Index == _hoverIndex;
+            bool selected = (e.State & DrawItemState.Selected) != 0 && _list.Focused;
+            bool editing = e.Index == _editIndex;
+
+            PaintBackdrop(g, _list, b);
+            if (hover || selected || editing)
+            {
+                var row = new Rectangle(b.X + 4, b.Y + 2, b.Width - 8, b.Height - 4);
+                using var path = RoundRect(row, 9);
+                using var fill = new SolidBrush(editing ? Color.FromArgb(46, _accent) : _rowHover);
+                g.FillPath(fill, path);
+            }
+
+            // Circle check
+            float cx = b.X + CheckX + 6, cy = b.Y + b.Height / 2f, r = 8.5f;
+            if (item.Done)
+            {
+                using var fill = new SolidBrush(_accent);
+                g.FillEllipse(fill, cx - r, cy - r, r * 2, r * 2);
+                using var tick = new Pen(ThemeSpec.AdaptiveInkForBackground(_accent), 1.9f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                g.DrawLines(tick, new[] { new PointF(cx - 3.8f, cy + 0.2f), new PointF(cx - 1.0f, cy + 3.0f), new PointF(cx + 4.0f, cy - 2.8f) });
+            }
+            else
+            {
+                using var ring = new Pen(hover ? _accent : _muted, 1.6f);
+                g.DrawEllipse(ring, cx - r, cy - r, r * 2, r * 2);
+            }
+
+            // Text: muted and struck through when done
+            int textX = b.X + CheckX + 24;
+            int textW = b.Width - (textX - b.X) - DeleteW - 4;
+            using (var font = item.Done ? new Font(_list.Font, FontStyle.Strikeout) : (Font)_list.Font.Clone())
+            {
+                TextRenderer.DrawText(g, item.Text, font, new Rectangle(textX, b.Y, textW, b.Height),
+                    item.Done ? _muted : _fg, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+
+            // Delete ×, only on the hovered or selected row
+            if (hover || selected)
+            {
+                float dx = b.Right - DeleteW / 2f - 4, dy = cy, s = 4.2f;
+                using var pen = new Pen(_muted, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(pen, dx - s, dy - s, dx + s, dy + s);
+                g.DrawLine(pen, dx - s, dy + s, dx + s, dy - s);
+            }
+        }
+
+        private static GraphicsPath RoundRect(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private void UpdateButtons()
+        {
+            bool hasText = !string.IsNullOrWhiteSpace(_entry.Text);
+            _add.Text = _editIndex >= 0 ? "Save" : "Add";
+            // Never Enabled=false: a disabled flat button greys its label out until it
+            // is unreadable. An empty entry just dims the button; clicking it does nothing.
+            Color ink = ThemeSpec.AdaptiveInkForBackground(_accent);
+            _add.BackColor = hasText ? _accent : Blend(_accent, _field, 0.35f);
+            _add.ForeColor = hasText ? ink : Blend(ink, _field, 0.45f);
+            _add.Cursor = hasText ? Cursors.Hand : Cursors.Default;
         }
 
         private void RefreshList()
         {
+            int top = _list.TopIndex, sel = _list.SelectedIndex;
+            int left = 0, done = 0;
             _list.BeginUpdate();
             _list.Items.Clear();
             lock (_state.SyncRoot)
             {
                 foreach (TodoItem item in _state.TodoList)
-                    _list.Items.Add(item.Text, item.Done);
+                {
+                    _list.Items.Add(item);
+                    if (item.Done) done++; else left++;
+                }
+            }
+            if (_list.Items.Count > 0)
+            {
+                _list.TopIndex = Math.Min(top, _list.Items.Count - 1);
+                if (sel >= 0) _list.SelectedIndex = Math.Min(sel, _list.Items.Count - 1);
             }
             _list.EndUpdate();
+            if (_editIndex >= _list.Items.Count) _editIndex = -1;
+
+            _count.Text = _list.Items.Count == 0 ? "No tasks"
+                : done == 0 ? $"{left} to do"
+                : left == 0 ? "All done"
+                : $"{left} to do · {done} done";
+            _empty.Visible = _list.Items.Count == 0;
+            _clearDone.Visible = done > 0;
+            _clearDone.Text = $"Clear completed ({done})";
+            UpdateButtons();
         }
 
-        protected override void OnKeyDown(KeyEventArgs e)
+        private static Color Blend(Color a, Color b, float t) => Color.FromArgb(255,
+            (int)(a.R * t + b.R * (1 - t)), (int)(a.G * t + b.G * (1 - t)), (int)(a.B * t + b.B * (1 - t)));
+
+        private void CaptureBackdrop()
         {
-            base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Escape) Close();
+            try
+            {
+                Rectangle vs = SystemInformation.VirtualScreen;
+                if (vs.Width < 16 || vs.Height < 16) return;
+                using var raw = new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppRgb);
+                using (var g = Graphics.FromImage(raw))
+                    g.CopyFromScreen(vs.Location, Point.Empty, vs.Size);
+
+                // Downscale twice (high quality), then a box blur on the small image;
+                // the bilinear stretch on paint finishes the frosted look.
+                int sw = Math.Max(8, vs.Width / BlurScale), sh = Math.Max(8, vs.Height / BlurScale);
+                var small = new Bitmap(sw, sh, PixelFormat.Format32bppRgb);
+                using (var g = Graphics.FromImage(small))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(raw, new Rectangle(0, 0, sw, sh));
+                }
+                BoxBlur(small, 3);
+                BoxBlur(small, 3);
+                _backdrop = small;
+                _backdropScreen = vs;
+            }
+            catch
+            {
+                _backdrop?.Dispose();
+                _backdrop = null;
+            }
+        }
+
+        private void ArmGlassCapture()
+        {
+            if (_glassCapture.Enabled || !IsHandleCreated) return;
+            SetCaptureExcluded(true);
+            _glassCapture.Start(); // give DWM a couple of frames to apply the exclusion
+        }
+
+        private void SetCaptureExcluded(bool excluded)
+        {
+            if (!IsHandleCreated) return;
+            bool keepHidden = _state.Settings.HideFromScreenshots;
+            try
+            {
+                Rendering.Win32Layered.SetWindowDisplayAffinity(Handle,
+                    excluded || keepHidden ? Rendering.Win32Layered.WDA_EXCLUDEFROMCAPTURE : Rendering.Win32Layered.WDA_NONE);
+            }
+            catch { }
+        }
+
+        private void CaptureAroundWindow()
+        {
+            Rectangle area = Rectangle.Intersect(Rectangle.Inflate(Bounds, GlassMargin, GlassMargin), SystemInformation.VirtualScreen);
+            if (area.Width < 16 || area.Height < 16) return;
+            try
+            {
+                Bitmap small;
+                using (var raw = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb))
+                {
+                    using (var g = Graphics.FromImage(raw))
+                        g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+                    small = new Bitmap(Math.Max(8, area.Width / BlurScale), Math.Max(8, area.Height / BlurScale), PixelFormat.Format32bppRgb);
+                    using var gs = Graphics.FromImage(small);
+                    gs.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    gs.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    gs.DrawImage(raw, new Rectangle(0, 0, small.Width, small.Height));
+                }
+                BoxBlur(small, 3);
+                BoxBlur(small, 3);
+
+                // Repaint only when what is behind actually changed, so a still desktop costs nothing.
+                long hash = HashBitmap(small) ^ ((long)area.X << 32) ^ ((long)area.Y << 16) ^ area.Width;
+                if (hash == _backdropHash && _backdrop != null) { small.Dispose(); return; }
+                _backdropHash = hash;
+                Bitmap old = _backdrop;
+                _backdrop = small;
+                _backdropScreen = area;
+                old?.Dispose();
+                Invalidate(true);
+            }
+            catch { }
+        }
+
+        private static long HashBitmap(Bitmap bmp)
+        {
+            var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                byte[] buf = new byte[data.Stride * bmp.Height];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                long h = unchecked((long)1469598103934665603);
+                // Ignore the low bits so blur noise and dithering do not count as a change.
+                for (int i = 0; i < buf.Length; ++i) h = unchecked((h ^ (buf[i] >> 3)) * 1099511628211);
+                return h;
+            }
+            finally { bmp.UnlockBits(data); }
+        }
+
+        private static void BoxBlur(Bitmap bmp, int radius)
+        {
+            var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppRgb);
+            try
+            {
+                int w = bmp.Width, h = bmp.Height, stride = data.Stride;
+                byte[] src = new byte[stride * h];
+                byte[] tmp = new byte[src.Length];
+                Marshal.Copy(data.Scan0, src, 0, src.Length);
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    bool horizontal = pass == 0;
+                    byte[] from = horizontal ? src : tmp, to = horizontal ? tmp : src;
+                    int lines = horizontal ? h : w, len = horizontal ? w : h;
+                    for (int line = 0; line < lines; ++line)
+                    {
+                        for (int c = 0; c < 3; ++c)
+                        {
+                            for (int i = 0; i < len; ++i)
+                            {
+                                int sum = 0, n = 0;
+                                for (int k = -radius; k <= radius; ++k)
+                                {
+                                    int j = Math.Clamp(i + k, 0, len - 1);
+                                    int idx = horizontal ? line * stride + j * 4 + c : j * stride + line * 4 + c;
+                                    sum += from[idx];
+                                    n++;
+                                }
+                                int o = horizontal ? line * stride + i * 4 + c : i * stride + line * 4 + c;
+                                to[o] = (byte)(sum / n);
+                            }
+                        }
+                    }
+                }
+                Marshal.Copy(src, 0, data.Scan0, src.Length);
+            }
+            finally { bmp.UnlockBits(data); }
+        }
+
+        // Paints the glass behind `rect` (in `ctl`'s client coordinates): the blurred
+        // screen slice that sits under it, then the theme tint.
+        private void PaintBackdrop(Graphics g, Control ctl, Rectangle rect)
+        {
+            if (_backdrop == null)
+            {
+                using var solid = new SolidBrush(_solidBg);
+                g.FillRectangle(solid, rect);
+                return;
+            }
+            Point screen = ctl.PointToScreen(rect.Location);
+            var src = new RectangleF(
+                (screen.X - _backdropScreen.X) / (float)BlurScale,
+                (screen.Y - _backdropScreen.Y) / (float)BlurScale,
+                rect.Width / (float)BlurScale,
+                rect.Height / (float)BlurScale);
+            var state = g.Save();
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImage(_backdrop, rect, src, GraphicsUnit.Pixel);
+            g.CompositingMode = CompositingMode.SourceOver;
+            using (var tint = new SolidBrush(_tint)) g.FillRectangle(tint, rect);
+            g.Restore(state);
+        }
+
+        private void PaintBackdrop(Graphics g, Rectangle clientRect) => PaintBackdrop(g, _list, clientRect);
+
+        protected override void OnPaintBackground(PaintEventArgs e) => PaintBackdrop(e.Graphics, this, ClientRectangle);
+
+        // Owner-drawn list that erases with the glass instead of a flat colour, and
+        // repaints fully on scroll because the glass is fixed to the screen, not the rows.
+        private sealed class GlassListBox : ListBox
+        {
+            public Action<Graphics, Rectangle> PaintBackdrop;
+
+            protected override void WndProc(ref Message m)
+            {
+                const int WM_ERASEBKGND = 0x0014, WM_VSCROLL = 0x0115, WM_MOUSEWHEEL = 0x020A;
+                if (m.Msg == WM_ERASEBKGND && PaintBackdrop != null)
+                {
+                    using (var g = Graphics.FromHdc(m.WParam)) PaintBackdrop(g, ClientRectangle);
+                    m.Result = (IntPtr)1;
+                    return;
+                }
+                base.WndProc(ref m);
+                if (m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL) Invalidate();
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            // Esc leaves edit mode first, then closes the window.
+            if (keyData == Keys.Escape)
+            {
+                if (_editIndex >= 0) CancelEdit();
+                else Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
     }
 
@@ -2869,6 +3682,7 @@ namespace OpenPixel.UI
                 h += 10;          // divider
                 h += 7 * 26;      // 7 visibility toggles
                 h += 32;          // letter spacing stepper
+                h += 78;          // day font picker
             }
             if (_widget.WidgetType == WidgetType.TodoList)
             {
@@ -3026,6 +3840,9 @@ namespace OpenPixel.UI
                 WidgetType.Countdown => "Countdown",
                 WidgetType.DailyQuote => "Daily Quote",
                 WidgetType.OnlineFriends => "Online Friends",
+                WidgetType.GitHubGraph => "GitHub Graph",
+                WidgetType.AiUsage => "AI Usage",
+                WidgetType.GlowLyrics => "Glow Lyrics",
                 WidgetType.CustomTile => "Custom Tile",
                 _ => _widget.WidgetType.ToString()
             };
@@ -3202,6 +4019,31 @@ namespace OpenPixel.UI
                     _widget.RenderNow();
                 });
                 y += 32.0f;
+
+                // Day font picker: two rows of four chips
+                _renderer.DrawTextStr("Day font", new RectangleF(padX + 8.0f, y, innerW - 16.0f, 20.0f), 9.6f, false, muted);
+                y += 22.0f;
+                const int perRow = 4;
+                const float chipGap = 4.0f;
+                float chipW = (innerW - chipGap * (perRow - 1)) / perRow;
+                string[] fonts = UiFonts.DisplayFontNames;
+                for (int fi = 0; fi < fonts.Length; ++fi)
+                {
+                    var chip = new RectangleF(padX + (fi % perRow) * (chipW + chipGap), y + (fi / perRow) * 26.0f, chipW, 22.0f);
+                    bool sel = s.DayClockFont == fi;
+                    bool hov = _renderer.IsHovered(chip, _hoverX, _hoverY);
+                    _renderer.FillRoundedRect(chip, 8.0f, sel ? Color.FromArgb(62, accent.R, accent.G, accent.B) : (hov ? hoverBg : chipBg));
+                    if (sel) _renderer.DrawRoundedRect(chip, 8.0f, Color.FromArgb(165, accent.R, accent.G, accent.B), 1.0f);
+                    _renderer.DrawTextStr(fonts[fi], chip, 8.4f, sel, sel ? ink : muted, hAlign: StringAlignment.Center);
+                    int pick = fi;
+                    _renderer.AddHitRegion($"dc-font-{fi}", chip, () =>
+                    {
+                        s.DayClockFont = pick;
+                        ConfigManager.SaveAtomic(_state);
+                        _widget.RenderNow();
+                    });
+                }
+                y += 56.0f;
             }
 
             if (_widget.WidgetType == WidgetType.TodoList)

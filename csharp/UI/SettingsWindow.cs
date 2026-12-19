@@ -2855,9 +2855,11 @@ namespace OpenPixel.UI
                             if (string.IsNullOrWhiteSpace(statusLine))
                             {
                                 if (AutoUpdater.IsBusy) statusLine = "Working\u2026";
-                                else if (string.IsNullOrEmpty(latestTag)) statusLine = string.IsNullOrEmpty(AutoUpdater.LastError)
-                                    ? "Reading releases\u2026"
-                                    : AutoUpdater.LastError;
+                                else if (string.IsNullOrEmpty(latestTag)) statusLine = !string.IsNullOrEmpty(AutoUpdater.LastError)
+                                    ? AutoUpdater.LastError
+                                    : AutoUpdater.ReleasesChecked
+                                        ? $"No releases published on {AutoUpdater.Repository} yet. Nothing installs by itself."
+                                        : "Reading releases\u2026";
                                 else if (AutoUpdater.IsNewerVersion(latestTag, AutoUpdater.CurrentVersion)) statusLine = latestTag + " is available to download.";
                                 else if (s.AutoUpdateEnabled) statusLine = "You are on the newest release. Auto-update is on.";
                                 else statusLine = "You are on the newest release. Nothing installs by itself.";
@@ -3521,6 +3523,7 @@ namespace OpenPixel.UI
                 ("vinylplayer",  "Vinyl player",   "Spinning vinyl disc with album label and glass playback controls.", WidgetType.VinylPlayer),
                 ("albumcard",    "Album cover",    "Square full-bleed album artwork card with bottom playback scrim.", WidgetType.AlbumCard),
                 ("lyricscard",   "Live lyrics",    "Translucent floating synced lyrics card with track header & progress bar.", WidgetType.LyricsCard),
+                ("glowlyrics",   "Glow lyrics",    "Just the synced lyrics, glowing white on your wallpaper. No card or background.", WidgetType.GlowLyrics),
                 ("nowplaying",   "Now Playing",    "Album art, song name, artist and play/pause matching your theme or song gradient.", WidgetType.NowPlaying),
                 ("analogclock", "Analog clock",  "Smooth sweeping analog clock with live moving hands.", WidgetType.AnalogClock),
                 ("flipclock",   "Flip clock",    "Retro split-flap digital clock cards with live seconds.", WidgetType.FlipClock),
@@ -3528,6 +3531,10 @@ namespace OpenPixel.UI
                 ("countdown",   "Countdown",     "Live countdown to your next reminder or milestone.", WidgetType.Countdown),
                 ("quote",       "Daily quote",   "Minimal aesthetic quote card — click to cycle.", WidgetType.DailyQuote),
                 ("friends",     "Online friends","Live online friends across Discord, Xbox, and Steam.", WidgetType.OnlineFriends),
+                ("github",      "GitHub",        "Your contribution graph, totals and streaks for the year.", WidgetType.GitHubGraph),
+                ("aiusage",     "AI usage",      "Claude session and weekly limits left, plus tokens used today and this week.", WidgetType.AiUsage),
+                ("duet",        "Claude Duet",   "Open Claude Duet from the island: briefs, tasks and drafts waiting for review.", null),
+                ("claudecode",  "Claude Code",   "Your Claude Code sessions on Windows and WSL: working, done or ready.", null),
                 ("stocks",      "Stocks",       "Price, day change and a trend line, with high and low alerts.", WidgetType.StockPrices),
                 ("calendar",   "Today",        "The date and current week.",                       WidgetType.Calendar),
                 ("focus",      "Focus timer",  "A Pomodoro timer you start on the island.",        WidgetType.FocusTimer),
