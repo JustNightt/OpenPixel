@@ -20,7 +20,7 @@ namespace OpenPixel.Services
     {
         private static readonly object Gate = new();
         private static readonly Dictionary<string, TaskCompletionSource<JsonElement>> Pending = new();
-        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        private static readonly HttpClient Http = ResilientHttp.Create(TimeSpan.FromSeconds(20));
         private static NamedPipeClientStream _pipe;
         private static Stream _stream;
         private static CancellationTokenSource _cts;
@@ -485,38 +485,38 @@ namespace OpenPixel.Services
             string cached = TokenOverrideForTest ?? CredentialStore.Read(FeatureCredentialTargets.DiscordToken);
             if (!string.IsNullOrWhiteSpace(cached))
             {
+                // Only an explicit rejection from Discord means the token is bad. A
+                // timeout or dropped pipe propagates so the supervisor retries with
+                // the saved token instead of throwing away a working login.
                 try
                 {
                     await RequestAsync("AUTHENTICATE", new { access_token = cached }, 12000).ConfigureAwait(false);
                     return;
                 }
-                catch
+                catch (DiscordRpcException) { }
+
+                // Try refreshing via saved refresh_token before ever asking user to re-authorize.
+                // A network failure here also propagates (keeping the tokens for the next retry).
+                string secretForRefresh = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret);
+                string refreshToken = CredentialStore.Read(FeatureCredentialTargets.DiscordRefreshToken);
+                if (!string.IsNullOrWhiteSpace(secretForRefresh) && !string.IsNullOrWhiteSpace(refreshToken))
                 {
-                    // Try refreshing via saved refresh_token before ever asking user to re-authorize
-                    string secretForRefresh = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret);
-                    string refreshToken = CredentialStore.Read(FeatureCredentialTargets.DiscordRefreshToken);
-                    if (!string.IsNullOrWhiteSpace(secretForRefresh) && !string.IsNullOrWhiteSpace(refreshToken))
+                    var refreshed = await RefreshAccessTokenAsync(state.Settings.DiscordClientId, secretForRefresh, refreshToken).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(refreshed.AccessToken))
                     {
-                        var refreshed = await RefreshAccessTokenAsync(state.Settings.DiscordClientId, secretForRefresh, refreshToken).ConfigureAwait(false);
-                        if (!string.IsNullOrWhiteSpace(refreshed.AccessToken))
+                        // Discord rotates the refresh token, so keep the new pair before anything else can fail.
+                        if (TokenOverrideForTest == null)
                         {
-                            try
-                            {
-                                await RequestAsync("AUTHENTICATE", new { access_token = refreshed.AccessToken }, 12000).ConfigureAwait(false);
-                                if (TokenOverrideForTest == null)
-                                {
-                                    CredentialStore.Save(FeatureCredentialTargets.DiscordToken, refreshed.AccessToken);
-                                    if (!string.IsNullOrWhiteSpace(refreshed.RefreshToken))
-                                        CredentialStore.Save(FeatureCredentialTargets.DiscordRefreshToken, refreshed.RefreshToken);
-                                }
-                                return;
-                            }
-                            catch { }
+                            CredentialStore.Save(FeatureCredentialTargets.DiscordToken, refreshed.AccessToken);
+                            if (!string.IsNullOrWhiteSpace(refreshed.RefreshToken))
+                                CredentialStore.Save(FeatureCredentialTargets.DiscordRefreshToken, refreshed.RefreshToken);
                         }
+                        await RequestAsync("AUTHENTICATE", new { access_token = refreshed.AccessToken }, 12000).ConfigureAwait(false);
+                        return;
                     }
-                    if (TokenOverrideForTest == null)
-                        CredentialStore.Delete(FeatureCredentialTargets.DiscordToken);
                 }
+                if (TokenOverrideForTest == null)
+                    CredentialStore.Delete(FeatureCredentialTargets.DiscordToken);
             }
 
             if (!allowInteractiveAuth)
@@ -567,45 +567,43 @@ namespace OpenPixel.Services
         {
             try
             {
-                using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+                return await PostTokenAsync(new Dictionary<string, string>
                 {
                     ["client_id"] = clientId,
                     ["client_secret"] = secret,
                     ["grant_type"] = "authorization_code",
                     ["code"] = code,
                     ["redirect_uri"] = "http://localhost"
-                });
-                using HttpResponseMessage response = await Http.PostAsync("https://discord.com/api/oauth2/token", content).ConfigureAwait(false);
-                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) return ("", "");
-                using JsonDocument doc = JsonDocument.Parse(body);
-                string at = doc.RootElement.TryGetProperty("access_token", out JsonElement token) ? token.GetString() ?? "" : "";
-                string rt = doc.RootElement.TryGetProperty("refresh_token", out JsonElement rtok) ? rtok.GetString() ?? "" : "";
-                return (at, rt);
+                }).ConfigureAwait(false);
             }
             catch { return ("", ""); }
         }
 
-        private static async Task<(string AccessToken, string RefreshToken)> RefreshAccessTokenAsync(string clientId, string secret, string refreshToken)
-        {
-            try
+        // Network failures propagate: the caller must not treat them as a rejected refresh token.
+        private static Task<(string AccessToken, string RefreshToken)> RefreshAccessTokenAsync(string clientId, string secret, string refreshToken) =>
+            PostTokenAsync(new Dictionary<string, string>
             {
-                using var content = new FormUrlEncodedContent(new Dictionary<string, string>
-                {
-                    ["client_id"] = clientId,
-                    ["client_secret"] = secret,
-                    ["grant_type"] = "refresh_token",
-                    ["refresh_token"] = refreshToken
-                });
-                using HttpResponseMessage response = await Http.PostAsync("https://discord.com/api/oauth2/token", content).ConfigureAwait(false);
-                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) return ("", "");
-                using JsonDocument doc = JsonDocument.Parse(body);
-                string at = doc.RootElement.TryGetProperty("access_token", out JsonElement token) ? token.GetString() ?? "" : "";
-                string rt = doc.RootElement.TryGetProperty("refresh_token", out JsonElement rtok) ? rtok.GetString() ?? "" : "";
-                return (at, rt);
-            }
-            catch { return ("", ""); }
+                ["client_id"] = clientId,
+                ["client_secret"] = secret,
+                ["grant_type"] = "refresh_token",
+                ["refresh_token"] = refreshToken
+            });
+
+        // Empty result = Discord rejected the request (4xx). Network errors and 5xx throw.
+        private static async Task<(string AccessToken, string RefreshToken)> PostTokenAsync(Dictionary<string, string> form)
+        {
+            using HttpResponseMessage response = await ResilientHttp.SendAsync(Http, () => new HttpRequestMessage(HttpMethod.Post, "https://discord.com/api/oauth2/token")
+            {
+                Content = new FormUrlEncodedContent(form)
+            }).ConfigureAwait(false);
+            if ((int)response.StatusCode >= 500)
+                throw new HttpRequestException("Discord token server returned HTTP " + (int)response.StatusCode + ".");
+            if (!response.IsSuccessStatusCode) return ("", "");
+            string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using JsonDocument doc = JsonDocument.Parse(body);
+            string at = doc.RootElement.TryGetProperty("access_token", out JsonElement token) ? token.GetString() ?? "" : "";
+            string rt = doc.RootElement.TryGetProperty("refresh_token", out JsonElement rtok) ? rtok.GetString() ?? "" : "";
+            return (at, rt);
         }
 
         private static async Task PollVoiceAsync(GlobalAppState state, CancellationToken token)
@@ -945,7 +943,7 @@ namespace OpenPixel.Services
                         {
                             if (root.TryGetProperty("evt", out JsonElement evt) && evt.ValueKind == JsonValueKind.String &&
                                 evt.GetString() == "ERROR")
-                                tcs.TrySetException(new InvalidOperationException(ReadErrorMessage(root)));
+                                tcs.TrySetException(new DiscordRpcException(ReadErrorMessage(root)));
                             else
                                 tcs.TrySetResult(root);
                             continue;
@@ -1108,7 +1106,14 @@ namespace OpenPixel.Services
         private static string Friendly(Exception ex)
         {
             if (ex is IOException) return "Discord closed the connection. Reconnecting automatically…";
+            if (ResilientHttp.IsTransient(ex)) return ResilientHttp.Describe(ex, "Discord");
             return ex.Message;
         }
+    }
+
+    // Discord answered the request with an ERROR event, as opposed to a timeout or a dropped pipe.
+    internal sealed class DiscordRpcException : InvalidOperationException
+    {
+        public DiscordRpcException(string message) : base(message) { }
     }
 }
