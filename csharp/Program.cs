@@ -118,6 +118,7 @@ namespace OpenPixel
         // in the queue behind it. Pointer handlers only change state and ask for
         // one frame; the paint runs after every queued click has been handled.
         private bool _inPointerHandler = false;
+        private bool _paintAfterPointer = false;
         private bool _islandFrameScheduled = false;
         private long _lastPeakPollMs = 0;
         // A still open island must not repaint at 60 Hz because some invisible
@@ -155,6 +156,14 @@ namespace OpenPixel
         private static void NoteUserInput() => _lastUserInputMs = Environment.TickCount64;
         private float _cachedAudioPeak = 0.0f;
         private float _cachedMicPeak = 0.0f;
+
+        private void EndPointerHandler(bool alwaysPaint)
+        {
+            _inPointerHandler = false;
+            bool paint = alwaysPaint || _paintAfterPointer;
+            _paintAfterPointer = false;
+            if (paint) ScheduleIslandFrame();
+        }
 
         private void ScheduleIslandFrame()
         {
@@ -1692,10 +1701,14 @@ int wantedInterval = needsHighHz
                 return;
             }
             if (!Visible) Show();
-            // A click or move may not paint inline; see _inPointerHandler.
+            // A click or move may not paint inline; see _inPointerHandler. Paint once
+            // the handler returns instead of rescheduling from here: a handler that
+            // opens a modal dialog keeps _inPointerHandler set while the dialog's
+            // message loop runs these frames, and a frame that reschedules itself
+            // floods the queue so the dialog never gets input ("Not Responding").
             if (_inPointerHandler)
             {
-                ScheduleIslandFrame();
+                _paintAfterPointer = true;
                 return;
             }
             // Never re-enter the layered surface mid-frame: a click/slider handler that
@@ -1997,7 +2010,7 @@ int wantedInterval = needsHighHz
             MouseMoveMsgs++;
             _inPointerHandler = true;
             try { HandlePointerMove(e); }
-            finally { _inPointerHandler = false; }
+            finally { EndPointerHandler(alwaysPaint: false); }
         }
 
         private void HandlePointerMove(MouseEventArgs e)
@@ -2321,7 +2334,7 @@ int wantedInterval = needsHighHz
             MouseDownMsgs++;
             _inPointerHandler = true;
             try { HandlePointerDown(e); }
-            finally { _inPointerHandler = false; ScheduleIslandFrame(); }
+            finally { EndPointerHandler(alwaysPaint: true); }
         }
 
         private void HandlePointerDown(MouseEventArgs e)
@@ -2439,7 +2452,7 @@ int wantedInterval = needsHighHz
         {
             _inPointerHandler = true;
             try { HandlePointerWheel(e); }
-            finally { _inPointerHandler = false; ScheduleIslandFrame(); }
+            finally { EndPointerHandler(alwaysPaint: true); }
         }
 
         private void HandlePointerWheel(MouseEventArgs e)
@@ -2560,7 +2573,7 @@ int wantedInterval = needsHighHz
         {
             _inPointerHandler = true;
             try { HandlePointerUp(e); }
-            finally { _inPointerHandler = false; ScheduleIslandFrame(); }
+            finally { EndPointerHandler(alwaysPaint: true); }
         }
 
         private void HandlePointerUp(MouseEventArgs e)

@@ -33,7 +33,7 @@ namespace OpenPixel.Services
 
         private static HttpClient CreateClient()
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
+            var client = ResilientHttp.Create(TimeSpan.FromSeconds(25));
             client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "OpenPixel/" + AutoUpdater.CurrentVersion);
             client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml");
             return client;
@@ -75,7 +75,11 @@ namespace OpenPixel.Services
                 state.GitHub.RepoPage = 0;
             }
             long now = ConfigManager.GetTickMs();
-            if (!_fetchingRepos && (force || state.GitHub.ReposFetchedMs == 0 || now - state.GitHub.ReposFetchedMs >= 15 * 60 * 1000))
+            // A failed load retries after a minute instead of waiting out the 15-minute refresh.
+            long reposAge = now - state.GitHub.ReposFetchedMs;
+            bool reposDue = state.GitHub.ReposFetchedMs == 0 || reposAge >= 15 * 60 * 1000 ||
+                            (state.GitHub.ReposError.Length > 0 && reposAge >= 60 * 1000);
+            if (!_fetchingRepos && (force || reposDue))
             {
                 _fetchingRepos = true;
                 state.GitHub.ReposLoading = true;
@@ -159,7 +163,8 @@ namespace OpenPixel.Services
                 {
                     url += $"?from={year}-01-01&to={year}-12-31";
                 }
-                using HttpResponseMessage response = await Http.GetAsync(url).ConfigureAwait(false);
+                using HttpResponseMessage response = await ResilientHttp.SendAsync(Http,
+                    () => new HttpRequestMessage(HttpMethod.Get, url)).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                     throw new InvalidOperationException("No GitHub user named @" + user + ".");
                 if (response.StatusCode == (HttpStatusCode)429)
@@ -219,7 +224,7 @@ namespace OpenPixel.Services
             {
                 lock (state.SyncRoot)
                 {
-                    state.GitHub.Error = ex is HttpRequestException ? "Network error: " + ex.Message : ex.Message;
+                    state.GitHub.Error = ResilientHttp.Describe(ex, "GitHub");
                     state.GitHub.FetchedMs = ConfigManager.GetTickMs();
                 }
             }
@@ -263,10 +268,7 @@ namespace OpenPixel.Services
             try
             {
                 string url = "https://api.github.com/users/" + Uri.EscapeDataString(user) + "/repos?sort=updated&per_page=30&type=owner";
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
-                req.Headers.TryAddWithoutValidation("User-Agent", "OpenPixel/" + AutoUpdater.CurrentVersion);
-                using HttpResponseMessage response = await Http.SendAsync(req).ConfigureAwait(false);
+                using HttpResponseMessage response = await ResilientHttp.SendAsync(Http, () => ApiRequest(url)).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                     throw new InvalidOperationException("GitHub API HTTP " + (int)response.StatusCode);
 
@@ -314,7 +316,7 @@ namespace OpenPixel.Services
             {
                 lock (state.SyncRoot)
                 {
-                    state.GitHub.ReposError = ex.Message;
+                    state.GitHub.ReposError = ResilientHttp.Describe(ex, "GitHub");
                     state.GitHub.ReposFetchedMs = ConfigManager.GetTickMs();
                 }
             }
@@ -324,6 +326,13 @@ namespace OpenPixel.Services
                 lock (state.SyncRoot) state.GitHub.ReposLoading = false;
                 WindowsSystemHooks.RequestUiWake();
             }
+        }
+
+        private static HttpRequestMessage ApiRequest(string url)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+            return req;
         }
 
         // Fetches the individual /repos/{owner}/{repo} endpoint for pinned repos so we get the
@@ -344,10 +353,8 @@ namespace OpenPixel.Services
                 if (string.IsNullOrWhiteSpace(fullName) || !fullName.Contains('/')) continue;
                 try
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/" + fullName.Trim());
-                    req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
-                    req.Headers.TryAddWithoutValidation("User-Agent", "OpenPixel/" + AutoUpdater.CurrentVersion);
-                    using HttpResponseMessage resp = await Http.SendAsync(req).ConfigureAwait(false);
+                    string repoUrl = "https://api.github.com/repos/" + fullName.Trim();
+                    using HttpResponseMessage resp = await ResilientHttp.SendAsync(Http, () => ApiRequest(repoUrl)).ConfigureAwait(false);
                     if (!resp.IsSuccessStatusCode) continue;
                     string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(json);

@@ -161,7 +161,7 @@ namespace OpenPixel.UI
             return path.Substring(0, 10) + "…" + path.Substring(path.Length - tail);
         }
 
-        private static string Compact(long value)
+        internal static string Compact(long value)
         {
             if (value >= 1_000_000_000) return (value / 1_000_000_000.0).ToString("0.0", CultureInfo.InvariantCulture) + "B";
             if (value >= 1_000_000) return (value / 1_000_000.0).ToString("0.0", CultureInfo.InvariantCulture) + "M";
@@ -169,7 +169,7 @@ namespace OpenPixel.UI
             return value.ToString(CultureInfo.InvariantCulture);
         }
 
-        private static string Money(double value)
+        internal static string Money(double value)
             => "$" + value.ToString(value >= 10.0 ? "0.00" : "0.000", CultureInfo.InvariantCulture);
 
         private static string SizeText(long bytes)
@@ -526,51 +526,12 @@ namespace OpenPixel.UI
                 extraPinnedOffset = 28.0f;
             }
 
-            DateTime today = DateTime.Today;
-            DateTime endDate = selYear < curYear ? new DateTime(selYear, 12, 31) : today;
-            DateTime startDate = selYear < curYear ? new DateTime(selYear, 1, 1) : today.AddDays(-364);
-            DateTime gridStart = startDate.AddDays(-(int)startDate.DayOfWeek);
-            int totalDays = (int)(endDate - gridStart).TotalDays + 1;
-            int cols = Math.Clamp((totalDays + 6) / 7, 52, 54);
-            const int rows = 7;
-
-            var levels = new Dictionary<DateTime, int>();
-            foreach (GitHubDay day in state.GitHub.Days) levels[day.Date.Date] = day.Level;
-
-            const float gap = 2.0f;
-            float cellSize = Math.Clamp((w - gap * (cols - 1)) / cols, 6.4f, hasPinned ? 9.0f : 10.6f);
-            float gridW = cols * cellSize + gap * (cols - 1);
-            float gridH = rows * cellSize + gap * (rows - 1);
-            float gx = x + (w - gridW) * 0.5f;
+            float cellMax = hasPinned ? 9.0f : 10.6f;
             float gy = y + 96.0f + extraPinnedOffset;
+            float gridBottom = DrawContributionGrid(r, state.GitHub.Days, selYear, x, gy, w, cellMax,
+                theme.IsLight, FeatureInk(theme, 115));
 
-            // Month labels above the full-year grid
-            int lastMonth = -1;
-            for (int col = 0; col < cols; col++)
-            {
-                DateTime weekDate = gridStart.AddDays(col * 7);
-                if (weekDate.Month != lastMonth && weekDate >= startDate.AddDays(-6) && weekDate <= endDate)
-                {
-                    lastMonth = weekDate.Month;
-                    float mx = gx + col * (cellSize + gap);
-                    r.DrawTextStr(weekDate.ToString("MMM", CultureInfo.InvariantCulture),
-                        new RectangleF(mx, gy - 15.0f, 30.0f, 13.0f), 7.8f, false, FeatureInk(theme, 115));
-                }
-            }
-
-            for (int col = 0; col < cols; col++)
-            {
-                for (int row = 0; row < rows; row++)
-                {
-                    DateTime date = gridStart.AddDays(col * 7 + row);
-                    if (date < startDate || date > endDate) continue;
-                    int level = levels.TryGetValue(date, out int lv) ? lv : 0;
-                    var cell = new RectangleF(gx + col * (cellSize + gap), gy + row * (cellSize + gap), cellSize, cellSize);
-                    r.FillRoundedRect(cell, 1.8f, GitHubLevelColor(theme, level));
-                }
-            }
-
-            float legendY = gy + gridH + 10.0f;
+            float legendY = gridBottom + 10.0f;
             // English keeps its 34 px label; a longer translated word pushes the swatches
             // and the "More" label to the right, still inside the card.
             float lessW = 34.0f + TranslatedExtra(r, state, "Less", 8.2f, false);
@@ -578,7 +539,7 @@ namespace OpenPixel.UI
             float swatchX = x + lessW + 2.0f;
             for (int i = 0; i < 5; i++)
                 r.FillRoundedRect(new RectangleF(swatchX + i * 11.0f, legendY + 2.0f, 8.0f, 8.0f), 1.6f,
-                    GitHubLevelColor(theme, i));
+                    GitHubLevelColor(theme.IsLight, i));
             float moreX = swatchX + 55.0f + 5.0f;
             float moreW = 36.0f + TranslatedExtra(r, state, "More", 8.2f, false);
             r.DrawTextStr("More", new RectangleF(moreX, legendY, moreW, 12.0f), 8.2f, false,
@@ -592,10 +553,60 @@ namespace OpenPixel.UI
                 hAlign: StringAlignment.Far);
         }
 
-        private static Color GitHubLevelColor(ThemeSpec theme, int level)
+        // Shared by the island GitHub panel and the desktop GitHub widget, so both draw
+        // the same year. Month labels sit 15 dip above gridTop. Returns the grid's bottom.
+        internal static float DrawContributionGrid(LiquidGlassRenderer r, IEnumerable<GitHubDay> days, int selYear,
+            float x, float gridTop, float w, float maxCell, bool isLight, Color labelInk)
         {
-            if (level <= 0) return theme.IsLight ? Color.FromArgb(30, 22, 28, 24) : Color.FromArgb(24, 255, 255, 255);
-            if (theme.IsLight)
+            int curYear = DateTime.Today.Year;
+            DateTime today = DateTime.Today;
+            DateTime endDate = selYear < curYear ? new DateTime(selYear, 12, 31) : today;
+            DateTime startDate = selYear < curYear ? new DateTime(selYear, 1, 1) : today.AddDays(-364);
+            DateTime gridStart = startDate.AddDays(-(int)startDate.DayOfWeek);
+            int totalDays = (int)(endDate - gridStart).TotalDays + 1;
+            int cols = Math.Clamp((totalDays + 6) / 7, 52, 54);
+            const int rows = 7;
+
+            var levels = new Dictionary<DateTime, int>();
+            foreach (GitHubDay day in days) levels[day.Date.Date] = day.Level;
+
+            const float gap = 2.0f;
+            float cellSize = Math.Clamp((w - gap * (cols - 1)) / cols, 3.0f, maxCell);
+            float gridW = cols * cellSize + gap * (cols - 1);
+            float gridH = rows * cellSize + gap * (rows - 1);
+            float gx = x + (w - gridW) * 0.5f;
+
+            int lastMonth = -1;
+            for (int col = 0; col < cols; col++)
+            {
+                DateTime weekDate = gridStart.AddDays(col * 7);
+                if (weekDate.Month != lastMonth && weekDate >= startDate.AddDays(-6) && weekDate <= endDate)
+                {
+                    lastMonth = weekDate.Month;
+                    float mx = gx + col * (cellSize + gap);
+                    r.DrawTextStr(weekDate.ToString("MMM", CultureInfo.InvariantCulture),
+                        new RectangleF(mx, gridTop - 15.0f, 30.0f, 13.0f), 7.8f, false, labelInk);
+                }
+            }
+
+            for (int col = 0; col < cols; col++)
+            {
+                for (int row = 0; row < rows; row++)
+                {
+                    DateTime date = gridStart.AddDays(col * 7 + row);
+                    if (date < startDate || date > endDate) continue;
+                    int level = levels.TryGetValue(date, out int lv) ? lv : 0;
+                    var cell = new RectangleF(gx + col * (cellSize + gap), gridTop + row * (cellSize + gap), cellSize, cellSize);
+                    r.FillRoundedRect(cell, 1.8f, GitHubLevelColor(isLight, level));
+                }
+            }
+            return gridTop + gridH;
+        }
+
+        internal static Color GitHubLevelColor(bool isLight, int level)
+        {
+            if (level <= 0) return isLight ? Color.FromArgb(30, 22, 28, 24) : Color.FromArgb(24, 255, 255, 255);
+            if (isLight)
             {
                 return level switch
                 {

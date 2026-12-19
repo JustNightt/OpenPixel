@@ -166,7 +166,10 @@ namespace OpenPixel.Core
         MinimalClock = 20,
         VinylPlayer = 21,
         AlbumCard = 22,
-        LyricsCard = 23
+        LyricsCard = 23,
+        GitHubGraph = 24,
+        AiUsage = 25,
+        GlowLyrics = 26
     }
 
     public enum TopPopupType

@@ -223,6 +223,17 @@ namespace OpenPixel.Core
         public string FreebuffBalance { get; set; } = "";
         public List<string> DetectedTools { get; } = new();
         public List<AiUsageModelRow> Models { get; } = new();
+
+        // Claude plan limits (ClaudePlanUsageService): percent used of each window.
+        public bool PlanHasData { get; set; }
+        public bool PlanLoading { get; set; }
+        public string PlanError { get; set; } = "";
+        public long PlanFetchedMs { get; set; }
+        public string PlanName { get; set; } = "";
+        public double PlanSessionPct { get; set; }
+        public DateTime PlanSessionResetsUtc { get; set; }
+        public double PlanWeekPct { get; set; }
+        public DateTime PlanWeekResetsUtc { get; set; }
     }
 
     public sealed class ConversionSnapshot

@@ -15,7 +15,7 @@ namespace OpenPixel.Rendering
     // - All 6 selectable fonts are embedded directly inside the assembly:
     //   0: Geist (main default), 1: Inter, 2: Roboto, 3: Noto Sans, 4: Manrope, 5: Nunito
     // - Mono / tabular numbers always use embedded GeistMono-Medium / Regular.
-    // - Day Clock display uses embedded Anurati-Regular.otf.
+    // - Day Clock weekday uses a picked display font (DisplayFontNames), Anurati by default.
     // ========================================================================
     public static class UiFonts
     {
@@ -23,6 +23,15 @@ namespace OpenPixel.Rendering
         {
             "Geist", "Inter", "Roboto", "Noto Sans", "Manrope", "Nunito"
         };
+
+        // Fonts the Day Clock weekday can be drawn in (Settings.DayClockFont).
+        // 0 and 1 are the dedicated display fonts; the rest are the bold cut of the UI fonts.
+        public static readonly string[] DisplayFontNames =
+        {
+            "Anurati", "Quicksand", "Geist", "Inter", "Roboto", "Noto Sans", "Manrope", "Nunito"
+        };
+        public const int DisplayAnurati = 0;
+        public const int DisplayQuicksand = 1;
 
         private static readonly object Sync = new();
         private static readonly string[] EmbeddedFonts =
@@ -65,8 +74,7 @@ namespace OpenPixel.Rendering
         private static FontFamily _mono;
         private static FontFamily _anurati;
         private static FontFamily _quicksand;
-        private static SKTypeface _skAnurati;
-        private static SKTypeface _skQuicksand;
+        private static readonly SKTypeface[] _skDisplay = new SKTypeface[8];
         private static readonly Dictionary<string, Bitmap> _skTextCache = new();
         private static readonly object SkTextLock = new();
 
@@ -123,13 +131,10 @@ namespace OpenPixel.Rendering
 
                         // GDI+ PrivateFontCollection ignores OpenType CFF (.otf) fonts on Windows.
                         // Load Anurati-Regular.otf and Quicksand-Bold.otf via SkiaSharp so they render natively!
-                        if (resource.EndsWith("Anurati-Regular.otf", StringComparison.OrdinalIgnoreCase))
+                        int displaySlot = DisplaySlotForResource(resource);
+                        if (displaySlot >= 0)
                         {
-                            try { _skAnurati ??= SKTypeface.FromStream(new MemoryStream(bytes, writable: false)); } catch { }
-                        }
-                        else if (resource.EndsWith("Quicksand-Bold.otf", StringComparison.OrdinalIgnoreCase))
-                        {
-                            try { _skQuicksand ??= SKTypeface.FromStream(new MemoryStream(bytes, writable: false)); } catch { }
+                            try { _skDisplay[displaySlot] ??= SKTypeface.FromStream(new MemoryStream(bytes, writable: false)); } catch { }
                         }
                     }
 
@@ -188,6 +193,32 @@ namespace OpenPixel.Rendering
             }
         }
 
+        private static int DisplaySlotForResource(string resource)
+        {
+            if (resource.EndsWith("Anurati-Regular.otf", StringComparison.OrdinalIgnoreCase)) return DisplayAnurati;
+            if (resource.EndsWith("Quicksand-Bold.otf", StringComparison.OrdinalIgnoreCase)) return DisplayQuicksand;
+            if (!resource.EndsWith("-Bold.ttf", StringComparison.OrdinalIgnoreCase)) return -1;
+            string family = resource.Substring("OpenPixel.Fonts.".Length);
+            family = family.Substring(0, family.Length - "-Bold.ttf".Length);
+            return family switch
+            {
+                "Geist" => 2,
+                "Inter" => 3,
+                "Roboto" => 4,
+                "NotoSans" => 5,
+                "Manrope" => 6,
+                "Nunito" => 7,
+                _ => -1
+            };
+        }
+
+        // A missing UI font falls back to Anurati; the two display fonts keep their own GDI fallback.
+        private static SKTypeface DisplayTypeface(int displayFont)
+        {
+            int i = Math.Clamp(displayFont, 0, _skDisplay.Length - 1);
+            return _skDisplay[i] ?? (i > DisplayQuicksand ? _skDisplay[DisplayAnurati] : null);
+        }
+
         public static void EnsureFontAvailable(int fontIndex, Action onReady = null)
         {
             EnsureInitialized();
@@ -226,11 +257,14 @@ namespace OpenPixel.Rendering
         /// Measures the exact total width (including glyph side-bearings and tracking)
         /// of a tracked SkiaSharp text line so widgets can auto-fit long words like WEDNESDAY.
         /// </summary>
-        public static float MeasureSkiaTrackedTextWidth(bool useAnurati, float sizePx, string text, float trackingPx)
+        public static float MeasureSkiaTrackedTextWidth(bool useAnurati, float sizePx, string text, float trackingPx) =>
+            MeasureSkiaTrackedTextWidth(useAnurati ? DisplayAnurati : DisplayQuicksand, sizePx, text, trackingPx);
+
+        public static float MeasureSkiaTrackedTextWidth(int displayFont, float sizePx, string text, float trackingPx)
         {
             if (string.IsNullOrEmpty(text)) return 0.0f;
             EnsureInitialized();
-            SKTypeface tf = useAnurati ? _skAnurati : _skQuicksand;
+            SKTypeface tf = DisplayTypeface(displayFont);
             float sz = Math.Max(8.0f, sizePx);
             float tr = Math.Max(0.0f, trackingPx);
             if (tf == null) return text.Length * sz * 0.72f + Math.Max(0, text.Length - 1) * tr;
@@ -254,14 +288,20 @@ namespace OpenPixel.Rendering
         /// </summary>
         public static void DrawSkiaTrackedText(
             Graphics g, bool useAnurati, float sizePx, string text,
+            float centerX, float topY, float trackingPx, Color color) =>
+            DrawSkiaTrackedText(g, useAnurati ? DisplayAnurati : DisplayQuicksand, sizePx, text, centerX, topY, trackingPx, color);
+
+        public static void DrawSkiaTrackedText(
+            Graphics g, int displayFont, float sizePx, string text,
             float centerX, float topY, float trackingPx, Color color)
         {
             if (g == null || string.IsNullOrEmpty(text)) return;
             EnsureInitialized();
-            SKTypeface tf = useAnurati ? _skAnurati : _skQuicksand;
+            displayFont = Math.Clamp(displayFont, 0, _skDisplay.Length - 1);
+            SKTypeface tf = DisplayTypeface(displayFont);
             if (tf == null)
             {
-                using var f = useAnurati ? GetAnurati(sizePx) : GetQuicksand(sizePx);
+                using var f = displayFont == DisplayAnurati ? GetAnurati(sizePx) : GetQuicksand(sizePx);
                 using var br = new SolidBrush(color);
                 using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap };
                 g.DrawString(text, f, br, centerX, topY, sf);
@@ -270,7 +310,7 @@ namespace OpenPixel.Rendering
 
             float sz = Math.Max(8.0f, sizePx);
             float tr = Math.Max(0.0f, trackingPx);
-            string key = $"{(useAnurati ? 'A' : 'Q')}|{(int)MathF.Round(sz * 2)}|{(int)MathF.Round(tr * 2)}|{color.ToArgb()}|{text}";
+            string key = $"{displayFont}|{(int)MathF.Round(sz * 2)}|{(int)MathF.Round(tr * 2)}|{color.ToArgb()}|{text}";
 
             Bitmap bmp;
             lock (SkTextLock)
