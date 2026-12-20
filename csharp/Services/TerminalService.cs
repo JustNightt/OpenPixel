@@ -18,9 +18,117 @@ namespace OpenPixel.Services
         private const int MaxCharsPerLine = 4000;
         private const int TimeoutMs = 25000;
 
+        public static void EnsureTabs(GlobalAppState state)
+        {
+            if (state == null) return;
+            lock (state.SyncRoot)
+            {
+                if (state.TerminalTabs.Count == 0)
+                {
+                    var tab = new TerminalTabSession
+                    {
+                        Shell = string.Equals(state.Settings.TerminalShell, "CMD", StringComparison.OrdinalIgnoreCase) ? "CMD" : "PowerShell",
+                        Cwd = string.IsNullOrWhiteSpace(state.TerminalCwd) ? (state.Settings.TerminalWorkingDirectory ?? "") : state.TerminalCwd,
+                        Scroll = state.TerminalScroll,
+                        Busy = state.TerminalBusy
+                    };
+                    if (state.TerminalLines.Count > 0) tab.Lines.AddRange(state.TerminalLines);
+                    state.TerminalTabs.Add(tab);
+                    state.ActiveTerminalTabIndex = 0;
+                }
+                state.ActiveTerminalTabIndex = Math.Clamp(state.ActiveTerminalTabIndex, 0, state.TerminalTabs.Count - 1);
+            }
+        }
+
+        private static void SaveActiveTab(GlobalAppState state)
+        {
+            lock (state.SyncRoot)
+            {
+                if (state.TerminalTabs.Count == 0) return;
+                int idx = Math.Clamp(state.ActiveTerminalTabIndex, 0, state.TerminalTabs.Count - 1);
+                var tab = state.TerminalTabs[idx];
+                tab.Shell = string.Equals(state.Settings.TerminalShell, "CMD", StringComparison.OrdinalIgnoreCase) ? "CMD" : "PowerShell";
+                tab.Cwd = state.TerminalCwd ?? "";
+                tab.Scroll = state.TerminalScroll;
+                tab.Busy = state.TerminalBusy;
+                tab.Lines.Clear();
+                tab.Lines.AddRange(state.TerminalLines);
+            }
+        }
+
+        private static void LoadActiveTab(GlobalAppState state)
+        {
+            lock (state.SyncRoot)
+            {
+                if (state.TerminalTabs.Count == 0) return;
+                int idx = Math.Clamp(state.ActiveTerminalTabIndex, 0, state.TerminalTabs.Count - 1);
+                var tab = state.TerminalTabs[idx];
+                state.Settings.TerminalShell = tab.Shell;
+                state.TerminalCwd = tab.Cwd;
+                state.TerminalScroll = tab.Scroll;
+                state.TerminalBusy = tab.Busy;
+                state.TerminalLines.Clear();
+                state.TerminalLines.AddRange(tab.Lines);
+            }
+        }
+
+        public static void SwitchTab(GlobalAppState state, int newIndex)
+        {
+            if (state == null) return;
+            EnsureTabs(state);
+            lock (state.SyncRoot)
+            {
+                int clamped = Math.Clamp(newIndex, 0, state.TerminalTabs.Count - 1);
+                if (clamped == state.ActiveTerminalTabIndex) return;
+                SaveActiveTab(state);
+                state.ActiveTerminalTabIndex = clamped;
+                LoadActiveTab(state);
+            }
+            WindowsSystemHooks.RequestUiWake();
+        }
+
+        public static void NewTab(GlobalAppState state, string shell = null)
+        {
+            if (state == null) return;
+            EnsureTabs(state);
+            lock (state.SyncRoot)
+            {
+                if (state.TerminalTabs.Count >= 5) return;
+                SaveActiveTab(state);
+                string chosenShell = !string.IsNullOrWhiteSpace(shell)
+                    ? shell
+                    : (string.Equals(state.Settings.TerminalShell, "CMD", StringComparison.OrdinalIgnoreCase) ? "CMD" : "PowerShell");
+                state.TerminalTabs.Add(new TerminalTabSession
+                {
+                    Shell = chosenShell,
+                    Cwd = state.Settings.TerminalWorkingDirectory ?? ""
+                });
+                state.ActiveTerminalTabIndex = state.TerminalTabs.Count - 1;
+                LoadActiveTab(state);
+            }
+            WindowsSystemHooks.RequestUiWake();
+        }
+
+        public static void CloseTab(GlobalAppState state, int idx)
+        {
+            if (state == null) return;
+            EnsureTabs(state);
+            lock (state.SyncRoot)
+            {
+                if (state.TerminalTabs.Count <= 1 || idx < 0 || idx >= state.TerminalTabs.Count) return;
+                SaveActiveTab(state);
+                state.TerminalTabs.RemoveAt(idx);
+                if (state.ActiveTerminalTabIndex >= state.TerminalTabs.Count)
+                    state.ActiveTerminalTabIndex = state.TerminalTabs.Count - 1;
+                LoadActiveTab(state);
+            }
+            WindowsSystemHooks.RequestUiWake();
+        }
+
         public static void Run(GlobalAppState state, string raw)
         {
             if (state == null) return;
+            EnsureTabs(state);
             string command = (raw ?? "").Trim();
             if (command.Length == 0) return;
 

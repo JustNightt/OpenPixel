@@ -1806,29 +1806,6 @@ public final class MainActivity extends Activity {
         tvPcHeading.setPadding(Math.round(dp(2)), Math.round(dp(2)), 0, Math.round(dp(12)));
         tabPc.addView(tvPcHeading);
 
-        // Second Screen launcher (PC side must allow it in Settings)
-        LinearLayout screenCard = makeCardContainer();
-        IconButtonView btnSecondScreen = makeIconButton(Icons.MONITOR,
-                "Second screen \u00B7 use this phone as an extra display",
-                IconButtonView.ICON_LABEL_HORIZONTAL, ROLE_PRIMARY);
-        btnSecondScreen.setIconSizeDp(16f);
-        btnSecondScreen.setLabelSizeSp(12.5f);
-        btnSecondScreen.setMinHeightDp(46f);
-        btnSecondScreen.setOnActionListener(() -> startActivity(
-                new Intent(MainActivity.this, SecondScreenActivity.class)));
-        screenCard.addView(btnSecondScreen);
-        TextView tvSecondNote = new TextView(this);
-        tvSecondNote.setText("Live mirror of one PC display with tap, drag, scroll and typing. Turn it on first on your PC: Settings \u2192 Phone & Tools \u2192 Second screen.");
-        Type.caption(tvSecondNote);
-        tvSecondNote.setTextColor(mutedInk());
-        tvSecondNote.setLineSpacing(dp(2), 1f);
-        tvSecondNote.setPadding(0, Math.round(dp(6)), 0, 0);
-        screenCard.addView(tvSecondNote);
-        LinearLayout.LayoutParams screenLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        screenLp.bottomMargin = Math.round(dp(16));
-        tabPc.addView(screenCard, screenLp);
-
         // 3 Frosted stat cards (45% CPU | 63% GPU · 61°C | 47% RAM)
         LinearLayout statRow = new LinearLayout(this);
         statRow.setOrientation(LinearLayout.HORIZONTAL);

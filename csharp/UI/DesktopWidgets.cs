@@ -115,14 +115,14 @@ namespace OpenPixel.UI
                 StyleMode = 3; // Float directly on wallpaper with zero box/clutter
             CustomAccent = Color.FromArgb(_state.Settings.DayClockAccentColorArgb);
             if (!previewOnly) UpdateStockWidget();
-            if (!previewOnly && (type == WidgetType.AnalogClock || type == WidgetType.VinylPlayer))
+            if (!previewOnly && (type == WidgetType.AnalogClock || type == WidgetType.VinylPlayer || type == WidgetType.LyricsCard))
             {
-                // Smooth 20fps sweeping second hand / spinning vinyl (vinyl only repaints while playing -> 0% idle CPU)
+                // Smooth 20fps sweeping second hand / spinning vinyl / animated lyrics (media widgets idle at 0% CPU when paused)
                 _analogSweepTimer = new System.Windows.Forms.Timer { Interval = 50 };
                 _analogSweepTimer.Tick += (_, _) =>
                 {
                     if (IsDisposed || !Visible) return;
-                    if (type == WidgetType.VinylPlayer && !_state.Media.IsPlaying) return;
+                    if ((type == WidgetType.VinylPlayer || type == WidgetType.LyricsCard) && !_state.Media.IsPlaying) return;
                     RenderNow();
                 };
                 _analogSweepTimer.Start();
@@ -257,14 +257,16 @@ namespace OpenPixel.UI
         {
             string minute = DateTime.Now.ToString("yyyyMMddHHmm");
             var st = _state.Settings;
-            string look = $"{(int)st.Theme}:{(int)st.CardBackground}:{(int)st.GlassBlurRadius}:{st.FontIndex}:{st.AccentColorArgb}:{st.DayClockAccentColorArgb}:{st.TextScale:0.00}:{st.WeatherTempC}:{st.WeatherCondition}:{st.WeatherCity}";
+            string look = $"{(int)st.Theme}:{(int)st.CardBackground}:{(int)st.GlassBlurRadius}:{st.FontIndex}:{st.AccentColorArgb}:{st.DayClockAccentColorArgb}:{st.DayClockStyle}:{st.TextScale:0.00}:{st.WeatherTempC}:{st.WeatherCondition}:{st.WeatherCity}";
             string mediaKey = $"{_state.Media.HasSession}:{_state.Media.IsPlaying}:{_state.Media.Title}:{(int)_state.Media.PositionSec}";
             string key = WidgetType switch
             {
                 WidgetType.FocusTimer or WidgetType.PcStats or WidgetType.Batteries
                     => minute + ":" + DateTime.Now.Second + ":" + look,
-                WidgetType.NowPlaying or WidgetType.DayClock
-                    => minute + ":" + look + ":" + mediaKey,
+                WidgetType.DayClock when string.Equals(st.DayClockStyle, "cyber", StringComparison.OrdinalIgnoreCase)
+                    => minute + ":" + DateTime.Now.Second + ":" + look + ":" + mediaKey,
+                WidgetType.NowPlaying or WidgetType.DayClock or WidgetType.LyricsCard or WidgetType.VinylPlayer or WidgetType.AlbumCard
+                    => minute + ":" + look + ":" + mediaKey + ":" + _state.Media.ActiveLyricIndex + ":" + (_state.Media.Lyrics?.Count ?? 0) + ":" + _state.Media.LyricsFetching,
                 _ => minute + ":" + look
             };
             if (key == _lastRefreshKey) return;
@@ -532,7 +534,7 @@ namespace OpenPixel.UI
                     // Tighten the invisible 1/255 alpha hit-box on DayClock to match only visible rows
                     // so empty space below it doesn't block clicks on overlapping widgets underneath!
                     RectangleF hitBox = box;
-                    if (WidgetType == WidgetType.DayClock)
+                    if (WidgetType == WidgetType.DayClock && string.Equals(_state.Settings.DayClockStyle ?? "mond", "mond", StringComparison.OrdinalIgnoreCase))
                     {
                         var ds = _state.Settings;
                         float dk = ScalePercent / 100.0f;
@@ -550,6 +552,17 @@ namespace OpenPixel.UI
                         _renderer.FillRoundedRect(hitBox, 18.0f, Color.FromArgb(14, 255, 255, 255));
                         _renderer.DrawRoundedRect(hitBox, 18.0f, Color.FromArgb(150, globalTheme.Accent.R, globalTheme.Accent.G, globalTheme.Accent.B), 1.5f);
                     }
+                }
+                else if (WidgetType == WidgetType.NetSpeed && StyleMode == 1)
+                {
+                    float cardR = 22.0f;
+                    using GraphicsPath clipPath = RoundedPath(box, cardR);
+                    using (var netGrad = new LinearGradientBrush(box,
+                        Color.FromArgb(228, 22, 28, 40), Color.FromArgb(236, 12, 16, 26), LinearGradientMode.ForwardDiagonal))
+                        _renderer.G.FillPath(netGrad, clipPath);
+                    using (var rimPen = new Pen(Color.FromArgb(68, 255, 255, 255), 1.15f))
+                        _renderer.G.DrawPath(rimPen, clipPath);
+                    drewGlass = true;
                 }
                 else
                 {
@@ -917,6 +930,271 @@ namespace OpenPixel.UI
             }
         }
 
+        // ------------------------------------------------------------------
+        // OpenPixel original desktop clock styles (Sonoma, Flip, Dot Matrix,
+        // Vertical Stack, Cyber HUD) — cleanly rendered in C# with zero external deps.
+        private void DrawSonomaClock(DateTime now, Color ink, Color muted, float k, Color shadowCol)
+        {
+            var s = _state.Settings;
+            string dateStr = now.ToString("dddd, MMMM d", System.Globalization.CultureInfo.CurrentCulture);
+            string timeStr = s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
+            string ampm = s.Use24HourClock ? "" : now.ToString("tt");
+            float cy = Height * 0.5f;
+
+            // Soft date line above the main time
+            var dateRect = new RectangleF(16 * k, cy - 82 * k, Width - 32 * k, 26 * k);
+            _renderer.DrawTextStr(dateStr, new RectangleF(dateRect.X + 1.5f * k, dateRect.Y + 1.5f * k, dateRect.Width, dateRect.Height),
+                15.0f * k, true, shadowCol, hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(dateStr, dateRect, 15.0f * k, true, Color.FromArgb(230, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+
+            // Large translucent Sonoma-inspired bold display clock
+            var timeRect = new RectangleF(12 * k, cy - 58 * k, Width - 24 * k, 118 * k);
+            _renderer.DrawTextStr(timeStr, new RectangleF(timeRect.X + 3 * k, timeRect.Y + 4 * k, timeRect.Width, timeRect.Height),
+                82.0f * k, true, Color.FromArgb(115, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(timeStr, timeRect, 82.0f * k, true, Color.FromArgb(238, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+
+            if (!string.IsNullOrEmpty(ampm))
+            {
+                var apRect = new RectangleF(16 * k, cy + 56 * k, Width - 32 * k, 22 * k);
+                _renderer.DrawTextStr(ampm, apRect, 12.0f * k, true, Color.FromArgb(185, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+            }
+        }
+
+        private void DrawFlipClock(DateTime now, Color ink, Color muted, float k, Color shadowCol)
+        {
+            var s = _state.Settings;
+            string hh = s.Use24HourClock ? now.ToString("HH") : now.ToString("hh");
+            string mm = now.ToString("mm");
+            float cardW = 148.0f * k;
+            float cardH = 136.0f * k;
+            float gap = 18.0f * k;
+            float totalW = cardW * 2 + gap;
+            float startX = (Width - totalW) * 0.5f;
+            float topY = (Height - cardH) * 0.5f - 10.0f * k;
+            float rad = 18.0f * k;
+
+            void DrawTile(float x, string digits, string cornerTag)
+            {
+                var tile = new RectangleF(x, topY, cardW, cardH);
+                _renderer.FillRoundedRect(new RectangleF(tile.X, tile.Y + 5 * k, tile.Width, tile.Height), rad, Color.FromArgb(95, 0, 0, 0));
+                _renderer.FillRoundedRect(tile, rad, Color.FromArgb(215, 22, 24, 30));
+                _renderer.DrawRoundedRect(tile, rad, Color.FromArgb(65, 255, 255, 255), 1.2f * k);
+                _renderer.DrawTextStr(digits, tile, 70.0f * k, true, ink, mono: true, hAlign: StringAlignment.Center);
+                // Center split-flap hinge line
+                float midY = tile.Y + tile.Height * 0.5f;
+                _renderer.DrawLine(tile.X + 4 * k, midY, tile.Right - 4 * k, midY, Color.FromArgb(190, 8, 9, 12), 2.4f * k);
+                _renderer.DrawLine(tile.X + 4 * k, midY + 1.5f * k, tile.Right - 4 * k, midY + 1.5f * k, Color.FromArgb(30, 255, 255, 255), 1.0f * k);
+                if (!string.IsNullOrEmpty(cornerTag))
+                {
+                    _renderer.DrawTextStr(cornerTag, new RectangleF(tile.X + 10 * k, tile.Bottom - 24 * k, 46 * k, 18 * k),
+                        9.5f * k, true, Color.FromArgb(170, ink.R, ink.G, ink.B), hAlign: StringAlignment.Near);
+                }
+            }
+
+            DrawTile(startX, hh, s.Use24HourClock ? "" : now.ToString("tt"));
+            DrawTile(startX + cardW + gap, mm, "");
+
+            // Compact frosted date capsule underneath
+            string dateStr = now.ToString("ddd, MMM d").ToUpperInvariant();
+            float capW = 166.0f * k;
+            float capH = 26.0f * k;
+            var cap = new RectangleF((Width - capW) * 0.5f, topY + cardH + 14.0f * k, capW, capH);
+            _renderer.FillRoundedRect(cap, capH * 0.5f, Color.FromArgb(150, 18, 20, 26));
+            _renderer.DrawRoundedRect(cap, capH * 0.5f, Color.FromArgb(45, 255, 255, 255), 1.0f * k);
+            _renderer.DrawTextStr(dateStr, cap, 10.5f * k, true, Color.FromArgb(225, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+        }
+
+        // Original compact 5x7 dot-matrix glyphs for 0-9
+        private static readonly byte[,] OpenPixelDot5x7 =
+        {
+            { 0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110 }, // 0
+            { 0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110 }, // 1
+            { 0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111 }, // 2
+            { 0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110 }, // 3
+            { 0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010 }, // 4
+            { 0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110 }, // 5
+            { 0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110 }, // 6
+            { 0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000 }, // 7
+            { 0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110 }, // 8
+            { 0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110 }  // 9
+        };
+
+        private void DrawDotMatrixClock(DateTime now, Color ink, Color muted, float k)
+        {
+            var s = _state.Settings;
+            string t = s.Use24HourClock ? now.ToString("HHmm") : now.ToString("hhmm");
+            float step = 12.5f * k;
+            float r = 4.3f * k;
+            float digitW = 5 * step;
+            float digitGap = 14.0f * k;
+            float colonW = 16.0f * k;
+            float totalW = digitW * 4 + digitGap * 2 + colonW + digitGap * 2;
+            float totalH = 7 * step;
+            float startX = (Width - totalW) * 0.5f;
+            float startY = (Height - totalH) * 0.5f - 10.0f * k;
+
+            Color dimDot = Color.FromArgb(32, ink.R, ink.G, ink.B);
+            Color glowDot = Color.FromArgb(55, ink.R, ink.G, ink.B);
+
+            void DrawDigit(int d, float ox)
+            {
+                if (d < 0 || d > 9) return;
+                for (int row = 0; row < 7; row++)
+                {
+                    byte bits = OpenPixelDot5x7[d, row];
+                    for (int col = 0; col < 5; col++)
+                    {
+                        bool on = ((bits >> (4 - col)) & 1) != 0;
+                        float cx = ox + col * step + step * 0.5f;
+                        float cy = startY + row * step + step * 0.5f;
+                        if (on)
+                        {
+                            _renderer.FillCircle(cx, cy, r * 1.45f, glowDot);
+                            _renderer.FillCircle(cx, cy, r, ink);
+                        }
+                        else
+                        {
+                            _renderer.FillCircle(cx, cy, r * 0.85f, dimDot);
+                        }
+                    }
+                }
+            }
+
+            float x = startX;
+            DrawDigit(t[0] - '0', x); x += digitW + digitGap;
+            DrawDigit(t[1] - '0', x); x += digitW + digitGap;
+            // Colon dots
+            float colonCx = x + colonW * 0.5f;
+            _renderer.FillCircle(colonCx, startY + 2 * step + step * 0.5f, r, ink);
+            _renderer.FillCircle(colonCx, startY + 4 * step + step * 0.5f, r, ink);
+            x += colonW + digitGap;
+            DrawDigit(t[2] - '0', x); x += digitW + digitGap;
+            DrawDigit(t[3] - '0', x);
+
+            string dateStr = now.ToString("ddd · MMM dd").ToUpperInvariant();
+            _renderer.DrawTextStr(dateStr, new RectangleF(16 * k, startY + totalH + 14 * k, Width - 32 * k, 22 * k),
+                11.0f * k, true, Color.FromArgb(200, ink.R, ink.G, ink.B), mono: true, hAlign: StringAlignment.Center);
+        }
+
+        private void DrawVerticalStackClock(DateTime now, Color ink, Color muted, float k, Color shadowCol)
+        {
+            var s = _state.Settings;
+            string hh = s.Use24HourClock ? now.ToString("HH") : now.ToString("hh");
+            string mm = now.ToString("mm");
+            float cy = Height * 0.5f;
+
+            var hrRect = new RectangleF(12 * k, cy - 110 * k, Width - 24 * k, 108 * k);
+            var minRect = new RectangleF(12 * k, cy - 22 * k, Width - 24 * k, 108 * k);
+
+            _renderer.DrawTextStr(hh, new RectangleF(hrRect.X + 3 * k, hrRect.Y + 4 * k, hrRect.Width, hrRect.Height),
+                82.0f * k, true, Color.FromArgb(115, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(hh, hrRect, 82.0f * k, true, ink, hAlign: StringAlignment.Center);
+
+            _renderer.DrawTextStr(mm, new RectangleF(minRect.X + 3 * k, minRect.Y + 4 * k, minRect.Width, minRect.Height),
+                82.0f * k, true, Color.FromArgb(95, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(mm, minRect, 82.0f * k, true, Color.FromArgb(175, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+
+            string dateStr = now.ToString("ddd, MMM d").ToUpperInvariant();
+            _renderer.DrawTextStr(dateStr, new RectangleF(16 * k, cy + 84 * k, Width - 32 * k, 22 * k),
+                11.0f * k, true, Color.FromArgb(215, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+        }
+
+        private void DrawCyberHudClock(DateTime now, Color ink, Color muted, float k)
+        {
+            var s = _state.Settings;
+            string timeStr = s.Use24HourClock ? now.ToString("HH:mm:ss") : now.ToString("hh:mm:ss");
+            float boxW = Math.Min(Width - 28 * k, 390.0f * k);
+            float boxH = 128.0f * k;
+            var frame = new RectangleF((Width - boxW) * 0.5f, (Height - boxH) * 0.5f, boxW, boxH);
+            Color hudAccent = ink.R > 240 && ink.G > 240 && ink.B > 240 ? Color.FromArgb(255, 0, 232, 255) : ink;
+
+            _renderer.FillRoundedRect(frame, 10 * k, Color.FromArgb(175, 10, 14, 20));
+            _renderer.DrawRoundedRect(frame, 10 * k, Color.FromArgb(85, hudAccent.R, hudAccent.G, hudAccent.B), 1.2f * k);
+
+            // Corner HUD brackets
+            float t = 14.0f * k;
+            float stroke = 2.2f * k;
+            _renderer.DrawLine(frame.Left, frame.Top + t, frame.Left, frame.Top, hudAccent, stroke);
+            _renderer.DrawLine(frame.Left, frame.Top, frame.Left + t, frame.Top, hudAccent, stroke);
+            _renderer.DrawLine(frame.Right - t, frame.Top, frame.Right, frame.Top, hudAccent, stroke);
+            _renderer.DrawLine(frame.Right, frame.Top, frame.Right, frame.Top + t, hudAccent, stroke);
+            _renderer.DrawLine(frame.Left, frame.Bottom - t, frame.Left, frame.Bottom, hudAccent, stroke);
+            _renderer.DrawLine(frame.Left, frame.Bottom, frame.Left + t, frame.Bottom, hudAccent, stroke);
+            _renderer.DrawLine(frame.Right - t, frame.Bottom, frame.Right, frame.Bottom, hudAccent, stroke);
+            _renderer.DrawLine(frame.Right, frame.Bottom, frame.Right, frame.Bottom - t, hudAccent, stroke);
+
+            // Header micro-bar
+            string hdr = $"OPENPIXEL // {now:ddd dd MMM yyyy}".ToUpperInvariant();
+            _renderer.DrawTextStr(hdr, new RectangleF(frame.X + 14 * k, frame.Y + 10 * k, frame.Width - 28 * k, 18 * k),
+                9.5f * k, true, Color.FromArgb(185, hudAccent.R, hudAccent.G, hudAccent.B), mono: true, hAlign: StringAlignment.Near);
+
+            // Crisp monospace digital readout
+            _renderer.DrawTextStr(timeStr, new RectangleF(frame.X + 10 * k, frame.Y + 34 * k, frame.Width - 20 * k, 74 * k),
+                48.0f * k, true, hudAccent, mono: true, hAlign: StringAlignment.Center);
+        }
+
+        private void DrawGlassTallClock(DateTime now, Color ink, Color muted, float k, Color shadowCol)
+        {
+            var s = _state.Settings;
+            string timeStr = s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
+            string dateStr = now.ToString("dddd, MMMM d").ToUpperInvariant();
+            float cy = Height * 0.5f;
+            _renderer.DrawTextStr(dateStr, new RectangleF(16 * k, cy - 96 * k, Width - 32 * k, 22 * k),
+                12.0f * k, true, Color.FromArgb(210, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+            var st = _renderer.G.Save();
+            _renderer.G.TranslateTransform(Width * 0.5f, cy + 8 * k);
+            _renderer.G.ScaleTransform(0.74f, 1.48f);
+            var r = new RectangleF(-Width * 0.5f, -52 * k, Width, 104 * k);
+            _renderer.DrawTextStr(timeStr, new RectangleF(r.X + 2 * k, r.Y + 3 * k, r.Width, r.Height), 76.0f * k, true, Color.FromArgb(100, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(timeStr, r, 76.0f * k, true, Color.FromArgb(175, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+            _renderer.G.Restore(st);
+        }
+
+        private void DrawGlassThinClock(DateTime now, Color ink, Color muted, float k, Color shadowCol)
+        {
+            var s = _state.Settings;
+            string timeStr = s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
+            string dateStr = now.ToString("dddd, MMMM d");
+            float cy = Height * 0.5f;
+            _renderer.DrawTextStr(dateStr, new RectangleF(16 * k, cy - 78 * k, Width - 32 * k, 24 * k),
+                13.5f * k, false, Color.FromArgb(205, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+            var timeRect = new RectangleF(12 * k, cy - 54 * k, Width - 24 * k, 114 * k);
+            _renderer.DrawTextStr(timeStr, new RectangleF(timeRect.X + 2 * k, timeRect.Y + 3 * k, timeRect.Width, timeRect.Height),
+                86.0f * k, false, Color.FromArgb(95, 0, 0, 0), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(timeStr, timeRect, 86.0f * k, false, Color.FromArgb(205, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+        }
+
+        private void DrawGlassStencilClock(DateTime now, Color ink, Color muted, float k, Color shadowCol)
+        {
+            var s = _state.Settings;
+            string timeStr = s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("h:mm");
+            string dateStr = now.ToString("ddd · MMM dd").ToUpperInvariant();
+            float cy = Height * 0.5f;
+            var pill = new RectangleF(Width * 0.5f - 172 * k, cy - 64 * k, 344 * k, 128 * k);
+            _renderer.FillRoundedRect(pill, 28 * k, Color.FromArgb(62, 255, 255, 255));
+            _renderer.DrawRoundedRect(pill, 28 * k, Color.FromArgb(145, 255, 255, 255), 1.6f * k);
+            _renderer.DrawTextStr(dateStr, new RectangleF(pill.X, pill.Y + 12 * k, pill.Width, 18 * k),
+                10.5f * k, true, Color.FromArgb(215, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+            _renderer.DrawTextStr(timeStr, new RectangleF(pill.X, pill.Y + 28 * k, pill.Width, 88 * k),
+                66.0f * k, true, Color.FromArgb(225, ink.R, ink.G, ink.B), hAlign: StringAlignment.Center);
+        }
+
+        private void DrawTerminalAnsiClock(DateTime now, Color ink, Color muted, float k)
+        {
+            var s = _state.Settings;
+            string timeStr = s.Use24HourClock ? now.ToString("HH:mm") : now.ToString("hh:mm");
+            float boxW = Math.Min(Width - 28 * k, 390.0f * k);
+            float boxH = 128.0f * k;
+            var frame = new RectangleF((Width - boxW) * 0.5f, (Height - boxH) * 0.5f, boxW, boxH);
+            Color termCol = ink.R > 240 && ink.G > 240 && ink.B > 240 ? Color.FromArgb(255, 255, 184, 48) : ink;
+            _renderer.FillRoundedRect(frame, 12 * k, Color.FromArgb(195, 12, 13, 16));
+            _renderer.DrawRoundedRect(frame, 12 * k, Color.FromArgb(105, termCol.R, termCol.G, termCol.B), 1.4f * k);
+            _renderer.DrawTextStr($"openpixel@win:~$ {now:ddd MMM dd}", new RectangleF(frame.X + 14 * k, frame.Y + 10 * k, frame.Width - 28 * k, 18 * k),
+                9.5f * k, true, Color.FromArgb(185, termCol.R, termCol.G, termCol.B), mono: true, hAlign: StringAlignment.Near);
+            _renderer.DrawTextStr($"[{timeStr}]_", new RectangleF(frame.X + 10 * k, frame.Y + 34 * k, frame.Width - 20 * k, 74 * k),
+                48.0f * k, true, termCol, mono: true, hAlign: StringAlignment.Center);
+        }
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct SHQUERYRBINFO
         {
@@ -1255,17 +1533,17 @@ namespace OpenPixel.UI
 
             if (readings.Count == 0)
             {
-                // A desktop reports no battery at all. It must not show a made-up 100% one.
                 bool hasBattery = WindowsSystemHooks.HasBattery;
                 if (!hasBattery)
                 {
-                    _renderer.DrawTextStr("No battery on this PC", new RectangleF(16, 60, Width - 32, 20), 9.5f * k, false, muted, hAlign: StringAlignment.Center);
+                    _renderer.DrawTextStr("No wireless batteries detected", new RectangleF(16, 56, Width - 32, 20), 9.2f * k, false, muted, hAlign: StringAlignment.Center);
+                    _renderer.DrawTextStr("Pair a mouse, headset or controller", new RectangleF(16, 76, Width - 32, 16), 8.0f * k, false, faint, hAlign: StringAlignment.Center);
                     return;
                 }
                 int pct = (int)Math.Round(SystemInformation.PowerStatus.BatteryLifePercent * 100.0f);
                 readings.Add(new BatteryReading
                 {
-                    Name = "System battery",
+                    Name = "Laptop battery",
                     Percent = Math.Clamp(pct, 0, 100),
                     Charging = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online,
                     HasPercent = pct >= 0
@@ -1294,46 +1572,212 @@ namespace OpenPixel.UI
             }
         }
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct SP_DEVINFO_DATA
+        {
+            public uint cbSize;
+            public Guid ClassGuid;
+            public uint DevInst;
+            public IntPtr Reserved;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct DEVPROPKEY
+        {
+            public Guid fmtid;
+            public uint pid;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct XINPUT_BATTERY_INFORMATION
+        {
+            public byte BatteryType;
+            public byte BatteryLevel;
+        }
+
+        [System.Runtime.InteropServices.DllImport("setupapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevsW(IntPtr ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
+
+        [System.Runtime.InteropServices.DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
+
+        [System.Runtime.InteropServices.DllImport("setupapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDevicePropertyW(
+            IntPtr DeviceInfoSet,
+            ref SP_DEVINFO_DATA DeviceInfoData,
+            ref DEVPROPKEY PropertyKey,
+            out uint PropertyType,
+            byte[] PropertyBuffer,
+            uint PropertyBufferSize,
+            out uint RequiredSize,
+            uint Flags);
+
+        [System.Runtime.InteropServices.DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+        [System.Runtime.InteropServices.DllImport("xinput1_4.dll", EntryPoint = "XInputGetBatteryInformation")]
+        private static extern uint XInputGetBatteryInformation(uint dwUserIndex, byte devType, out XINPUT_BATTERY_INFORMATION pBatteryInformation);
+
+        private static readonly DEVPROPKEY DEVPKEY_Device_BatteryPercentage =
+            new() { fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), pid = 2 };
+        private static readonly DEVPROPKEY DEVPKEY_Device_FriendlyName =
+            new() { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };
+        private static readonly DEVPROPKEY DEVPKEY_Device_DeviceDesc =
+            new() { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 2 };
+
+        public static List<(string Name, int Percent, bool Charging, bool HasPercent)> GetCachedBatteries()
+        {
+            EnsureBatteryScan();
+            var list = new List<(string Name, int Percent, bool Charging, bool HasPercent)>();
+            lock (BatterySync)
+            {
+                foreach (var b in _batteries)
+                    list.Add((b.Name, b.Percent, b.Charging, b.HasPercent));
+            }
+            return list;
+        }
+
+        private static readonly DEVPROPKEY DEVPKEY_Device_BusReportedDeviceDesc =
+            new() { fmtid = new Guid("540B947E-8B40-45BC-A8A2-6A0B894CBDA2"), pid = 4 };
+
+        private static void ScanPeripheralBatteries(List<BatteryReading> found)
+        {
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Windows PnP Bluetooth / HID / wireless peripherals (mice, headsets, PS4/DualSense controllers)
+            const uint DIGCF_PRESENT = 0x02;
+            const uint DIGCF_ALLCLASSES = 0x04;
+            IntPtr devSet = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+            if (devSet != IntPtr.Zero && devSet != new IntPtr(-1))
+            {
+                try
+                {
+                    var keyBat = DEVPKEY_Device_BatteryPercentage;
+                    var keyFriendly = DEVPKEY_Device_FriendlyName;
+                    var keyDesc = DEVPKEY_Device_DeviceDesc;
+                    var keyBusDesc = DEVPKEY_Device_BusReportedDeviceDesc;
+                    byte[] batBuf = new byte[8];
+                    byte[] nameBuf = new byte[512];
+
+                    var data = new SP_DEVINFO_DATA { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                    for (uint i = 0; SetupDiEnumDeviceInfo(devSet, i, ref data); i++)
+                    {
+                        if (!SetupDiGetDevicePropertyW(devSet, ref data, ref keyBat, out uint batType, batBuf, (uint)batBuf.Length, out uint reqBat, 0))
+                            continue;
+                        if (reqBat == 0) continue;
+
+                        int pct = batType == 3 /* BYTE */ ? batBuf[0]
+                                : batType == 7 /* UINT32 */ ? (int)BitConverter.ToUInt32(batBuf, 0)
+                                : batType == 6 /* INT32 */ ? BitConverter.ToInt32(batBuf, 0)
+                                : -1;
+                        if (pct < 0 || pct > 100) continue;
+
+                        string name = null;
+                        if (SetupDiGetDevicePropertyW(devSet, ref data, ref keyFriendly, out _, nameBuf, (uint)nameBuf.Length, out uint nLen, 0) && nLen >= 2)
+                            name = System.Text.Encoding.Unicode.GetString(nameBuf, 0, (int)nLen).TrimEnd('\0').Trim();
+                        if (string.IsNullOrWhiteSpace(name) &&
+                            SetupDiGetDevicePropertyW(devSet, ref data, ref keyBusDesc, out _, nameBuf, (uint)nameBuf.Length, out nLen, 0) && nLen >= 2)
+                            name = System.Text.Encoding.Unicode.GetString(nameBuf, 0, (int)nLen).TrimEnd('\0').Trim();
+                        if (string.IsNullOrWhiteSpace(name) &&
+                            SetupDiGetDevicePropertyW(devSet, ref data, ref keyDesc, out _, nameBuf, (uint)nameBuf.Length, out nLen, 0) && nLen >= 2)
+                            name = System.Text.Encoding.Unicode.GetString(nameBuf, 0, (int)nLen).TrimEnd('\0').Trim();
+
+                        if (string.IsNullOrWhiteSpace(name)) name = "Wireless Device";
+                        if (seenNames.Add(name))
+                        {
+                            found.Add(new BatteryReading
+                            {
+                                Name = name,
+                                Percent = pct,
+                                HasPercent = true,
+                                Charging = false
+                            });
+                        }
+                    }
+                }
+                catch { }
+                finally { SetupDiDestroyDeviceInfoList(devSet); }
+            }
+
+            // 2. XInput controllers (Xbox Wireless / compatible pads)
+            for (uint i = 0; i < 4; i++)
+            {
+                try
+                {
+                    if (XInputGetBatteryInformation(i, 0 /* BATTERY_DEVTYPE_GAMEPAD */, out var info) == 0 &&
+                        (info.BatteryType == 2 /* ALKALINE */ || info.BatteryType == 3 /* NIMH */))
+                    {
+                        int pct = info.BatteryLevel switch { 0 => 10, 1 => 35, 2 => 70, 3 => 100, _ => -1 };
+                        if (pct >= 0)
+                        {
+                            string padName = i == 0 ? "Controller" : $"Controller {i + 1}";
+                            if (seenNames.Add(padName))
+                            {
+                                found.Add(new BatteryReading
+                                {
+                                    Name = padName,
+                                    Percent = pct,
+                                    HasPercent = true,
+                                    Charging = false
+                                });
+                            }
+                        }
+                    }
+                }
+                catch { break; }
+            }
+        }
+
         private static void EnsureBatteryScan()
         {
-            if (_batteryScanInFlight || Environment.TickCount64 - _batteryScanMs < 30000) return;
+            if (_batteryScanInFlight || Environment.TickCount64 - _batteryScanMs < 15000) return;
             _batteryScanInFlight = true;
             _batteryScanMs = Environment.TickCount64;
             _ = Task.Run(() =>
             {
                 var found = new List<BatteryReading>();
-                try
+                if (WindowsSystemHooks.HasBattery)
                 {
-                    using var searcher = new ManagementObjectSearcher(
-                        "SELECT Name, EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery");
-                    foreach (ManagementBaseObject mo in searcher.Get())
+                    int wmiCount = 0;
+                    try
                     {
-                        try
+                        using var searcher = new ManagementObjectSearcher(
+                            "SELECT Name, EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery");
+                        foreach (ManagementBaseObject mo in searcher.Get())
                         {
-                            var reading = new BatteryReading
+                            try
                             {
-                                Name = mo["Name"]?.ToString() ?? "Battery",
-                                Charging = Convert.ToInt32(mo["BatteryStatus"] ?? 0) == 2
-                            };
-                            if (mo["EstimatedChargeRemaining"] != null)
-                            {
-                                reading.Percent = Math.Clamp(Convert.ToInt32(mo["EstimatedChargeRemaining"]), 0, 100);
-                                reading.HasPercent = true;
+                                wmiCount++;
+                                var reading = new BatteryReading
+                                {
+                                    Name = "Laptop battery",
+                                    Charging = Convert.ToInt32(mo["BatteryStatus"] ?? 0) == 2
+                                };
+                                if (mo["EstimatedChargeRemaining"] != null)
+                                {
+                                    reading.Percent = Math.Clamp(Convert.ToInt32(mo["EstimatedChargeRemaining"]), 0, 100);
+                                    reading.HasPercent = true;
+                                }
+                                found.Add(reading);
                             }
-                            found.Add(reading);
+                            catch { }
                         }
-                        catch { }
                     }
+                    catch { }
+                    // Desktop PCs with ACPI/UPS quirks can pass initial probe but have 0 Win32_Battery rows.
+                    if (wmiCount == 0)
+                        WindowsSystemHooks.MarkNoSystemBattery();
                 }
-                catch { }
-                finally
+
+                // Always scan wireless mice, headsets, Bluetooth & XInput controllers even on desktop PCs
+                try { ScanPeripheralBatteries(found); } catch { }
+
+                lock (BatterySync)
                 {
-                    lock (BatterySync)
-                    {
-                        _batteries = found;
-                        _batteryScanInFlight = false;
-                    }
+                    _batteries = found;
+                    _batteryScanInFlight = false;
                 }
+                WindowsSystemHooks.RequestUiWake();
             });
         }
 
@@ -1439,13 +1883,66 @@ namespace OpenPixel.UI
         // ------------------------------------------------------------------
         private void DrawPcStats(Color ink, Color muted, Color faint)
         {
-            // Exact match to OpenPixel glass Stats widget: Rose CPU, Purple GPU, Orange RAM sparklines + temps + network
             float k = ScalePercent / 100.0f;
+            HardwareTelemetry t = _state.Telemetry;
+            bool pieMode = _state.Settings.SystemStatsPieChart;
+
+            var modePill = new RectangleF(Width - 44.0f * k, 8.0f * k, 32.0f * k, 15.0f * k);
+            _renderer.FillRoundedRect(modePill, 6.0f * k, Color.FromArgb(30, ink.R, ink.G, ink.B));
+            _renderer.DrawTextStr(pieMode ? "BAR" : "PIE", modePill, 6.8f * k, true, muted, hAlign: StringAlignment.Center);
+            _renderer.AddHitRegion("pcstats-mode", modePill, () =>
+            {
+                _state.Settings.SystemStatsPieChart = !_state.Settings.SystemStatsPieChart;
+                ConfigManager.SaveAtomic(_state);
+                ForceRenderNow();
+            });
+
+            if (pieMode)
+            {
+                float cpu = Math.Clamp(t.CpuPercent, 0, 100);
+                float gpu = t.GpuPercentAvailable ? Math.Clamp(t.GpuPercent, 0, 100) : 0.0f;
+                float ram = Math.Clamp(t.RamPercent, 0, 100);
+                Color cpuCol = Color.FromArgb(255, 56, 189, 248);
+                Color gpuCol = Color.FromArgb(255, 168, 85, 247);
+                Color ramCol = Color.FromArgb(255, 52, 211, 153);
+
+                float pieD = Math.Min(Height - 40.0f * k, 74.0f * k);
+                var pieR = new RectangleF(16.0f * k, 14.0f * k, pieD, pieD);
+                float sum = Math.Max(1.0f, cpu + gpu + ram);
+                float cDeg = (cpu / sum) * 360.0f;
+                float gDeg = (gpu / sum) * 360.0f;
+                float rDeg = Math.Max(1.0f, 360.0f - cDeg - gDeg);
+                using (var bc = new SolidBrush(cpuCol)) _renderer.G.FillPie(bc, pieR, -90.0f, Math.Max(2.0f, cDeg));
+                using (var bg = new SolidBrush(gpuCol)) _renderer.G.FillPie(bg, pieR, -90.0f + cDeg, Math.Max(2.0f, gDeg));
+                using (var br = new SolidBrush(ramCol)) _renderer.G.FillPie(br, pieR, -90.0f + cDeg + gDeg, Math.Max(2.0f, rDeg));
+                float holeD = pieD * 0.48f;
+                var holeR = new RectangleF(pieR.X + (pieD - holeD) * 0.5f, pieR.Y + (pieD - holeD) * 0.5f, holeD, holeD);
+                using (var bh = new SolidBrush(Color.FromArgb(215, 16, 18, 24))) _renderer.G.FillEllipse(bh, holeR);
+                _renderer.DrawTextStr($"{(int)MathF.Round((cpu + gpu + ram) / 3.0f)}%", holeR, 9.5f * k, true, ink, hAlign: StringAlignment.Center);
+
+                float lx = pieR.Right + 14.0f * k;
+                float lw = Math.Max(60.0f * k, Width - lx - 14.0f * k);
+                float ly = 16.0f * k;
+                (string N, float V, Color C)[] rows = { ("CPU", cpu, cpuCol), ("GPU", gpu, gpuCol), ("RAM", ram, ramCol) };
+                foreach (var row in rows)
+                {
+                    _renderer.FillCircle(lx + 4.0f * k, ly + 8.0f * k, 3.6f * k, row.C);
+                    _renderer.DrawTextStr(row.N, new RectangleF(lx + 12.0f * k, ly, 36.0f * k, 17.0f * k), 9.2f * k, true, muted, mono: true);
+                    _renderer.DrawTextStr($"{(int)Math.Round(row.V)}%", new RectangleF(lx + lw - 42.0f * k, ly, 42.0f * k, 17.0f * k), 9.8f * k, true, ink, mono: true, hAlign: StringAlignment.Far);
+                    ly += 22.0f * k;
+                }
+
+                float netYP = Height - 24.0f * k;
+                _renderer.DrawTextStr($"\u2193 {FormatRate(t.NetDownKbps)}", new RectangleF(16.0f * k, netYP, Width * 0.5f - 20.0f * k, 18.0f * k), 9.6f * k, false, muted, mono: true);
+                _renderer.DrawTextStr($"\u2191 {FormatRate(t.NetUpKbps)}", new RectangleF(Width * 0.5f, netYP, Width * 0.5f - 16.0f * k, 18.0f * k), 9.6f * k, false, muted, mono: true, hAlign: StringAlignment.Far);
+                return;
+            }
+
+            // Exact match to OpenPixel glass Stats widget: Rose CPU, Purple GPU, Orange RAM sparklines + temps + network
             TelemetryHistory.Copy("cpu", _sparkCpu);
             TelemetryHistory.Copy("gpu", _sparkGpu);
             TelemetryHistory.Copy("ram", _sparkRam);
 
-            HardwareTelemetry t = _state.Telemetry;
             float y = 14.0f * k;
             SparkRow("CPU", t.CpuPercent, t.CpuTempAvailable ? $"{t.CpuTempC:0}\u00B0" : "", _sparkCpu, Color.FromArgb(255, 232, 122, 154), ink, muted, y, 100.0f); y += 26.0f * k;
             SparkRow("GPU", t.GpuPercentAvailable ? t.GpuPercent : 0.0f, t.GpuTempAvailable ? $"{t.GpuTempC:0}\u00B0" : "", _sparkGpu, Color.FromArgb(255, 184, 92, 255), ink, muted, y, 100.0f); y += 26.0f * k;
@@ -1492,9 +1989,11 @@ namespace OpenPixel.UI
 
         private static string FormatRate(float kbps)
         {
-            if (kbps >= 1024.0f) return $"{kbps / 1024.0f:0.0} MB/s";
-            if (kbps <= 0.01f) return "0 KB/s";
-            return $"{kbps:0} KB/s";
+            // WindowsSystemHooks reports kilobits/sec (kbps) — format in Mbps / Kbps (or Gbps) accurately.
+            if (kbps >= 1_000_000.0f) return $"{kbps / 1_000_000.0f:0.00} Gbps";
+            if (kbps >= 1000.0f) return $"{kbps / 1000.0f:0.0} Mbps";
+            if (kbps <= 0.01f) return "0 Kbps";
+            return $"{kbps:0} Kbps";
         }
 
         // ------------------------------------------------------------------
@@ -1714,14 +2213,16 @@ namespace OpenPixel.UI
             _renderer.AddHitRegion("dw-alb-next", nextR, () => { WindowsSystemHooks.MediaNextTrack(_state); ForceRenderNow(); });
         }
 
+        private float _lyricsSmoothIdx = -1.0f;
+
         private void DrawLyricsCard(Color ink, Color muted, Color accent)
         {
             float k = ScalePercent / 100.0f;
-            float pad = 14.0f * k;
+            float pad = 12.0f * k;
             var m = _state.Media;
 
-            // Header: mini album cover + track title & artist
-            float miniSz = 30.0f * k;
+            // Compact header: mini album cover + track title & artist (minimal top padding!)
+            float miniSz = 26.0f * k;
             var artR = new RectangleF(pad, pad, miniSz, miniSz);
             using (var clip = RoundedPath(artR, 7.0f * k))
             {
@@ -1734,24 +2235,25 @@ namespace OpenPixel.UI
                 else
                 {
                     _renderer.FillRoundedRect(artR, 7.0f * k, Color.FromArgb(48, accent.R, accent.G, accent.B));
-                    _renderer.DrawLucideIcon("music", artR.X + miniSz * 0.5f, artR.Y + miniSz * 0.5f, 13.0f * k, ink, 1.7f);
+                    _renderer.DrawLucideIcon("music", artR.X + miniSz * 0.5f, artR.Y + miniSz * 0.5f, 12.0f * k, ink, 1.7f);
                 }
                 _renderer.G.Clip = prev;
             }
             string title = m.HasSession && !string.IsNullOrWhiteSpace(m.Title) ? m.Title : "Live Lyrics";
             string artist = m.HasSession && !string.IsNullOrWhiteSpace(m.Artist) ? m.Artist : "Play a track to sync lyrics";
-            _renderer.DrawTextStr(title, new RectangleF(artR.Right + 9.0f * k, pad - 1.0f, Width - artR.Right - pad - 12.0f * k, 17.0f * k), 10.6f * k, true, ink);
-            _renderer.DrawTextStr(artist, new RectangleF(artR.Right + 9.0f * k, pad + 15.0f * k, Width - artR.Right - pad - 12.0f * k, 15.0f * k), 8.8f * k, false, muted);
+            _renderer.DrawTextStr(title, new RectangleF(artR.Right + 8.0f * k, pad - 1.0f, Width - artR.Right - pad - 10.0f * k, 15.0f * k), 10.4f * k, true, ink);
+            _renderer.DrawTextStr(artist, new RectangleF(artR.Right + 8.0f * k, pad + 13.0f * k, Width - artR.Right - pad - 10.0f * k, 13.0f * k), 8.6f * k, false, muted);
 
-            // Synced multi-line lyrics body
-            float bodyTop = pad + miniSz + 14.0f * k;
-            float bodyBottom = Height - 20.0f * k;
+            // Synced multi-line lyrics body — bigger text, tighter spacing, smooth vertical glide animation!
+            float bodyTop = pad + miniSz + 6.0f * k;
+            float bodyBottom = Height - 14.0f * k;
+            float bodyH = Math.Max(40.0f, bodyBottom - bodyTop);
             var lines = m.Lyrics;
             if (lines == null || lines.Count == 0)
             {
-                string msg = m.LyricsFetching ? "Fetching synced lyrics..." : (m.HasSession ? "No synced lyrics for this track" : "Waiting for music...");
-                _renderer.DrawTextStr(msg, new RectangleF(pad, bodyTop + 40.0f * k, Width - pad * 2.0f, 36.0f * k),
-                    10.2f * k, false, muted, hAlign: StringAlignment.Center);
+                string msg = m.LyricsFetching ? "Fetching synced lyrics…" : (m.HasSession ? "No synced lyrics for this track" : "Waiting for music…");
+                _renderer.DrawTextStr(msg, new RectangleF(pad, bodyTop, Width - pad * 2.0f, bodyH),
+                    12.0f * k, false, muted, hAlign: StringAlignment.Center);
             }
             else
             {
@@ -1762,29 +2264,41 @@ namespace OpenPixel.UI
                     if (lines[i].TimestampSec <= pos + 0.25) activeIdx = i;
                     else break;
                 }
-                int start = Math.Max(0, activeIdx - 2);
-                float ly = bodyTop;
-                float lineStep = 34.0f * k;
-                for (int i = start; i < lines.Count && ly + 24.0f * k <= bodyBottom; ++i)
+                if (_lyricsSmoothIdx < 0.0f || MathF.Abs(activeIdx - _lyricsSmoothIdx) > 4.0f)
+                    _lyricsSmoothIdx = activeIdx;
+                else
+                    _lyricsSmoothIdx += (activeIdx - _lyricsSmoothIdx) * 0.22f; // silky 20fps glide
+
+                float centerLineY = bodyTop + bodyH * 0.48f;
+                float lineStep = 28.0f * k;
+                var bodyRect = new RectangleF(pad, bodyTop, Width - pad * 2.0f, bodyH);
+                Region oldClip = _renderer.G.Clip;
+                _renderer.G.SetClip(bodyRect, CombineMode.Intersect);
+                for (int i = Math.Max(0, activeIdx - 3); i < Math.Min(lines.Count, activeIdx + 5); ++i)
                 {
-                    bool isCur = i == activeIdx;
-                    int dist = Math.Abs(i - activeIdx);
-                    int alpha = isCur ? 255 : (dist == 1 ? 148 : 88);
+                    float offset = (i - _lyricsSmoothIdx);
+                    float ly = centerLineY + offset * lineStep - 13.0f * k;
+                    if (ly + 28.0f * k < bodyTop - 6.0f || ly > bodyBottom + 6.0f) continue;
+
+                    float dist = MathF.Abs(offset);
+                    float focus = Math.Clamp(1.0f - dist * 0.48f, 0.22f, 1.0f);
+                    int alpha = (int)(focus * 255.0f);
+                    float fontSz = (12.4f + 3.0f * Math.Clamp(1.0f - dist, 0.0f, 1.0f)) * k;
                     Color lineCol = Color.FromArgb(alpha, ink.R, ink.G, ink.B);
-                    _renderer.DrawTextStr(lines[i].Text, new RectangleF(pad, ly, Width - pad * 2.0f, 30.0f * k),
-                        (isCur ? 12.8f : 11.4f) * k, isCur, lineCol);
-                    ly += lineStep;
+                    _renderer.DrawTextStr(lines[i].Text, new RectangleF(pad, ly, Width - pad * 2.0f, 28.0f * k),
+                        fontSz, dist < 0.55f, lineCol);
                 }
+                _renderer.G.Clip = oldClip;
             }
 
             // Thin bottom progress bar
             float barW = Width - pad * 2.0f;
-            float barY = Height - 11.0f * k;
+            float barY = Height - 9.0f * k;
             var trackR = new RectangleF(pad, barY, barW, 3.0f * k);
-            _renderer.FillRoundedRect(trackR, 1.5f * k, Color.FromArgb(42, ink.R, ink.G, ink.B));
+            _renderer.FillRoundedRect(trackR, 1.5f * k, Color.FromArgb(44, ink.R, ink.G, ink.B));
             float prog = m.DurationSec > 0.1 ? Math.Clamp((float)(m.PositionSec / m.DurationSec), 0.0f, 1.0f) : 0.0f;
             if (prog > 0.005f)
-                _renderer.FillRoundedRect(new RectangleF(pad, barY, barW * prog, 3.0f * k), 1.5f * k, Color.FromArgb(225, ink.R, ink.G, ink.B));
+                _renderer.FillRoundedRect(new RectangleF(pad, barY, barW * prog, 3.0f * k), 1.5f * k, Color.FromArgb(235, ink.R, ink.G, ink.B));
         }
 
         private void DrawNowPlaying(Color ink, Color muted, Color accent)
@@ -1929,29 +2443,43 @@ namespace OpenPixel.UI
         private void DrawNetSpeed(Color ink, Color muted, Color accent)
         {
             float k = ScalePercent / 100.0f;
-            float pad = 14.0f * k;
+            float pad = 12.0f * k;
             float down = _state.Telemetry.NetDownKbps;
             float up = _state.Telemetry.NetUpKbps;
-            _renderer.DrawTextStr("NETWORK", new RectangleF(pad, pad - 2.0f * k, Width - pad * 2.0f, 14.0f * k), 8.4f * k, true, muted);
-
-            float colW = (Width - pad * 2.0f - 8.0f * k) * 0.5f;
-            float valY = pad + 18.0f * k;
             Color dlCol = Color.FromArgb(255, 48, 209, 88);
-            Color ulCol = Color.FromArgb(255, 64, 156, 255);
+            Color ulCol = Color.FromArgb(255, 88, 166, 255);
 
-            _renderer.DrawTextStr("\u2193 DOWN", new RectangleF(pad, valY, colW, 13.0f * k), 8.0f * k, true, dlCol);
-            _renderer.DrawTextStr(FormatRate(down), new RectangleF(pad, valY + 13.0f * k, colW, 22.0f * k), 13.5f * k, true, ink, mono: true);
+            // Header with live signal dot
+            _renderer.FillCircle(pad + 4.0f * k, pad + 6.0f * k, 3.5f * k, down > 1.0f || up > 1.0f ? dlCol : muted);
+            _renderer.DrawTextStr("NETWORK", new RectangleF(pad + 12.0f * k, pad - 1.0f * k, Width - pad * 2.0f, 14.0f * k), 8.2f * k, true, muted, mono: true);
 
-            _renderer.DrawTextStr("\u2191 UP", new RectangleF(pad + colW + 8.0f * k, valY, colW, 13.0f * k), 8.0f * k, true, ulCol);
-            _renderer.DrawTextStr(FormatRate(up), new RectangleF(pad + colW + 8.0f * k, valY + 13.0f * k, colW, 22.0f * k), 13.5f * k, true, ink, mono: true);
+            // Translucent twin metric cards (never flat black!)
+            float colGap = 8.0f * k;
+            float colW = (Width - pad * 2.0f - colGap) * 0.5f;
+            float cardY = pad + 18.0f * k;
+            float cardH = 38.0f * k;
 
-            var sparkR = new RectangleF(pad, Height - 32.0f * k, Width - pad * 2.0f, 20.0f * k);
-            _renderer.FillRoundedRect(sparkR, 6.0f * k, Color.FromArgb(22, ink.R, ink.G, ink.B));
+            var dlCard = new RectangleF(pad, cardY, colW, cardH);
+            _renderer.FillRoundedRect(dlCard, 9.0f * k, Color.FromArgb(28, dlCol.R, dlCol.G, dlCol.B));
+            _renderer.DrawRoundedRect(dlCard, 9.0f * k, Color.FromArgb(52, dlCol.R, dlCol.G, dlCol.B), 0.9f);
+            _renderer.DrawTextStr("\u2193 DOWN", new RectangleF(dlCard.X + 8.0f * k, dlCard.Y + 4.0f * k, colW - 14.0f * k, 12.0f * k), 7.6f * k, true, dlCol);
+            _renderer.DrawTextStr(FormatRate(down), new RectangleF(dlCard.X + 8.0f * k, dlCard.Y + 16.0f * k, colW - 14.0f * k, 19.0f * k), 12.0f * k, true, ink, mono: true);
+
+            var ulCard = new RectangleF(pad + colW + colGap, cardY, colW, cardH);
+            _renderer.FillRoundedRect(ulCard, 9.0f * k, Color.FromArgb(28, ulCol.R, ulCol.G, ulCol.B));
+            _renderer.DrawRoundedRect(ulCard, 9.0f * k, Color.FromArgb(52, ulCol.R, ulCol.G, ulCol.B), 0.9f);
+            _renderer.DrawTextStr("\u2191 UP", new RectangleF(ulCard.X + 8.0f * k, ulCard.Y + 4.0f * k, colW - 14.0f * k, 12.0f * k), 7.6f * k, true, ulCol);
+            _renderer.DrawTextStr(FormatRate(up), new RectangleF(ulCard.X + 8.0f * k, ulCard.Y + 16.0f * k, colW - 14.0f * k, 19.0f * k), 12.0f * k, true, ink, mono: true);
+
+            // Sleek translucent sparkline container
+            var sparkR = new RectangleF(pad, cardY + cardH + 8.0f * k, Width - pad * 2.0f, Math.Max(18.0f * k, Height - (cardY + cardH + 8.0f * k) - pad));
+            _renderer.FillRoundedRect(sparkR, 8.0f * k, Color.FromArgb(24, ink.R, ink.G, ink.B));
+            _renderer.DrawRoundedRect(sparkR, 8.0f * k, Color.FromArgb(30, ink.R, ink.G, ink.B), 0.8f);
             Array.Copy(_netHist, 1, _netHist, 0, _netHist.Length - 1);
             _netHist[_netHist.Length - 1] = down;
             float maxNet = 500.0f;
             for (int i = 0; i < _netHist.Length; ++i) if (_netHist[i] > maxNet) maxNet = _netHist[i];
-            DrawSparkline(sparkR, _netHist, dlCol, maxNet);
+            DrawSparkline(new RectangleF(sparkR.X + 2.0f, sparkR.Y + 2.0f, sparkR.Width - 4.0f, sparkR.Height - 4.0f), _netHist, dlCol, maxNet);
         }
 
         private void DrawCountdown(DateTime now, Color ink, Color muted, Color accent)
@@ -2249,7 +2777,7 @@ namespace OpenPixel.UI
 
             if (e.Button == MouseButtons.Left)
             {
-                if (!_state.Settings.LockDesktopWidgets && e.X >= Width - 32 && e.Y >= Height - 32)
+                if (!_state.Settings.LockDesktopWidgets && e.X >= Width - 20 && e.Y >= Height - 20)
                 {
                     _isResizing = true;
                     _resizeStartCursor = Cursor.Position;

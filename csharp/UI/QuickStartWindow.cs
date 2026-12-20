@@ -923,7 +923,10 @@ namespace OpenPixel.UI
                 var iconRect = new RectangleF(rowRect.X + 10.0f, rowRect.Y + (RowH - 22.0f) * 0.5f, 22.0f, 22.0f);
                 if (item.UseBrandLogo)
                 {
-                    BrandLogo.Draw(_renderer.G, iconRect);
+                    _renderer.FillRoundedRect(iconRect, 6.0f, Color.FromArgb(light ? 24 : 46, theme.Accent.R, theme.Accent.G, theme.Accent.B));
+                    _renderer.DrawRoundedRect(iconRect, 6.0f, Color.FromArgb(90, 255, 255, 255), 0.8f);
+                    _renderer.DrawLucideIcon("sparkles", iconRect.X + 11.0f, iconRect.Y + 11.0f, 13.0f,
+                        light ? theme.TextPrimary : Color.FromArgb(255, 246, 248, 255), 1.8f);
                 }
                 else if (item.Kind == ItemKind.Application && !string.IsNullOrEmpty(item.TargetPath))
                 {
@@ -986,7 +989,10 @@ namespace OpenPixel.UI
             _renderer.DrawLine(1.0f, footY, lw - 1.0f, footY, dividerCol, 1.0f);
 
             var brandR = new RectangleF(14.0f, footY + 9.0f, 20.0f, 20.0f);
-            BrandLogo.Draw(_renderer.G, brandR);
+            _renderer.FillRoundedRect(brandR, 5.5f, Color.FromArgb(light ? 24 : 46, theme.Accent.R, theme.Accent.G, theme.Accent.B));
+            _renderer.DrawRoundedRect(brandR, 5.5f, Color.FromArgb(88, 255, 255, 255), 0.8f);
+            _renderer.DrawLucideIcon("sparkles", brandR.X + 10.0f, brandR.Y + 10.0f, 12.0f,
+                light ? theme.TextPrimary : Color.FromArgb(255, 246, 248, 255), 1.8f);
             string footCtx = _calcActive ? "Quick Start \u00B7 Calculator" : "Quick Start";
             _renderer.DrawTextStr(footCtx, new RectangleF(brandR.Right + 8.0f, footY, 220.0f, FooterH), 10.0f, true, textMuted);
 

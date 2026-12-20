@@ -1016,6 +1016,25 @@ namespace OpenPixel.Rendering
 
         public static double TextMs;
 
+        // Measures rendered text width in DIPs using the EXACT same font/DPI formula as DrawTextStrCore.
+        public float MeasureTextDip(string text, float fontSizeDip, bool bold, bool mono = false)
+        {
+            if (_g == null || string.IsNullOrEmpty(text)) return 0.0f;
+            try
+            {
+                text = Localization.T(text);
+                float scale = Math.Clamp(GlobalAppState.Instance.Settings.TextScale, 0.85f, 1.5f);
+                float surfaceDpi = _g.DpiY > 1.0f ? _g.DpiY : 96.0f;
+                float dipToPoints = UiFonts.IsGeist ? 0.77f : 0.80f;
+                float effectiveDip = fontSizeDip < 11.0f ? (fontSizeDip * 1.08f) : fontSizeDip;
+                float sz = Math.Max(7.5f, effectiveDip * scale * Math.Clamp(TextScaleMultiplier, 0.72f, 2.2f) * dipToPoints * (96.0f / surfaceDpi));
+                using Font f = UiFonts.Get(MathF.Round(sz * 10.0f) / 10.0f, bold, mono, 6.0f);
+                using var fmt = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
+                return _g.MeasureString(text, f, 2000, fmt).Width;
+            }
+            catch { return text.Length * fontSizeDip * 0.52f; }
+        }
+
         private void DrawTextStrCore(
             string text, RectangleF rect, float fontSizeDip, bool bold, Color color,
             bool mono, StringAlignment hAlign, StringAlignment vAlign, bool noWrap)
@@ -1299,16 +1318,31 @@ namespace OpenPixel.Rendering
                     break;
                 case "headphones":
                 case "mic":
-                    DrawCircle(cx, cy - r * 0.20f, r * 0.36f, color, strokeWidth);
-                    DrawLine(cx, cy + r * 0.20f, cx, cy + r * 0.72f, color, strokeWidth);
-                    DrawLine(cx - r * 0.40f, cy + r * 0.72f, cx + r * 0.40f, cy + r * 0.72f, color, strokeWidth);
+                {
+                    // Real Lucide studio microphone: rounded capsule + U-cradle arc + stem + base
+                    float capW = r * 0.56f;
+                    float capH = r * 0.92f;
+                    var capRect = new RectangleF(cx - capW * 0.5f, cy - r * 0.72f, capW, capH);
+                    DrawRoundedRect(capRect, capW * 0.5f, color, strokeWidth);
+                    using var uPen = new Pen(color, strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    G.DrawArc(uPen, cx - r * 0.52f, cy - r * 0.42f, r * 1.04f, r * 0.90f, 0, 180);
+                    DrawLine(cx, cy + r * 0.48f, cx, cy + r * 0.78f, color, strokeWidth);
+                    DrawLine(cx - r * 0.34f, cy + r * 0.78f, cx + r * 0.34f, cy + r * 0.78f, color, strokeWidth);
                     break;
+                }
                 case "mic-off":
-                    DrawCircle(cx, cy - r * 0.20f, r * 0.36f, color, strokeWidth);
-                    DrawLine(cx, cy + r * 0.20f, cx, cy + r * 0.72f, color, strokeWidth);
-                    DrawLine(cx - r * 0.40f, cy + r * 0.72f, cx + r * 0.40f, cy + r * 0.72f, color, strokeWidth);
-                    DrawLine(cx - r * 0.72f, cy - r * 0.65f, cx + r * 0.72f, cy + r * 0.65f, color, strokeWidth * 1.1f);
+                {
+                    float capW = r * 0.56f;
+                    float capH = r * 0.92f;
+                    var capRect = new RectangleF(cx - capW * 0.5f, cy - r * 0.72f, capW, capH);
+                    DrawRoundedRect(capRect, capW * 0.5f, color, strokeWidth);
+                    using var uPen = new Pen(color, strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    G.DrawArc(uPen, cx - r * 0.52f, cy - r * 0.42f, r * 1.04f, r * 0.90f, 0, 180);
+                    DrawLine(cx, cy + r * 0.48f, cx, cy + r * 0.78f, color, strokeWidth);
+                    DrawLine(cx - r * 0.34f, cy + r * 0.78f, cx + r * 0.34f, cy + r * 0.78f, color, strokeWidth);
+                    DrawLine(cx - r * 0.72f, cy - r * 0.68f, cx + r * 0.72f, cy + r * 0.68f, color, strokeWidth * 1.15f);
                     break;
+                }
                 case "settings":
                     DrawCircle(cx, cy, r * 0.45f, color, strokeWidth);
                     for (int i = 0; i < 6; ++i)
@@ -1697,21 +1731,217 @@ namespace OpenPixel.Rendering
                     }
                     break;
                 case "chatgpt":
-                    // 6-petal interwoven ChatGPT / OpenAI rosette
-                    for (int k = 0; k < 6; k++)
+                {
+                    // Authentic OpenAI / ChatGPT hexagonal swirl knot icon (6 interlocking rounded petals)
+                    float sw = Math.Max(1.05f, strokeWidth * 0.78f);
+                    float petalR = r * 0.42f;
+                    float dist = r * 0.34f;
+                    using var knotPen = new Pen(ApplyOpacity(color), sw)
                     {
-                        float a = k * MathF.PI / 3.0f;
-                        float px = cx + MathF.Cos(a) * r * 0.36f;
-                        float py = cy + MathF.Sin(a) * r * 0.36f;
-                        DrawCircle(px, py, r * 0.42f, color, Math.Max(1.1f, strokeWidth * 0.85f));
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round,
+                        LineJoin = LineJoin.Round
+                    };
+                    for (int k = 0; k < 6; ++k)
+                    {
+                        float ang = k * (MathF.PI / 3.0f) - MathF.PI / 6.0f;
+                        float pcx = cx + MathF.Cos(ang) * dist;
+                        float pcy = cy + MathF.Sin(ang) * dist;
+                        float deg = ang * (180.0f / MathF.PI);
+                        // Outer rounded arc of each interlocking lobe
+                        _g.DrawArc(knotPen, pcx - petalR, pcy - petalR, petalR * 2.0f, petalR * 2.0f, deg - 105.0f, 195.0f);
+                        // Straight inner chord connecting into the central hexagon
+                        float a1 = (deg + 90.0f) * (MathF.PI / 180.0f);
+                        float x1 = pcx + MathF.Cos(a1) * petalR;
+                        float y1 = pcy + MathF.Sin(a1) * petalR;
+                        float x2 = cx + MathF.Cos(ang + MathF.PI * 0.5f) * (r * 0.22f);
+                        float y2 = cy + MathF.Sin(ang + MathF.PI * 0.5f) * (r * 0.22f);
+                        _g.DrawLine(knotPen, x1, y1, x2, y2);
                     }
                     break;
+                }
                 case "sparkles":
                     DrawLine(cx - r * 0.22f, cy - r * 0.65f, cx - r * 0.22f, cy - r * 0.15f, color, strokeWidth);
                     DrawLine(cx - r * 0.47f, cy - r * 0.40f, cx + r * 0.03f, cy - r * 0.40f, color, strokeWidth);
                     DrawLine(cx + r * 0.42f, cy - r * 0.05f, cx + r * 0.42f, cy + r * 0.45f, color, strokeWidth);
                     DrawLine(cx + r * 0.17f, cy + r * 0.20f, cx + r * 0.67f, cy + r * 0.20f, color, strokeWidth);
                     DrawCircle(cx + r * 0.24f, cy + r * 0.62f, r * 0.10f, color, strokeWidth);
+                    break;
+                case "clock":
+                    DrawCircle(cx, cy, r * 0.80f, color, strokeWidth);
+                    DrawLine(cx, cy, cx, cy - r * 0.46f, color, strokeWidth);
+                    DrawLine(cx, cy, cx + r * 0.34f, cy + r * 0.18f, color, strokeWidth);
+                    break;
+                case "timer":
+                    DrawLine(cx - r * 0.24f, cy - r * 0.86f, cx + r * 0.24f, cy - r * 0.86f, color, strokeWidth);
+                    DrawLine(cx, cy - r * 0.86f, cx, cy - r * 0.66f, color, strokeWidth);
+                    DrawCircle(cx, cy + r * 0.08f, r * 0.72f, color, strokeWidth);
+                    DrawLine(cx, cy + r * 0.08f, cx + r * 0.28f, cy - r * 0.22f, color, strokeWidth);
+                    break;
+                case "cloud-sun":
+                    DrawCircle(cx - r * 0.28f, cy - r * 0.28f, r * 0.28f, color, strokeWidth);
+                    DrawLine(cx - r * 0.28f, cy - r * 0.80f, cx - r * 0.28f, cy - r * 0.68f, color, strokeWidth);
+                    DrawLine(cx - r * 0.80f, cy - r * 0.28f, cx - r * 0.68f, cy - r * 0.28f, color, strokeWidth);
+                    DrawRoundedRect(new RectangleF(cx - r * 0.34f, cy - r * 0.04f, r * 1.18f, r * 0.70f), r * 0.35f, color, strokeWidth);
+                    break;
+                case "check-square":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.74f, cy - r * 0.74f, r * 1.48f, r * 1.48f), 2.5f, color, strokeWidth);
+                    DrawLine(cx - r * 0.36f, cy + r * 0.02f, cx - r * 0.08f, cy + r * 0.32f, color, strokeWidth);
+                    DrawLine(cx - r * 0.08f, cy + r * 0.32f, cx + r * 0.42f, cy - r * 0.28f, color, strokeWidth);
+                    break;
+                case "users":
+                    DrawCircle(cx - r * 0.22f, cy - r * 0.32f, r * 0.28f, color, strokeWidth);
+                    using (var ug = new GraphicsPath())
+                    {
+                        ug.AddArc(cx - r * 0.76f, cy + r * 0.14f, r * 1.08f, r * 0.82f, 180, 180);
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, ug);
+                    }
+                    DrawCircle(cx + r * 0.42f, cy - r * 0.24f, r * 0.20f, color, strokeWidth);
+                    DrawLine(cx + r * 0.62f, cy + r * 0.22f, cx + r * 0.78f, cy + r * 0.56f, color, strokeWidth);
+                    break;
+                case "quote":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.70f, cy - r * 0.48f, r * 0.54f, r * 0.54f), 2.0f, color, strokeWidth);
+                    DrawLine(cx - r * 0.16f, cy + r * 0.06f, cx - r * 0.42f, cy + r * 0.54f, color, strokeWidth);
+                    DrawRoundedRect(new RectangleF(cx + r * 0.14f, cy - r * 0.48f, r * 0.54f, r * 0.54f), 2.0f, color, strokeWidth);
+                    DrawLine(cx + r * 0.68f, cy + r * 0.06f, cx + r * 0.42f, cy + r * 0.54f, color, strokeWidth);
+                    break;
+                case "hourglass":
+                    DrawLine(cx - r * 0.56f, cy - r * 0.78f, cx + r * 0.56f, cy - r * 0.78f, color, strokeWidth);
+                    DrawLine(cx - r * 0.56f, cy + r * 0.78f, cx + r * 0.56f, cy + r * 0.78f, color, strokeWidth);
+                    DrawLine(cx - r * 0.46f, cy - r * 0.78f, cx + r * 0.46f, cy + r * 0.78f, color, strokeWidth);
+                    DrawLine(cx + r * 0.46f, cy - r * 0.78f, cx - r * 0.46f, cy + r * 0.78f, color, strokeWidth);
+                    break;
+                case "trending-up":
+                    DrawLine(cx - r * 0.78f, cy + r * 0.42f, cx - r * 0.18f, cy - r * 0.18f, color, strokeWidth);
+                    DrawLine(cx - r * 0.18f, cy - r * 0.18f, cx + r * 0.18f, cy + r * 0.16f, color, strokeWidth);
+                    DrawLine(cx + r * 0.18f, cy + r * 0.16f, cx + r * 0.76f, cy - r * 0.46f, color, strokeWidth);
+                    DrawLine(cx + r * 0.36f, cy - r * 0.46f, cx + r * 0.76f, cy - r * 0.46f, color, strokeWidth);
+                    DrawLine(cx + r * 0.76f, cy - r * 0.46f, cx + r * 0.76f, cy - r * 0.06f, color, strokeWidth);
+                    break;
+                case "lock":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.62f, cy - r * 0.08f, r * 1.24f, r * 0.90f), 2.5f, color, strokeWidth);
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddArc(cx - r * 0.38f, cy - r * 0.80f, r * 0.76f, r * 0.86f, 180, 180);
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, gp);
+                    }
+                    FillCircle(cx, cy + r * 0.34f, r * 0.11f, color);
+                    break;
+                case "island":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.88f, cy - r * 0.36f, r * 1.76f, r * 0.72f), r * 0.36f, color, strokeWidth);
+                    FillCircle(cx - r * 0.42f, cy, r * 0.14f, color);
+                    FillCircle(cx + r * 0.42f, cy, r * 0.12f, color);
+                    break;
+                case "taskbar":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.88f, cy - r * 0.62f, r * 1.76f, r * 1.24f), 2.5f, color, strokeWidth);
+                    DrawLine(cx - r * 0.86f, cy + r * 0.24f, cx + r * 0.86f, cy + r * 0.24f, color, strokeWidth);
+                    FillCircle(cx - r * 0.42f, cy + r * 0.43f, r * 0.09f, color);
+                    FillCircle(cx, cy + r * 0.43f, r * 0.09f, color);
+                    FillCircle(cx + r * 0.42f, cy + r * 0.43f, r * 0.09f, color);
+                    break;
+                case "gauge":
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddArc(cx - r * 0.82f, cy - r * 0.72f, r * 1.64f, r * 1.64f, 155, 230);
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, gp);
+                    }
+                    DrawLine(cx, cy + r * 0.10f, cx + r * 0.42f, cy - r * 0.34f, color, strokeWidth);
+                    FillCircle(cx, cy + r * 0.10f, r * 0.14f, color);
+                    break;
+                case "radio":
+                    FillCircle(cx, cy, r * 0.18f, color);
+                    using (var gp = new GraphicsPath())
+                    {
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        gp.AddArc(cx - r * 0.52f, cy - r * 0.52f, r * 1.04f, r * 1.04f, -45, 90);
+                        _g.DrawPath(pen, gp);
+                        gp.Reset();
+                        gp.AddArc(cx - r * 0.52f, cy - r * 0.52f, r * 1.04f, r * 1.04f, 135, 90);
+                        _g.DrawPath(pen, gp);
+                        gp.Reset();
+                        gp.AddArc(cx - r * 0.86f, cy - r * 0.86f, r * 1.72f, r * 1.72f, -45, 90);
+                        _g.DrawPath(pen, gp);
+                        gp.Reset();
+                        gp.AddArc(cx - r * 0.86f, cy - r * 0.86f, r * 1.72f, r * 1.72f, 135, 90);
+                        _g.DrawPath(pen, gp);
+                    }
+                    break;
+                case "trash-2":
+                    DrawLine(cx - r * 0.72f, cy - r * 0.46f, cx + r * 0.72f, cy - r * 0.46f, color, strokeWidth);
+                    DrawLine(cx - r * 0.28f, cy - r * 0.74f, cx + r * 0.28f, cy - r * 0.74f, color, strokeWidth);
+                    DrawLine(cx - r * 0.28f, cy - r * 0.74f, cx - r * 0.28f, cy - r * 0.46f, color, strokeWidth);
+                    DrawLine(cx + r * 0.28f, cy - r * 0.74f, cx + r * 0.28f, cy - r * 0.46f, color, strokeWidth);
+                    DrawRoundedRect(new RectangleF(cx - r * 0.54f, cy - r * 0.46f, r * 1.08f, r * 1.24f), 2.0f, color, strokeWidth);
+                    DrawLine(cx - r * 0.18f, cy - r * 0.14f, cx - r * 0.18f, cy + r * 0.46f, color, strokeWidth * 0.9f);
+                    DrawLine(cx + r * 0.18f, cy - r * 0.14f, cx + r * 0.18f, cy + r * 0.46f, color, strokeWidth * 0.9f);
+                    break;
+                case "pin":
+                    DrawLine(cx, cy + r * 0.22f, cx, cy + r * 0.86f, color, strokeWidth);
+                    DrawRoundedRect(new RectangleF(cx - r * 0.46f, cy - r * 0.24f, r * 0.92f, r * 0.46f), 2.0f, color, strokeWidth);
+                    DrawLine(cx - r * 0.30f, cy - r * 0.72f, cx + r * 0.30f, cy - r * 0.72f, color, strokeWidth);
+                    DrawLine(cx - r * 0.24f, cy - r * 0.72f, cx - r * 0.30f, cy - r * 0.24f, color, strokeWidth);
+                    DrawLine(cx + r * 0.24f, cy - r * 0.72f, cx + r * 0.30f, cy - r * 0.24f, color, strokeWidth);
+                    break;
+                case "refresh-cw":
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddArc(cx - r * 0.72f, cy - r * 0.72f, r * 1.44f, r * 1.44f, -40, 290);
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, gp);
+                    }
+                    DrawLine(cx + r * 0.56f, cy - r * 0.82f, cx + r * 0.56f, cy - r * 0.34f, color, strokeWidth);
+                    DrawLine(cx + r * 0.14f, cy - r * 0.34f, cx + r * 0.56f, cy - r * 0.34f, color, strokeWidth);
+                    break;
+                case "eye-off":
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddArc(cx - r * 0.84f, cy - r * 0.46f, r * 1.68f, r * 1.06f, 200, 140);
+                        gp.AddArc(cx - r * 0.84f, cy - r * 0.60f, r * 1.68f, r * 1.06f, 20, 140);
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, gp);
+                    }
+                    DrawLine(cx - r * 0.68f, cy - r * 0.68f, cx + r * 0.68f, cy + r * 0.68f, color, strokeWidth);
+                    break;
+                case "activity":
+                    DrawLine(cx - r * 0.86f, cy, cx - r * 0.46f, cy, color, strokeWidth);
+                    DrawLine(cx - r * 0.46f, cy, cx - r * 0.20f, cy - r * 0.64f, color, strokeWidth);
+                    DrawLine(cx - r * 0.20f, cy - r * 0.64f, cx + r * 0.20f, cy + r * 0.64f, color, strokeWidth);
+                    DrawLine(cx + r * 0.20f, cy + r * 0.64f, cx + r * 0.46f, cy, color, strokeWidth);
+                    DrawLine(cx + r * 0.46f, cy, cx + r * 0.86f, cy, color, strokeWidth);
+                    break;
+                case "monitor":
+                    DrawRoundedRect(new RectangleF(cx - r * 0.84f, cy - r * 0.64f, r * 1.68f, r * 1.06f), 2.5f, color, strokeWidth);
+                    DrawLine(cx, cy + r * 0.42f, cx, cy + r * 0.78f, color, strokeWidth);
+                    DrawLine(cx - r * 0.42f, cy + r * 0.78f, cx + r * 0.42f, cy + r * 0.78f, color, strokeWidth);
+                    break;
+                case "external-link":
+                    DrawLine(cx - r * 0.14f, cy - r * 0.56f, cx - r * 0.66f, cy - r * 0.56f, color, strokeWidth);
+                    DrawLine(cx - r * 0.66f, cy - r * 0.56f, cx - r * 0.66f, cy + r * 0.66f, color, strokeWidth);
+                    DrawLine(cx - r * 0.66f, cy + r * 0.66f, cx + r * 0.56f, cy + r * 0.66f, color, strokeWidth);
+                    DrawLine(cx + r * 0.56f, cy + r * 0.66f, cx + r * 0.56f, cy + r * 0.14f, color, strokeWidth);
+                    DrawLine(cx + r * 0.12f, cy - r * 0.74f, cx + r * 0.74f, cy - r * 0.74f, color, strokeWidth);
+                    DrawLine(cx + r * 0.74f, cy - r * 0.74f, cx + r * 0.74f, cy - r * 0.12f, color, strokeWidth);
+                    DrawLine(cx - r * 0.10f, cy + r * 0.10f, cx + r * 0.72f, cy - r * 0.72f, color, strokeWidth);
+                    break;
+                case "maximize-2":
+                    DrawLine(cx + r * 0.22f, cy - r * 0.76f, cx + r * 0.76f, cy - r * 0.76f, color, strokeWidth);
+                    DrawLine(cx + r * 0.76f, cy - r * 0.76f, cx + r * 0.76f, cy - r * 0.22f, color, strokeWidth);
+                    DrawLine(cx + r * 0.14f, cy - r * 0.14f, cx + r * 0.74f, cy - r * 0.74f, color, strokeWidth);
+                    DrawLine(cx - r * 0.22f, cy + r * 0.76f, cx - r * 0.76f, cy + r * 0.76f, color, strokeWidth);
+                    DrawLine(cx - r * 0.76f, cy + r * 0.76f, cx - r * 0.76f, cy + r * 0.22f, color, strokeWidth);
+                    DrawLine(cx - r * 0.14f, cy + r * 0.14f, cx - r * 0.74f, cy + r * 0.74f, color, strokeWidth);
+                    break;
+                case "power":
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddArc(cx - r * 0.70f, cy - r * 0.62f, r * 1.40f, r * 1.40f, -55, 290);
+                        using var pen = new Pen(ApplyOpacity(color), strokeWidth) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                        _g.DrawPath(pen, gp);
+                    }
+                    DrawLine(cx, cy - r * 0.84f, cx, cy - r * 0.04f, color, strokeWidth);
                     break;
                 default:
                     DrawCircle(cx, cy, r * 0.65f, color, strokeWidth);

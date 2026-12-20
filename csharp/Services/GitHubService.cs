@@ -152,6 +152,10 @@ namespace OpenPixel.Services
         {
             try
             {
+                user = (user ?? "").Trim().TrimStart('@');
+                int ghSlash = user.IndexOf("github.com/", StringComparison.OrdinalIgnoreCase);
+                if (ghSlash >= 0) user = user.Substring(ghSlash + "github.com/".Length).Trim('/').Split('/')[0];
+
                 int year = state.GitHub.SelectedYear;
                 if (year < 2008 || year > DateTime.Today.Year) year = DateTime.Today.Year;
                 string url = "https://github.com/users/" + Uri.EscapeDataString(user) + "/contributions";
@@ -159,7 +163,10 @@ namespace OpenPixel.Services
                 {
                     url += $"?from={year}-01-01&to={year}-12-31";
                 }
-                using HttpResponseMessage response = await Http.GetAsync(url).ConfigureAwait(false);
+                using var reqMsg = new HttpRequestMessage(HttpMethod.Get, url);
+                reqMsg.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml");
+                reqMsg.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OpenPixel/" + AutoUpdater.CurrentVersion);
+                using HttpResponseMessage response = await Http.SendAsync(reqMsg).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                     throw new InvalidOperationException("No GitHub user named @" + user + ".");
                 if (response.StatusCode == (HttpStatusCode)429)
@@ -262,6 +269,9 @@ namespace OpenPixel.Services
         {
             try
             {
+                user = (user ?? "").Trim().TrimStart('@');
+                int ghSlash = user.IndexOf("github.com/", StringComparison.OrdinalIgnoreCase);
+                if (ghSlash >= 0) user = user.Substring(ghSlash + "github.com/".Length).Trim('/').Split('/')[0];
                 string url = "https://api.github.com/users/" + Uri.EscapeDataString(user) + "/repos?sort=updated&per_page=30&type=owner";
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");

@@ -92,7 +92,7 @@ namespace OpenPixel.Services
             }
             long nowMs = ConfigManager.GetTickMs();
             bool toastActive = state.ToastActive && (state.ToastPopupType == TopPopupType.Volume || state.ToastPopupType == TopPopupType.Brightness);
-            if (!toastActive && nowMs - _lastSyncMs < 250) return;
+            if (!toastActive && nowMs - _lastSyncMs < 80) return;
             _lastSyncMs = nowMs;
             _suppressActive = true;
             try
@@ -104,10 +104,12 @@ namespace OpenPixel.Services
                         if (!Win32Layered.IsWindowVisible(hwnd)) return true;
                         if (GetWindowTextLengthW(hwnd) != 0) return true;
                         long ex = Win32Layered.GetWindowLongPtr(hwnd, -20).ToInt64();
-                        if ((ex & 0x08000000L) == 0) return true; // Must be WS_EX_NOACTIVATE
                         var sb = new StringBuilder(64);
                         GetClassNameW(hwnd, sb, sb.Capacity);
-                        if (!string.Equals(sb.ToString(), "XamlExplorerHostIslandWindow", StringComparison.Ordinal))
+                        string cls = sb.ToString();
+                        bool isWin11Osd = string.Equals(cls, "XamlExplorerHostIslandWindow", StringComparison.Ordinal) && (ex & 0x08000000L) != 0;
+                        bool isWin10Osd = string.Equals(cls, "NativeHWNDHost", StringComparison.Ordinal) && (ex & 0x00000080L) != 0;
+                        if (!isWin11Osd && !isWin10Osd)
                             return true;
 
                         lock (Gate)

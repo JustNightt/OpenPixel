@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Windows app <code>v0.5.151</code> &nbsp;·&nbsp; Android deck <code>v0.5.151</code> &nbsp;·&nbsp; iOS Web Deck <code>v0.5.151</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
+  Windows app <code>v0.5.152</code> &nbsp;·&nbsp; Android deck <code>v0.5.152</code> &nbsp;·&nbsp; iOS Web Deck <code>v0.5.152</code> &nbsp;·&nbsp; <a href="https://discord.gg/wtTcA6WaaK"><strong>Join our Discord</strong></a>
 </p>
 
 **OpenPixel** is a native Windows 10/11 Dynamic Island, optical Liquid Glass desktop widget suite, and custom bottom taskbar / macOS Dock built in **C# / .NET 10 + Rust** (`openpixel_native`) for fast boot times, smooth high-refresh-rate animations, and low memory usage, paired with **OpenPixel Deck** (`main.apk` for Android and the local Wi-Fi Web Deck for iOS).

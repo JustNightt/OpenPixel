@@ -124,7 +124,7 @@ namespace OpenPixel.UI
                     if (_state.Settings.ReduceMotion || MathF.Abs(target - _smoothIdx) > 8.0f)
                         _smoothIdx = target;
                     else
-                        _smoothIdx += (target - _smoothIdx) * (1.0f - MathF.Exp(-dt * 12.0f));
+                        _smoothIdx += (target - _smoothIdx) * (1.0f - MathF.Exp(-dt * 7.5f));
                 }
                 RenderAndPresent();
             };
@@ -536,12 +536,32 @@ namespace OpenPixel.UI
                 lyricsRect = new SKRect(leftW + 24.0f, 76.0f, w - 56.0f, h - 48.0f);
             }
 
-            // Fast zero-blur layered drop shadow + rounded Album Art
+            // Subtle Apple-style frosted Liquid Glass live clock pill placed beside Close (top-right, clear of Display picker!)
+            string topClock = _state.Settings.Use24HourClock
+                ? DateTime.Now.ToString("ddd  HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                : DateTime.Now.ToString("ddd  h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
+            var clkPill = new SKRect(_closeRect.Left - 132.0f, topY, _closeRect.Left - 10.0f, topY + 34.0f);
+            using (var cp = new SKPaint { Color = new SKColor(255, 255, 255, 24), IsAntialias = true })
+                canvas.DrawRoundRect(clkPill, 17.0f, 17.0f, cp);
+            using (var clkRim = new SKPaint { Color = new SKColor(255, 255, 255, 58), IsAntialias = true, IsStroke = true, StrokeWidth = 1.0f })
+                canvas.DrawRoundRect(clkPill, 17.0f, 17.0f, clkRim);
+            using (var cf = new SKFont(SkMono, 12.2f) { Edging = SKFontEdging.Antialias, Subpixel = true })
+                DrawCenteredSkText(canvas, topClock, cf, new SKColor(250, 250, 255, 230), clkPill, SKTextAlign.Center);
+
+            // Ambient glowing halo behind rounded Album Art (pulses gently when playing)
             var artSkRect = new SKRect(artX, artY, artX + artSz, artY + artSz);
-            using (var sh1 = new SKPaint { Color = new SKColor(0, 0, 0, 52), IsAntialias = true })
-                canvas.DrawRoundRect(new SKRect(artSkRect.Left - 4, artSkRect.Top + 10, artSkRect.Right + 4, artSkRect.Bottom + 18), 26, 26, sh1);
-            using (var sh2 = new SKPaint { Color = new SKColor(0, 0, 0, 72), IsAntialias = true })
-                canvas.DrawRoundRect(new SKRect(artSkRect.Left + 2, artSkRect.Top + 6, artSkRect.Right - 2, artSkRect.Bottom + 12), 23, 23, sh2);
+            float haloPulse = isPlaying ? (1.0f + 0.04f * MathF.Sin(t * 2.2f)) : 0.94f;
+            float haloR = artSz * 0.72f * haloPulse;
+            using (var haloSh = SKShader.CreateRadialGradient(
+                new SKPoint(artSkRect.MidX, artSkRect.MidY), haloR,
+                new[] { dom.WithAlpha(isPlaying ? (byte)96 : (byte)48), dom.WithAlpha(0) }, SKShaderTileMode.Clamp))
+            using (var haloP = new SKPaint { Shader = haloSh, BlendMode = SKBlendMode.Screen })
+                canvas.DrawCircle(artSkRect.MidX, artSkRect.MidY, haloR, haloP);
+
+            using (var sh1 = new SKPaint { Color = new SKColor(0, 0, 0, 62), IsAntialias = true })
+                canvas.DrawRoundRect(new SKRect(artSkRect.Left - 6, artSkRect.Top + 12, artSkRect.Right + 6, artSkRect.Bottom + 22), 28, 28, sh1);
+            using (var sh2 = new SKPaint { Color = new SKColor(0, 0, 0, 82), IsAntialias = true })
+                canvas.DrawRoundRect(new SKRect(artSkRect.Left + 2, artSkRect.Top + 6, artSkRect.Right - 2, artSkRect.Bottom + 14), 24, 24, sh2);
 
             canvas.Save();
             using (var clipPath = new SKPath())
@@ -567,24 +587,38 @@ namespace OpenPixel.UI
             using (var af = new SKFont(SkRegular, portrait ? 15.0f : 17.0f) { Edging = SKFontEdging.Antialias, Subpixel = true })
                 DrawCenteredSkText(canvas, Ellipsize(artist, af, infoW), af, new SKColor(236, 238, 246, 205), new SKRect(infoX, artistY, infoX + infoW, artistY + 24.0f), SKTextAlign.Center);
 
-            // Progress scrubber
-            _scrubRect = new RectangleF(infoX, barY - 8.0f, infoW, 20.0f);
+            // Progress scrubber with hover glow & round thumb knob
+            _scrubRect = new RectangleF(infoX, barY - 10.0f, infoW, 24.0f);
+            bool scrubHov = _scrubRect.Contains(_hoverPt);
+            float trackH = scrubHov ? 7.0f : 5.5f;
             float prog = (hasSession && durSec > 0.1) ? Math.Clamp((float)(posSec / durSec), 0.0f, 1.0f) : 0.0f;
             using (var trkP = new SKPaint { Color = new SKColor(255, 255, 255, 58), IsAntialias = true })
-                canvas.DrawRoundRect(new SKRect(infoX, barY, infoX + infoW, barY + 5.5f), 2.75f, 2.75f, trkP);
+                canvas.DrawRoundRect(new SKRect(infoX, barY, infoX + infoW, barY + trackH), trackH * 0.5f, trackH * 0.5f, trkP);
             if (prog > 0.004f)
             {
+                float fillEnd = infoX + Math.Max(trackH, infoW * prog);
                 using var fillP = new SKPaint { Color = sliderCol, IsAntialias = true };
-                canvas.DrawRoundRect(new SKRect(infoX, barY, infoX + Math.Max(6.0f, infoW * prog), barY + 5.5f), 2.75f, 2.75f, fillP);
+                canvas.DrawRoundRect(new SKRect(infoX, barY, fillEnd, barY + trackH), trackH * 0.5f, trackH * 0.5f, fillP);
+                if (scrubHov)
+                {
+                    using var knobP = new SKPaint { Color = SKColors.White, IsAntialias = true };
+                    canvas.DrawCircle(fillEnd, barY + trackH * 0.5f, 7.0f, knobP);
+                }
             }
             using (var tmF = new SKFont(SkMono, 12.0f) { Edging = SKFontEdging.Antialias, Subpixel = true })
             {
-                DrawCenteredSkText(canvas, IslandTabsRenderer.FormatTimeSec(posSec), tmF, new SKColor(240, 242, 248, 190), new SKRect(infoX, barY + 10.0f, infoX + 64.0f, barY + 26.0f), SKTextAlign.Left);
-                DrawCenteredSkText(canvas, "-" + IslandTabsRenderer.FormatTimeSec(Math.Max(0.0, durSec - posSec)), tmF, new SKColor(240, 242, 248, 190), new SKRect(infoX + infoW - 64.0f, barY + 10.0f, infoX + infoW, barY + 26.0f), SKTextAlign.Right);
+                DrawCenteredSkText(canvas, IslandTabsRenderer.FormatTimeSec(posSec), tmF, new SKColor(240, 242, 248, 190), new SKRect(infoX, barY + 12.0f, infoX + 64.0f, barY + 28.0f), SKTextAlign.Left);
+                DrawCenteredSkText(canvas, "-" + IslandTabsRenderer.FormatTimeSec(Math.Max(0.0, durSec - posSec)), tmF, new SKColor(240, 242, 248, 190), new SKRect(infoX + infoW - 64.0f, barY + 12.0f, infoX + infoW, barY + 28.0f), SKTextAlign.Right);
             }
 
-            // Playback controls with crisp vector icons (zero Unicode square boxes!)
+            // Frosted Liquid Glass control dock pill wrapping Prev / Play / Next
             float midX = infoX + infoW * 0.5f;
+            var dockPill = new SKRect(midX - 96.0f, ctrlY - 12.0f, midX + 96.0f, ctrlY + 50.0f);
+            using (var dp = new SKPaint { Color = new SKColor(255, 255, 255, 22), IsAntialias = true })
+                canvas.DrawRoundRect(dockPill, 31.0f, 31.0f, dp);
+            using (var dr = new SKPaint { Color = new SKColor(255, 255, 255, 62), IsAntialias = true, IsStroke = true, StrokeWidth = 1.0f })
+                canvas.DrawRoundRect(dockPill, 31.0f, 31.0f, dr);
+
             _prevRect = new RectangleF(midX - 76.0f, ctrlY, 38.0f, 38.0f);
             _playRect = new RectangleF(midX - 23.0f, ctrlY - 4.0f, 46.0f, 46.0f);
             _nextRect = new RectangleF(midX + 38.0f, ctrlY, 38.0f, 38.0f);

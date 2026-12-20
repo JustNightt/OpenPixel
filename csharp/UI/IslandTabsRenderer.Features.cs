@@ -210,37 +210,67 @@ namespace OpenPixel.UI
             LiquidGlassRenderer r, GlobalAppState state,
             float x, float y, float w, ThemeSpec theme, float timeSec)
         {
+            TerminalService.EnsureTabs(state);
             string cwd = TerminalService.ResolveCwd(state);
             string shellName = state.Settings.TerminalShell == "CMD" ? "CMD" : "PowerShell";
 
-            // Modern terminal header bar (right-to-left measured chips so PowerShell / Folder / Clear never truncate)
-            Color statusDot = state.TerminalBusy ? Color.FromArgb(255, 255, 189, 46) : Color.FromArgb(255, 48, 209, 88);
-            r.FillCircle(x + 6.0f, y + 11.0f, 4.0f, statusDot);
-            float termTitleW = MeasureButtonWidth(r, state, "Terminal", 14.5f, true, 10.0f, 76.0f, 130.0f);
-            r.DrawTextStr("Terminal", new RectangleF(x + 16.0f, y - 1.0f, termTitleW, 22.0f), 14.5f, true, theme.TextPrimary);
+            // Multi-tab bar + shell switcher (PowerShell / CMD) + Folder + Clear
+            float tx = x;
+            int tabCount = Math.Max(1, state.TerminalTabs.Count);
+            float rightActionsW = 198.0f;
+            float maxTabsRight = x + w - rightActionsW;
+            for (int ti = 0; ti < tabCount && tx < maxTabsRight - 56.0f; ti++)
+            {
+                var tab = state.TerminalTabs[ti];
+                bool isAct = ti == state.ActiveTerminalTabIndex;
+                string tLbl = (tab.Shell == "CMD" ? "CMD" : "PS") + $" {ti + 1}";
+                float tw = tabCount > 1 ? 66.0f : 52.0f;
+                var tabR = new RectangleF(tx, y + 1.0f, tw, 22.0f);
+                r.FillRoundedRect(tabR, 7.0f, isAct
+                    ? Color.FromArgb(46, theme.Accent.R, theme.Accent.G, theme.Accent.B)
+                    : Color.FromArgb(20, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+                r.DrawRoundedRect(tabR, 7.0f, isAct
+                    ? Color.FromArgb(135, theme.Accent.R, theme.Accent.G, theme.Accent.B)
+                    : Color.FromArgb(30, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B), 1.0f);
+                r.DrawTextStr(tLbl, new RectangleF(tabR.X + 6.0f, tabR.Y, tabR.Width - (tabCount > 1 ? 22.0f : 12.0f), tabR.Height),
+                    8.8f, isAct, isAct ? theme.TextPrimary : theme.TextMuted, mono: true);
+                int capTi = ti;
+                if (tabCount > 1)
+                {
+                    var closeR = new RectangleF(tabR.Right - 17.0f, tabR.Y + 2.0f, 15.0f, 18.0f);
+                    r.DrawTextStr("×", closeR, 9.6f, true, theme.TextMuted, hAlign: StringAlignment.Center);
+                    r.AddHitRegion($"term-tab-close-{capTi}", closeR, () => TerminalService.CloseTab(state, capTi));
+                }
+                r.AddHitRegion($"term-tab-{capTi}", new RectangleF(tabR.X, tabR.Y, tabR.Width - (tabCount > 1 ? 18.0f : 0.0f), tabR.Height),
+                    () => TerminalService.SwitchTab(state, capTi));
+                tx += tw + 5.0f;
+            }
+            if (tabCount < 5 && tx + 24.0f <= maxTabsRight)
+            {
+                var addTabR = new RectangleF(tx, y + 1.0f, 24.0f, 22.0f);
+                r.FillRoundedRect(addTabR, 7.0f, Color.FromArgb(24, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
+                r.DrawTextStr("+", addTabR, 11.5f, true, theme.TextPrimary, hAlign: StringAlignment.Center);
+                r.AddHitRegion("term-tab-new", addTabR, () => TerminalService.NewTab(state));
+            }
 
-            float clearW = MeasureButtonWidth(r, state, "Clear", 9.7f, true, 18.0f, 52.0f, 88.0f);
-            float folderW = MeasureButtonWidth(r, state, "Folder", 9.7f, true, 18.0f, 56.0f, 96.0f);
-            float shellW = MeasureButtonWidth(r, state, shellName, 9.7f, true, 20.0f, 78.0f, 134.0f);
+            // Right-aligned explicit PowerShell / CMD toggle + Folder + Clear
+            var clearChip = new RectangleF(x + w - 48.0f, y + 1.0f, 48.0f, 22.0f);
+            var folderChip = new RectangleF(clearChip.X - 54.0f, y + 1.0f, 48.0f, 22.0f);
+            var cmdChip = new RectangleF(folderChip.X - 42.0f, y + 1.0f, 36.0f, 22.0f);
+            var psChip = new RectangleF(cmdChip.X - 40.0f, y + 1.0f, 34.0f, 22.0f);
 
-            var clearChip = new RectangleF(x + w - clearW, y + 1.0f, clearW, 22.0f);
-            var folderChip = new RectangleF(clearChip.X - 6.0f - folderW, y + 1.0f, folderW, 22.0f);
-            var shellChip = new RectangleF(folderChip.X - 6.0f - shellW, y + 1.0f, shellW, 22.0f);
-
-            // Clickable working directory pill in remaining middle space
-            float cwdX = x + 16.0f + termTitleW + 6.0f;
-            float cwdW = Math.Max(48.0f, shellChip.X - 6.0f - cwdX);
-            var cwdPill = new RectangleF(cwdX, y + 1.0f, cwdW, 22.0f);
-            r.FillRoundedRect(cwdPill, 7.0f, Color.FromArgb(theme.IsLight ? 16 : 22, theme.TextPrimary.R, theme.TextPrimary.G, theme.TextPrimary.B));
-            // Budget the characters by the room the chips leave. Shortening to 48 characters
-            // and then cutting the pill to 32 px used to hide the whole path behind an ellipsis.
-            int cwdChars = Math.Clamp((int)((cwdW - 18.0f) / 6.4f), 6, 48);
-            if (cwdW >= 62.0f)
-            r.DrawTextStr(ShortenPath(cwd, cwdChars), new RectangleF(cwdPill.X + 8.0f, cwdPill.Y, Math.Max(16.0f, cwdPill.Width - 16.0f), cwdPill.Height),
-                8.8f, false, theme.TextMuted, mono: true);
-            r.AddHitRegion("term-cwd", cwdPill, () => FeatureActions.PickTerminalFolder(state));
-
-            FeatureChip(r, state, "term-shell", shellName, shellChip, theme, true, () => FeatureActions.CycleTerminalShell(state));
+            FeatureChip(r, state, "term-ps", "PS", psChip, theme, shellName == "PowerShell", () =>
+            {
+                state.Settings.TerminalShell = "PowerShell";
+                if (state.TerminalTabs.Count > 0) state.TerminalTabs[Math.Clamp(state.ActiveTerminalTabIndex, 0, state.TerminalTabs.Count - 1)].Shell = "PowerShell";
+                ConfigManager.SaveAtomic(state);
+            });
+            FeatureChip(r, state, "term-cmd", "CMD", cmdChip, theme, shellName == "CMD", () =>
+            {
+                state.Settings.TerminalShell = "CMD";
+                if (state.TerminalTabs.Count > 0) state.TerminalTabs[Math.Clamp(state.ActiveTerminalTabIndex, 0, state.TerminalTabs.Count - 1)].Shell = "CMD";
+                ConfigManager.SaveAtomic(state);
+            });
             FeatureChip(r, state, "term-folder", "Folder", folderChip, theme, false, () => FeatureActions.PickTerminalFolder(state));
             FeatureChip(r, state, "term-clear", "Clear", clearChip, theme, false, () => FeatureActions.ClearTerminal(state));
 
@@ -961,23 +991,26 @@ namespace OpenPixel.UI
 
                 if (state.Discord.VoiceChannels.Count > 0)
                 {
-                    FeatureLabel(r, state.Discord.InVoice ? "Switch voice channel" : "Quick-join voice channels", x, y + 40.0f, w, theme);
-                    int maxCh = Math.Min(3, state.Discord.VoiceChannels.Count);
+                    FeatureLabel(r, state.Discord.InVoice ? "Switch voice channel" : "Quick-join voice channels", x, y + 36.0f, w, theme);
+                    int maxCh = Math.Min(4, state.Discord.VoiceChannels.Count);
+                    float rowStep = maxCh >= 4 ? 26.5f : 31.0f;
+                    float rowH = maxCh >= 4 ? 24.0f : 28.0f;
                     for (int i = 0; i < maxCh; i++)
                     {
                         var ch = state.Discord.VoiceChannels[i];
                         bool isCurrentCh = state.Discord.InVoice && string.Equals(ch.Id, state.Discord.ChannelId, StringComparison.Ordinal);
-                        float cy = y + 58.0f + i * 32.0f;
-                        var chRect = new RectangleF(x, cy, w, 28.0f);
-                        FeatureCard(r, chRect, theme, 9.0f);
-                        r.DrawLucideIcon("volume", chRect.X + 14.0f, chRect.Y + 14.0f, 12.0f,
+                        float cy = y + 52.0f + i * rowStep;
+                        var chRect = new RectangleF(x, cy, w, rowH);
+                        FeatureCard(r, chRect, theme, 8.5f);
+                        r.DrawLucideIcon("volume", chRect.X + 13.0f, chRect.Y + rowH * 0.5f, 11.5f,
                             isCurrentCh ? Color.FromArgb(255, 48, 209, 88) : Color.FromArgb(255, 88, 101, 242), 1.7f);
                         string chLabel = string.IsNullOrWhiteSpace(ch.GuildName) ? ch.Name : $"{ch.Name} · {ch.GuildName}";
-                        r.DrawTextStr(EndEllipsis(chLabel, 34), new RectangleF(chRect.X + 26.0f, chRect.Y, chRect.Width - 96.0f, 28.0f), 9.4f, true, theme.TextPrimary);
+                        r.DrawTextStr(EndEllipsis(chLabel, 34), new RectangleF(chRect.X + 25.0f, chRect.Y, chRect.Width - 90.0f, rowH), 9.2f, true, theme.TextPrimary);
                         string capturedChId = ch.Id;
+                        string capturedGid = ch.GuildId;
                         FeatureChip(r, state, $"disc-join-{i}", isCurrentCh ? "Here" : "Join",
-                            new RectangleF(chRect.Right - 58.0f, chRect.Y + 3.0f, 52.0f, 22.0f), theme, isCurrentCh,
-                            () => DiscordService.JoinVoiceChannel(state, capturedChId), !isCurrentCh);
+                            new RectangleF(chRect.Right - 56.0f, chRect.Y + (rowH - 20.0f) * 0.5f, 50.0f, 20.0f), theme, isCurrentCh,
+                            () => DiscordService.JoinVoiceChannel(state, capturedChId, capturedGid), !isCurrentCh);
                     }
                 }
                 else
@@ -1031,30 +1064,35 @@ namespace OpenPixel.UI
             for (int i = 0; i < max; i++)
             {
                 DiscordMemberInfo member = state.Discord.Members[i];
-                float my = y + 77.0f + i * 27.0f;
+                float my = y + 76.0f + i * 31.0f;
+                var mCard = new RectangleF(x, my - 2.0f, w, 27.0f);
+                FeatureCard(r, mCard, theme, 8.0f);
+
                 Color colour = MemberColor(member.Name);
+                float avCx = x + 15.0f;
+                float avCy = my + 11.5f;
                 if (member.Speaking)
-                    r.FillCircle(x + 11.0f, my + 10.0f, 11.8f, Color.FromArgb(220, 48, 209, 88));
-                r.FillCircle(x + 11.0f, my + 10.0f, 9.6f, Color.FromArgb(225, colour.R, colour.G, colour.B));
-                r.DrawTextStr(Initials(member.Name), new RectangleF(x + 1.0f, my, 20.0f, 20.0f), 7.4f, true,
+                    r.FillCircle(avCx, avCy, 11.0f, Color.FromArgb(220, 48, 209, 88));
+                r.FillCircle(avCx, avCy, 9.0f, Color.FromArgb(230, colour.R, colour.G, colour.B));
+                r.DrawTextStr(Initials(member.Name), new RectangleF(avCx - 9.0f, avCy - 9.0f, 18.0f, 18.0f), 7.6f, true,
                     Color.White, hAlign: StringAlignment.Center);
-                r.DrawTextStr(EndEllipsis(member.Name, 18), new RectangleF(x + 26.0f, my, w - 178.0f, 20.0f), 9.3f, member.Speaking,
+                r.DrawTextStr(EndEllipsis(member.Name, 16), new RectangleF(x + 30.0f, my + 1.0f, w - 186.0f, 21.0f), 10.0f, member.Speaking,
                     member.Speaking ? Color.FromArgb(255, 134, 255, 168) : theme.TextPrimary);
 
-                // Per-member quick controls: local Vol - / Vol% / Vol + / Local Mute
+                // Clean, spacious per-member volume & mute controls (readable % + reliable click hitboxes)
                 string capUid = member.Id;
                 if (!string.IsNullOrWhiteSpace(capUid))
                 {
-                    FeatureChip(r, state, $"disc-m-vdn-{i}", "-",
-                        new RectangleF(x + w - 134.0f, my, 20.0f, 20.0f), theme, false,
-                        () => DiscordService.AdjustMemberVolume(state, capUid, -20.0f));
+                    FeatureChip(r, state, $"disc-m-vdn-{i}", "−",
+                        new RectangleF(x + w - 150.0f, my + 1.0f, 24.0f, 21.0f), theme, false,
+                        () => DiscordService.AdjustMemberVolume(state, capUid, -10.0f));
                     r.DrawTextStr($"{(int)MathF.Round(member.LocalVolume)}%",
-                        new RectangleF(x + w - 112.0f, my, 36.0f, 20.0f), 7.6f, true, theme.TextMuted, mono: true, hAlign: StringAlignment.Center);
+                        new RectangleF(x + w - 124.0f, my + 1.0f, 44.0f, 21.0f), 9.4f, true, theme.TextPrimary, mono: true, hAlign: StringAlignment.Center);
                     FeatureChip(r, state, $"disc-m-vup-{i}", "+",
-                        new RectangleF(x + w - 74.0f, my, 20.0f, 20.0f), theme, false,
-                        () => DiscordService.AdjustMemberVolume(state, capUid, 20.0f));
+                        new RectangleF(x + w - 78.0f, my + 1.0f, 24.0f, 21.0f), theme, false,
+                        () => DiscordService.AdjustMemberVolume(state, capUid, 10.0f));
                     FeatureChip(r, state, $"disc-m-mute-{i}", member.LocalMute ? "Muted" : "Mute",
-                        new RectangleF(x + w - 50.0f, my, 48.0f, 20.0f), theme, member.LocalMute,
+                        new RectangleF(x + w - 51.0f, my + 1.0f, 46.0f, 21.0f), theme, member.LocalMute,
                         () => DiscordService.ToggleMemberLocalMute(state, capUid));
                 }
             }

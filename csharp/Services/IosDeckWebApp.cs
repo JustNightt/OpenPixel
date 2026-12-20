@@ -53,6 +53,24 @@ namespace OpenPixel.Services
                 {
                     if (AuthorizedTokens.Contains(tok)) { issuedToken = tok; return true; }
                 }
+                // Also accept persisted tokens from PairedDeckDevices so iOS never gets stuck
+                // "Connecting forever" or loses pairing after OpenPixel restarts!
+                bool persisted = false;
+                lock (state.SyncRoot)
+                {
+                    persisted = state.PairedDeckDevices != null &&
+                                state.PairedDeckDevices.Exists(d => d != null && !string.IsNullOrEmpty(d.AuthToken) && d.AuthToken == tok);
+                }
+                if (persisted)
+                {
+                    lock (SessionLock)
+                    {
+                        if (AuthorizedTokens.Count > 24) AuthorizedTokens.Clear();
+                        AuthorizedTokens.Add(tok);
+                    }
+                    issuedToken = tok;
+                    return true;
+                }
             }
 
             if (queryParams.TryGetValue("pin", out string pin) && !string.IsNullOrWhiteSpace(pin))
@@ -133,7 +151,11 @@ namespace OpenPixel.Services
 
             if (path.Equals("/ios", StringComparison.OrdinalIgnoreCase))
             {
-                IsAuthorized(state, remoteIp, queryParams, out string initialToken);
+                bool authedOnOpen = IsAuthorized(state, remoteIp, queryParams, out string initialToken);
+                if (authedOnOpen && !string.IsNullOrWhiteSpace(initialToken))
+                {
+                    MarkIosDeviceActive(state, initialToken, remoteIp);
+                }
                 bool isLocal = remoteIp == "127.0.0.1" || remoteIp == "::1" || remoteIp == "::ffff:127.0.0.1";
                 string html = BuildIosHtml(Environment.MachineName, initialToken, isLocal);
                 response = ("200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html), "Cache-Control: no-store\r\n");
@@ -193,42 +215,19 @@ namespace OpenPixel.Services
                     list.Add(new
                     {
                         id = i,
-                        name = sc.Primary ? $"Display {i + 1} (Main)" : $"Display {i + 1}",
+                        name = sc.Primary ? $"Display {i + 1} (Main)" : $"Display {i + 1} (Extended)",
                         width = sc.Bounds.Width,
                         height = sc.Bounds.Height,
                         primary = sc.Primary
                     });
                 }
-                string json = JsonSerializer.Serialize(new { monitors = list });
+                string json = JsonSerializer.Serialize(new
+                {
+                    monitors = list,
+                    defaultMonitor = 0,
+                    hasExtended = false
+                });
                 response = ("200 OK", "application/json", Encoding.UTF8.GetBytes(json), "Cache-Control: no-store\r\n");
-                return true;
-            }
-
-            if (path.Equals("/ios/api/monitor/frame", StringComparison.OrdinalIgnoreCase))
-            {
-                int.TryParse(queryParams.TryGetValue("m", out string sm) ? sm : "0", out int monIdx);
-                int.TryParse(queryParams.TryGetValue("w", out string sw) ? sw : "1280", out int maxW);
-                int.TryParse(queryParams.TryGetValue("q", out string sq) ? sq : "68", out int qual);
-                byte[] jpeg = CaptureMonitorFrameJpeg(monIdx, Math.Clamp(maxW, 480, 1920), Math.Clamp(qual, 35, 92));
-                if (jpeg.Length == 0)
-                {
-                    response = ("500 Internal Server Error", "text/plain", Array.Empty<byte>(), "Cache-Control: no-store\r\n");
-                }
-                else
-                {
-                    response = ("200 OK", "image/jpeg", jpeg, "Cache-Control: no-store, no-cache\r\n");
-                }
-                return true;
-            }
-
-            if (path.Equals("/ios/api/monitor/touch", StringComparison.OrdinalIgnoreCase))
-            {
-                int.TryParse(queryParams.TryGetValue("m", out string sm) ? sm : "0", out int monIdx);
-                double.TryParse(queryParams.TryGetValue("nx", out string snx) ? snx : "0.5", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double nx);
-                double.TryParse(queryParams.TryGetValue("ny", out string sny) ? sny : "0.5", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ny);
-                string act = queryParams.TryGetValue("act", out string sa) ? sa : "click";
-                HandleMonitorTouch(monIdx, nx, ny, act);
-                response = ("200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"), "Cache-Control: no-store\r\n");
                 return true;
             }
 
@@ -1402,7 +1401,7 @@ namespace OpenPixel.Services
 
       <div class="glass-card">
         <div style="display:flex;gap:8px;margin-bottom:8px">
-          <button class="btn-primary-full pressable" style="margin-top:0;flex:1;background:linear-gradient(135deg,#38bdf8,#6366f1);color:#fff" onclick="window.location.href='/ios/monitor?tok='+encodeURIComponent(TOK)">Use Phone as Second Monitor</button>
+          <button class="btn-primary-full pressable" style="margin-top:0;flex:1;background:linear-gradient(135deg,#38bdf8,#6366f1);color:#fff" onclick="window.location.href='/ios/monitor?tok='+encodeURIComponent(tok)">Use Phone as Second Monitor</button>
         </div>
         <div style="display:flex;gap:8px;margin-bottom:8px">
           <button class="btn-primary-full pressable" style="margin-top:0;flex:1" id="btnWakePc" onclick="wakePcInfo()"></button>
@@ -2418,11 +2417,16 @@ async function submitPin() {
   }
 }
 
-/* Live State Sync Loop (1s matching Android) */
+/* Live State Sync Loop (1s matching Android, with timeout & single-flight guard) */
 let lastMediaKey = '';
+let pollInFlight = false;
 async function pollState() {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 3500);
   try {
-    const res = await fetch('/ios/api/state?tok=' + encodeURIComponent(tok), { cache: 'no-store' });
+    const res = await fetch('/ios/api/state?tok=' + encodeURIComponent(tok), { cache: 'no-store', signal: ctrl.signal });
     if (res.status === 401) {
       document.getElementById('topDot').className = 'status-dot off';
       document.getElementById('topStatus').textContent = 'Pair PC';
@@ -2545,6 +2549,9 @@ async function pollState() {
     const b = document.getElementById('bannerNotice');
     b.textContent = 'Waiting for Private Wi-Fi connection...';
     b.style.display = 'block';
+  } finally {
+    clearTimeout(tid);
+    pollInFlight = false;
   }
 }
 pollState();
@@ -2673,19 +2680,30 @@ select.btn{appearance:none;padding-right:12px}
 <div id='stage'><img id='screenImg' alt='PC Display'></div>
 <div id='bar'>
   <button class='btn' onclick=""window.location.href='/ios?tok='+encodeURIComponent(TOK)"">Deck</button>
-  <select class='btn' id='monSel' onchange='monIdx=+this.value'></select>
+  <select class='btn' id='monSel' onchange='monIdx=+this.value;syncPhoneGeometry();'></select>
+  <button class='btn' id='fitBtn' onclick='toggleFit()'>Fit</button>
   <button class='btn' id='qualBtn' onclick='toggleQual()'>Smooth</button>
   <button class='btn on' id='touchBtn' onclick='toggleTouch()'>Touch</button>
-  <button class='btn' onclick='goFs()'>Full</button>
+  <button class='btn' id='fsBtn' onclick='goFs()'>Full</button>
   <span id='fps'>-- fps</span>
 </div>
 <button id='toggleBar' onclick=""document.getElementById('bar').classList.toggle('hidden')"">&#8943;</button>
 <script>
-const TOK = '" + safeTok + @"';
-let monIdx = 0, sharp = false, touchOn = true, running = true;
+const TOK = '" + safeTok + @"' || localStorage.getItem('op_ios_tok') || '';
+let monIdx = 0, sharp = false, touchOn = true, fillMode = false, running = true;
 let frames = 0, lastFpsAt = performance.now(), prevObjUrl = null;
 const img = document.getElementById('screenImg');
 const fpsEl = document.getElementById('fps');
+
+async function syncPhoneGeometry(){
+  try{
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const pw = Math.round(window.innerWidth * dpr);
+    const ph = Math.round(window.innerHeight * dpr);
+    const portrait = ph > pw ? 1 : 0;
+    await fetch(`/ios/api/monitor/resize?m=${monIdx}&pw=${pw}&ph=${ph}&portrait=${portrait}&tok=${encodeURIComponent(TOK)}`);
+  }catch(e){}
+}
 
 async function loadMonitors(){
   try{
@@ -2698,20 +2716,40 @@ async function loadMonitors(){
       o.value = m.id; o.textContent = m.name;
       sel.appendChild(o);
     });
+    if(typeof d.defaultMonitor === 'number'){
+      monIdx = d.defaultMonitor;
+      sel.value = String(monIdx);
+    }
+    syncPhoneGeometry();
   }catch(e){}
+}
+function toggleFit(){
+  fillMode = !fillMode;
+  img.style.objectFit = fillMode ? 'cover' : 'contain';
+  document.getElementById('fitBtn').textContent = fillMode ? 'Fill' : 'Fit';
 }
 function toggleQual(){ sharp=!sharp; document.getElementById('qualBtn').textContent=sharp?'Sharp':'Smooth'; }
 function toggleTouch(){ touchOn=!touchOn; const b=document.getElementById('touchBtn'); b.classList.toggle('on',touchOn); }
 function goFs(){
   const el = document.documentElement;
-  if(!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(()=>{});
-  else if(document.exitFullscreen) document.exitFullscreen().catch(()=>{});
+  const bar = document.getElementById('bar');
+  if(!document.fullscreenElement && el.requestFullscreen){
+    el.requestFullscreen().catch(()=>{});
+    bar.classList.add('hidden');
+  } else if(document.fullscreenElement && document.exitFullscreen){
+    document.exitFullscreen().catch(()=>{});
+    bar.classList.remove('hidden');
+  } else {
+    bar.classList.toggle('hidden');
+  }
 }
+window.addEventListener('resize', () => { clearTimeout(window._rszT); window._rszT = setTimeout(syncPhoneGeometry, 300); });
+window.addEventListener('orientationchange', () => { setTimeout(syncPhoneGeometry, 350); });
 async function loop(){
   while(running){
     try{
       const w = sharp ? 1600 : 1120;
-      const q = sharp ? 80 : 62;
+      const q = sharp ? 78 : 62;
       const resp = await fetch(`/ios/api/monitor/frame?m=${monIdx}&w=${w}&q=${q}&tok=${encodeURIComponent(TOK)}&t=${Date.now()}`);
       if(resp.ok){
         const blob = await resp.blob();
@@ -2733,13 +2771,37 @@ async function loop(){
     }
   }
 }
-img.addEventListener('click', e=>{
-  if(!touchOn) return;
+function normCoords(e){
   const r = img.getBoundingClientRect();
-  const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
-  const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
-  fetch(`/ios/api/monitor/touch?m=${monIdx}&nx=${nx.toFixed(4)}&ny=${ny.toFixed(4)}&act=click&tok=${encodeURIComponent(TOK)}`).catch(()=>{});
+  return {
+    nx: Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
+    ny: Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)))
+  };
+}
+let dragging = false, lastMoveSent = 0;
+img.addEventListener('pointerdown', e=>{
+  if(!touchOn) return;
+  dragging = true;
+  try{ img.setPointerCapture(e.pointerId); }catch(_){}
+  const p = normCoords(e);
+  fetch(`/ios/api/monitor/touch?m=${monIdx}&nx=${p.nx.toFixed(4)}&ny=${p.ny.toFixed(4)}&act=down&tok=${encodeURIComponent(TOK)}`).catch(()=>{});
 });
+img.addEventListener('pointermove', e=>{
+  if(!touchOn || !dragging) return;
+  const now = performance.now();
+  if(now - lastMoveSent < 28) return;
+  lastMoveSent = now;
+  const p = normCoords(e);
+  fetch(`/ios/api/monitor/touch?m=${monIdx}&nx=${p.nx.toFixed(4)}&ny=${p.ny.toFixed(4)}&act=move&tok=${encodeURIComponent(TOK)}`).catch(()=>{});
+});
+function endDrag(e){
+  if(!dragging) return;
+  dragging = false;
+  const p = normCoords(e);
+  fetch(`/ios/api/monitor/touch?m=${monIdx}&nx=${p.nx.toFixed(4)}&ny=${p.ny.toFixed(4)}&act=up&tok=${encodeURIComponent(TOK)}`).catch(()=>{});
+}
+img.addEventListener('pointerup', endDrag);
+img.addEventListener('pointercancel', endDrag);
 if('wakeLock' in navigator){ navigator.wakeLock.request('screen').catch(()=>{}); }
 loadMonitors();
 loop();

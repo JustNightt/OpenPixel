@@ -613,32 +613,6 @@ public final class PinnedDeckClient {
         authedCall("POST", "/deck/mode?a=" + URLEncoder.encode(action, "UTF-8"));
     }
 
-    /** Live JPEG frame of one PC monitor for the Second Screen view. */
-    public byte[] fetchScreenFrame(int monitor, int quality) throws Exception {
-        if (!store.isPaired()) throw new IllegalStateException("Not paired");
-        String path = "/deck/screen/frame?mon=" + Math.max(0, monitor)
-                + "&q=" + Math.max(30, Math.min(80, quality))
-                + "&token=" + URLEncoder.encode(store.getToken(), "UTF-8");
-        return requestBytes(path);
-    }
-
-    /** Number of displays on the PC, so the phone can offer a display switcher. */
-    public int fetchScreenMonitorCount() throws Exception {
-        JSONObject o = new JSONObject(authedCall("GET", "/deck/screen/info"));
-        JSONArray arr = o.optJSONArray("monitors");
-        return arr == null ? 1 : Math.max(1, arr.length());
-    }
-
-    public void sendScreenText(String text) throws Exception {
-        authedCall("POST", "/deck/screen/input?type=text&text="
-                + URLEncoder.encode(text == null ? "" : text, "UTF-8"));
-    }
-
-    /** Low-latency pointer input on the existing authenticated UDP fast path. */
-    public void sendScreenUdp(String payload) {
-        sendPadUdp("screen|" + payload);
-    }
-
     private byte[] requestBytes(String pathAndQuery) throws Exception {
         String pinnedFp = PairingUriParser.normalizeFingerprint(store.getCertFingerprint());
         try {

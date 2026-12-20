@@ -50,15 +50,31 @@ namespace OpenPixel.UI
             Rectangle scr = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             Location = new Point(scr.Left + (scr.Width - Width) / 2, scr.Top + 58);
 
-            // Compact 40px dark chrome bar: Back | Pill URL Bar | Copy, Pop-out, Reload, Close
-            var bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = BarBg, Padding = new Padding(8, 6, 8, 6) };
+            // Dedicated top drag grip bar so the user can always grab & move the Web Drawer effortlessly
+            var gripBar = new Panel { Dock = DockStyle.Top, Height = 16, BackColor = BarBg, Cursor = Cursors.SizeAll };
+            gripBar.MouseDown += DragWindow;
+            gripBar.MouseDoubleClick += (_, _) =>
+            {
+                WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+            };
+            gripBar.Paint += (_, pe) =>
+            {
+                pe.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                var pill = new RectangleF((gripBar.Width - 42f) * 0.5f, 6f, 42f, 4f);
+                using var gp = RoundedRect(pill, 2f);
+                using var br = new SolidBrush(Color.FromArgb(95, 255, 255, 255));
+                pe.Graphics.FillPath(br, gp);
+            };
+
+            // Compact 36px dark chrome bar: Back | Pill URL Bar | Copy, Pop-out, Reload, Close
+            var bar = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = BarBg, Padding = new Padding(8, 2, 8, 6) };
             bar.MouseDown += DragWindow;
             bar.MouseDoubleClick += (_, _) =>
             {
                 WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
             };
 
-            var btnBack = MakeBarButton("\u2190", "Back", () =>
+            var btnBack = MakeBarIconButton("back", "Back", () =>
             {
                 try { if (_ready && _view.CoreWebView2.CanGoBack) _view.CoreWebView2.GoBack(); } catch { }
             });
@@ -73,10 +89,10 @@ namespace OpenPixel.UI
                 BackColor = Color.Transparent,
                 Padding = new Padding(0)
             };
-            rightButtons.Controls.Add(MakeBarButton("\u2715", "Close", Close));
-            rightButtons.Controls.Add(MakeBarButton("\u21BB", "Reload", Reload));
-            rightButtons.Controls.Add(MakeBarButton("\u2197", "Open in browser", OpenInBrowser));
-            rightButtons.Controls.Add(MakeBarButton("\u29C9", "Copy link", CopyUrl));
+            rightButtons.Controls.Add(MakeBarIconButton("close", "Close", Close));
+            rightButtons.Controls.Add(MakeBarIconButton("reload", "Reload", Reload));
+            rightButtons.Controls.Add(MakeBarIconButton("external", "Open in browser", OpenInBrowser));
+            rightButtons.Controls.Add(MakeBarIconButton("copy", "Copy link", CopyUrl));
 
             _urlPill.Dock = DockStyle.Fill;
             _urlPill.BackColor = Color.Transparent;
@@ -133,6 +149,7 @@ namespace OpenPixel.UI
             Controls.Add(_view);
             Controls.Add(sep);
             Controls.Add(bar);
+            Controls.Add(gripBar);
 
             Resize += (_, _) => ApplyRoundedRegion();
             Load += async (_, _) => await InitAsync();
@@ -151,23 +168,68 @@ namespace OpenPixel.UI
             return gp;
         }
 
-        private static Button MakeBarButton(string glyph, string tip, Action onClick)
+        private static Button MakeBarIconButton(string kind, string tip, Action onClick)
         {
+            bool hov = false;
             var button = new Button
             {
-                Text = glyph,
+                Text = "",
                 Size = new Size(28, 28),
                 Margin = new Padding(2, 0, 0, 0),
                 FlatStyle = FlatStyle.Flat,
-                ForeColor = Color.FromArgb(220, 214, 216, 224),
                 BackColor = Color.Transparent,
                 TabStop = false,
                 Cursor = Cursors.Hand
             };
             button.FlatAppearance.BorderSize = 0;
-            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(36, 255, 255, 255);
-            button.FlatAppearance.MouseDownBackColor = Color.FromArgb(58, 255, 255, 255);
-            button.Font = new Font("Segoe UI", 9.5f);
+            button.FlatAppearance.MouseOverBackColor = Color.Transparent;
+            button.FlatAppearance.MouseDownBackColor = Color.Transparent;
+            button.MouseEnter += (_, _) => { hov = true; button.Invalidate(); };
+            button.MouseLeave += (_, _) => { hov = false; button.Invalidate(); };
+            button.Paint += (_, pe) =>
+            {
+                var g = pe.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (hov)
+                {
+                    var bg = new RectangleF(1, 1, button.Width - 2, button.Height - 2);
+                    using var gp = RoundedRect(bg, 8f);
+                    using var br = new SolidBrush(kind == "close" ? Color.FromArgb(65, 255, 69, 58) : Color.FromArgb(38, 255, 255, 255));
+                    g.FillPath(br, gp);
+                }
+                Color col = (kind == "close" && hov) ? Color.FromArgb(255, 255, 118, 110) : (hov ? Color.White : Color.FromArgb(200, 212, 216, 226));
+                using var pen = new Pen(col, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                float cx = button.Width * 0.5f, cy = button.Height * 0.5f;
+                switch (kind)
+                {
+                    case "back":
+                        g.DrawLine(pen, cx + 4.5f, cy, cx - 4.5f, cy);
+                        g.DrawLine(pen, cx - 0.5f, cy - 4f, cx - 4.5f, cy);
+                        g.DrawLine(pen, cx - 0.5f, cy + 4f, cx - 4.5f, cy);
+                        break;
+                    case "close":
+                        g.DrawLine(pen, cx - 4f, cy - 4f, cx + 4f, cy + 4f);
+                        g.DrawLine(pen, cx + 4f, cy - 4f, cx - 4f, cy + 4f);
+                        break;
+                    case "reload":
+                        g.DrawArc(pen, cx - 4.8f, cy - 4.8f, 9.6f, 9.6f, -60, 290);
+                        g.DrawLine(pen, cx + 2.2f, cy - 5.2f, cx + 4.8f, cy - 2.2f);
+                        g.DrawLine(pen, cx + 4.8f, cy - 2.2f, cx + 1.5f, cy - 1.8f);
+                        break;
+                    case "external":
+                        g.DrawLine(pen, cx - 3.5f, cy + 3.5f, cx + 4f, cy - 4f);
+                        g.DrawLine(pen, cx - 0.5f, cy - 4f, cx + 4f, cy - 4f);
+                        g.DrawLine(pen, cx + 4f, cy - 4f, cx + 4f, cy + 0.5f);
+                        break;
+                    case "copy":
+                        g.DrawRectangle(pen, cx - 4.5f, cy - 2f, 6.5f, 6.5f);
+                        g.DrawLine(pen, cx - 1.5f, cy - 2f, cx - 1.5f, cy - 4.5f);
+                        g.DrawLine(pen, cx - 1.5f, cy - 4.5f, cx + 4.5f, cy - 4.5f);
+                        g.DrawLine(pen, cx + 4.5f, cy - 4.5f, cx + 4.5f, cy + 1.5f);
+                        g.DrawLine(pen, cx + 4.5f, cy + 1.5f, cx + 2f, cy + 1.5f);
+                        break;
+                }
+            };
             button.Click += (_, _) => onClick();
             new ToolTip().SetToolTip(button, Localization.T(tip));
             return button;

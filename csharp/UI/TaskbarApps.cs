@@ -52,19 +52,345 @@ namespace OpenPixel.UI
         private static readonly List<TaskbarApp> Cached = new();
         private static long _lastRefreshMs;
 
-        public static IReadOnlyList<TaskbarApp> Pinned()
+        public static void ForceRefresh() => _lastRefreshMs = 0;
+
+        private static readonly Dictionary<string, string> _lnkTargetCache = new(StringComparer.OrdinalIgnoreCase);
+
+        private static string ResolveShortcutTargetProcess(string lnkPath)
         {
-            var list = new List<TaskbarApp>();
+            if (string.IsNullOrWhiteSpace(lnkPath)) return "";
+            lock (_lnkTargetCache)
+            {
+                if (_lnkTargetCache.TryGetValue(lnkPath, out string cached)) return cached;
+            }
+            string resolved = "";
+            try
+            {
+                if (lnkPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = Path.GetFileNameWithoutExtension(lnkPath) ?? "";
+                }
+                else if (lnkPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(lnkPath))
+                {
+                    Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                    if (shellType != null)
+                    {
+                        dynamic shell = Activator.CreateInstance(shellType);
+                        dynamic shortcut = shell.CreateShortcut(lnkPath);
+                        string target = shortcut.TargetPath as string ?? "";
+                        if (!string.IsNullOrWhiteSpace(target))
+                            resolved = Path.GetFileNameWithoutExtension(target) ?? "";
+                    }
+                }
+            }
+            catch { }
+            lock (_lnkTargetCache) _lnkTargetCache[lnkPath] = resolved;
+            return resolved;
+        }
+
+        private static int IndexOfBytes(byte[] haystack, byte[] needle)
+        {
+            if (haystack == null || needle == null || needle.Length == 0 || haystack.Length < needle.Length)
+                return -1;
+            int limit = haystack.Length - needle.Length;
+            for (int i = 0; i <= limit; ++i)
+            {
+                bool match = true;
+                for (int j = 0; j < needle.Length; ++j)
+                {
+                    byte a = haystack[i + j];
+                    byte b = needle[j];
+                    if (a != b)
+                    {
+                        // ASCII case-insensitive compare
+                        if (a >= (byte)'A' && a <= (byte)'Z') a = (byte)(a + 32);
+                        if (b >= (byte)'A' && b <= (byte)'Z') b = (byte)(b + 32);
+                        if (a != b) { match = false; break; }
+                    }
+                }
+                if (match) return i;
+            }
+            return -1;
+        }
+
+        private static FileSystemWatcher _pinWatcher;
+
+        private static void EnsurePinWatcher()
+        {
+            if (_pinWatcher != null) return;
             try
             {
                 string dir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-                if (!Directory.Exists(dir)) return list;
-                foreach (string file in Directory.GetFiles(dir, "*.lnk"))
+                if (!Directory.Exists(dir)) return;
+                _pinWatcher = new FileSystemWatcher(dir, "*.lnk")
                 {
-                    string label = Path.GetFileNameWithoutExtension(file);
-                    if (string.IsNullOrWhiteSpace(label)) continue;
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite,
+                    EnableRaisingEvents = true
+                };
+                FileSystemEventHandler onChange = (_, _) => ForceRefresh();
+                RenamedEventHandler onRename = (_, _) => ForceRefresh();
+                _pinWatcher.Created += onChange;
+                _pinWatcher.Deleted += onChange;
+                _pinWatcher.Changed += onChange;
+                _pinWatcher.Renamed += onRename;
+            }
+            catch { }
+        }
+
+        private static string FriendlyLabelForPin(string pinSpec)
+        {
+            if (string.IsNullOrWhiteSpace(pinSpec)) return "App";
+            if (pinSpec.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase))
+            {
+                string aumid = pinSpec.Substring(6);
+                if (aumid.Contains("WindowsTerminal", StringComparison.OrdinalIgnoreCase)) return "Terminal";
+                if (aumid.Contains("WindowsStore", StringComparison.OrdinalIgnoreCase)) return "Microsoft Store";
+                if (aumid.Contains("WindowsCalculator", StringComparison.OrdinalIgnoreCase)) return "Calculator";
+                if (aumid.Contains("WindowsNotepad", StringComparison.OrdinalIgnoreCase)) return "Notepad";
+                if (aumid.Contains("WindowsAlarms", StringComparison.OrdinalIgnoreCase)) return "Clock";
+                if (aumid.Contains("Photos", StringComparison.OrdinalIgnoreCase)) return "Photos";
+                int us = aumid.IndexOf('_');
+                string pkg = us > 0 ? aumid.Substring(0, us) : aumid;
+                int dot = pkg.LastIndexOf('.');
+                return dot >= 0 && dot < pkg.Length - 1 ? pkg.Substring(dot + 1) : pkg;
+            }
+            return Path.GetFileNameWithoutExtension(pinSpec);
+        }
+
+        private static List<string> ReadWindowsPinnedLinksOrdered()
+        {
+            EnsurePinWatcher();
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+                string[] diskFiles = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.lnk") : Array.Empty<string>();
+                var byName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string f in diskFiles)
+                    byName[Path.GetFileName(f)] = f;
+
+                // Read Windows' exact left-to-right taskbar order from Explorer\Taskband\Favorites
+                // — includes BOTH Win32 .lnk shortcuts AND packaged UWP/MSIX apps (like Windows Terminal & Codex)!
+                try
+                {
+                    using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+                    byte[] fav = key?.GetValue("Favorites") as byte[];
+                    byte[] favResolve = key?.GetValue("FavoritesResolve") as byte[];
+                    if (fav != null && fav.Length > 0)
+                    {
+                        var hits = new List<(int pos, string spec)>();
+                        foreach (var kv in byName)
+                        {
+                            string name = kv.Key;
+                            byte[] uBytes = Encoding.Unicode.GetBytes(name);
+                            byte[] aBytes = Encoding.ASCII.GetBytes(name);
+                            int pos = IndexOfBytes(fav, uBytes);
+                            if (pos < 0) pos = IndexOfBytes(fav, aBytes);
+                            if (pos < 0 && favResolve != null && favResolve.Length > 0)
+                            {
+                                pos = IndexOfBytes(favResolve, uBytes);
+                                if (pos < 0) pos = IndexOfBytes(favResolve, aBytes);
+                                if (pos >= 0) pos += fav.Length;
+                            }
+                            if (pos >= 0) hits.Add((pos, kv.Value));
+                        }
+
+                        // Parse packaged UWP/MSIX app AUMIDs directly from Taskband\Favorites (UTF-16LE)
+                        string utf16 = Encoding.Unicode.GetString(fav);
+                        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                            utf16, @"[A-Za-z0-9\._\-]+_[a-z0-9]{13}![A-Za-z0-9\._\-]+"))
+                        {
+                            string aumid = m.Value;
+                            if (!string.IsNullOrWhiteSpace(aumid))
+                                hits.Add((m.Index * 2, "aumid:" + aumid));
+                        }
+
+                        hits.Sort((a, b) => a.pos.CompareTo(b.pos));
+                        foreach (var h in hits)
+                        {
+                            if (seen.Add(h.spec))
+                                result.Add(h.spec);
+                        }
+                    }
+                }
+                catch { }
+
+                // Append any pinned shortcut not matched inside Favorites (e.g. Shell PIDL entries like File Explorer).
+                Array.Sort(diskFiles, StringComparer.OrdinalIgnoreCase);
+                foreach (string f in diskFiles)
+                {
+                    if (seen.Add(f))
+                        result.Add(f);
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        private static void EnsureCustomPinsSeededLocked(GlobalAppState state)
+        {
+            state.Settings.CustomTaskbarPins ??= new List<string>();
+            if (state.Settings.CustomTaskbarPins.Count > 0) return;
+            foreach (string file in ReadWindowsPinnedLinksOrdered())
+            {
+                if (!string.IsNullOrWhiteSpace(file) &&
+                    (file.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase) || File.Exists(file)) &&
+                    !state.Settings.CustomTaskbarPins.Exists(p => string.Equals(p, file, StringComparison.OrdinalIgnoreCase)))
+                {
+                    state.Settings.CustomTaskbarPins.Add(file);
+                }
+            }
+        }
+
+        public static bool IsPinned(GlobalAppState state, string filePath)
+        {
+            if (state?.Settings == null || string.IsNullOrWhiteSpace(filePath)) return false;
+            lock (state.SyncRoot)
+            {
+                var custom = state.Settings.CustomTaskbarPins;
+                if (custom != null && custom.Count > 0)
+                    return custom.Exists(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase));
+            }
+            foreach (var p in Pinned())
+            {
+                if (string.Equals(p.LaunchPath, filePath, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public static string ResolveExecutablePath(TaskbarApp app)
+        {
+            if (app == null) return null;
+            if (!string.IsNullOrWhiteSpace(app.LaunchPath) && File.Exists(app.LaunchPath))
+                return app.LaunchPath;
+            if (app.ProcessId == 0) return null;
+            try
+            {
+                using Process proc = Process.GetProcessById((int)app.ProcessId);
+                string path = proc.MainModule?.FileName;
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                    return path;
+            }
+            catch { }
+            try
+            {
+                IntPtr hProc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, app.ProcessId);
+                if (hProc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var sb = new StringBuilder(1024);
+                        int cap = sb.Capacity;
+                        if (QueryFullProcessImageNameW(hProc, 0, sb, ref cap) && cap > 0)
+                        {
+                            string path = sb.ToString();
+                            if (File.Exists(path)) return path;
+                        }
+                    }
+                    finally { CloseHandle(hProc); }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        public static void PinFilePath(GlobalAppState state, string filePath)
+        {
+            if (state?.Settings == null || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+            lock (state.SyncRoot)
+            {
+                EnsureCustomPinsSeededLocked(state);
+                if (!state.Settings.CustomTaskbarPins.Exists(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase)))
+                    state.Settings.CustomTaskbarPins.Add(filePath);
+            }
+            ConfigManager.SaveAtomic(state);
+            ForceRefresh();
+        }
+
+        public static bool UnpinFilePath(GlobalAppState state, string filePath)
+        {
+            if (state?.Settings == null || string.IsNullOrWhiteSpace(filePath)) return false;
+            bool removed;
+            lock (state.SyncRoot)
+            {
+                EnsureCustomPinsSeededLocked(state);
+                int idx = state.Settings.CustomTaskbarPins.FindIndex(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase));
+                removed = idx >= 0;
+                if (removed) state.Settings.CustomTaskbarPins.RemoveAt(idx);
+            }
+            if (removed)
+            {
+                ConfigManager.SaveAtomic(state);
+                ForceRefresh();
+            }
+            return removed;
+        }
+
+        public static bool ReorderPin(GlobalAppState state, string fromPath, string toPath)
+        {
+            if (state?.Settings == null || string.IsNullOrWhiteSpace(fromPath) || string.IsNullOrWhiteSpace(toPath)) return false;
+            if (string.Equals(fromPath, toPath, StringComparison.OrdinalIgnoreCase)) return false;
+            bool moved = false;
+            lock (state.SyncRoot)
+            {
+                EnsureCustomPinsSeededLocked(state);
+                int a = state.Settings.CustomTaskbarPins.FindIndex(p => string.Equals(p, fromPath, StringComparison.OrdinalIgnoreCase));
+                int b = state.Settings.CustomTaskbarPins.FindIndex(p => string.Equals(p, toPath, StringComparison.OrdinalIgnoreCase));
+                if (a >= 0 && b >= 0 && a != b)
+                {
+                    string item = state.Settings.CustomTaskbarPins[a];
+                    state.Settings.CustomTaskbarPins.RemoveAt(a);
+                    state.Settings.CustomTaskbarPins.Insert(b, item);
+                    moved = true;
+                }
+            }
+            if (moved)
+            {
+                ConfigManager.SaveAtomic(state);
+                ForceRefresh();
+            }
+            return moved;
+        }
+
+        public static IReadOnlyList<TaskbarApp> Pinned()
+        {
+            var list = new List<TaskbarApp>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var st = GlobalAppState.Instance;
+                var custom = st?.Settings?.CustomTaskbarPins;
+                if (custom != null && custom.Count > 0)
+                {
+                    foreach (string file in custom)
+                    {
+                        bool isAumid = file != null && file.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase);
+                        if (string.IsNullOrWhiteSpace(file) || (!isAumid && !File.Exists(file)) || !seen.Add(file)) continue;
+                        string label = FriendlyLabelForPin(file);
+                        if (string.IsNullOrWhiteSpace(label)) continue;
+                        list.Add(new TaskbarApp { Label = label, LaunchPath = file, Accent = AccentFor(label) });
+                    }
+                    return list;
+                }
+
+                foreach (string file in ReadWindowsPinnedLinksOrdered())
+                {
+                    string label = FriendlyLabelForPin(file);
+                    if (string.IsNullOrWhiteSpace(label) || !seen.Add(file)) continue;
                     list.Add(new TaskbarApp { Label = label, LaunchPath = file, Accent = AccentFor(label) });
                 }
             }
@@ -76,11 +402,50 @@ namespace OpenPixel.UI
         {
             if (pinned == null) return false;
             string pLabel = pinned.Label ?? "";
-            if (!string.IsNullOrEmpty(procName))
+            string pCompact = pLabel.Replace(" ", "");
+            string proc = procName ?? "";
+
+            if (!string.IsNullOrEmpty(proc))
             {
-                if (pLabel.Equals(procName, StringComparison.OrdinalIgnoreCase)) return true;
-                if (pLabel.Contains(procName, StringComparison.OrdinalIgnoreCase) ||
-                    procName.Contains(pLabel.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+                if (pLabel.Equals(proc, StringComparison.OrdinalIgnoreCase) ||
+                    pCompact.Equals(proc, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (pLabel.Contains(proc, StringComparison.OrdinalIgnoreCase) ||
+                    proc.Contains(pCompact, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                // Match the shortcut's real target executable name (fixes Opera Air -> opera.exe,
+                // File Explorer -> explorer.exe, Discord PTB -> DiscordPTB.exe, etc.).
+                string targetProc = ResolveShortcutTargetProcess(pinned.LaunchPath);
+                if (!string.IsNullOrEmpty(targetProc) &&
+                    !targetProc.Equals("update", StringComparison.OrdinalIgnoreCase) &&
+                    (targetProc.Equals(proc, StringComparison.OrdinalIgnoreCase) ||
+                     targetProc.Contains(proc, StringComparison.OrdinalIgnoreCase) ||
+                     proc.Contains(targetProc, StringComparison.OrdinalIgnoreCase)))
+                    return true;
+
+                // Friendly fallback aliases for common Windows shortcuts
+                if (pLabel.Contains("File Explorer", StringComparison.OrdinalIgnoreCase) &&
+                    proc.Equals("explorer", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (pLabel.Contains("Opera", StringComparison.OrdinalIgnoreCase) &&
+                    proc.StartsWith("opera", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (pLabel.Contains("Discord", StringComparison.OrdinalIgnoreCase) &&
+                    proc.StartsWith("discord", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (pLabel.Contains("Edge", StringComparison.OrdinalIgnoreCase) &&
+                    proc.Equals("msedge", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (pLabel.Contains("Chrome", StringComparison.OrdinalIgnoreCase) &&
+                    proc.Equals("chrome", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if ((pLabel.Contains("VS Code", StringComparison.OrdinalIgnoreCase) ||
+                     pLabel.Contains("Visual Studio Code", StringComparison.OrdinalIgnoreCase)) &&
+                    proc.Equals("Code", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (pLabel.Contains("Terminal", StringComparison.OrdinalIgnoreCase) &&
+                    proc.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase))
                     return true;
             }
             if (!string.IsNullOrEmpty(winTitle) &&
@@ -155,6 +520,18 @@ namespace OpenPixel.UI
                         }
                         catch { }
 
+                        // Never show ghost/shell/background helper processes on the custom taskbar
+                        if (procName.Equals("SearchHost", StringComparison.OrdinalIgnoreCase) ||
+                            procName.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase) ||
+                            procName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase) ||
+                            procName.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase) ||
+                            procName.Equals("LockApp", StringComparison.OrdinalIgnoreCase) ||
+                            procName.Equals("OpenPlayer", StringComparison.OrdinalIgnoreCase) ||
+                            procName.Equals("OpenPixel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+
                         bool isUwpHost = procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
                         string groupKey = isUwpHost
                             ? $"uwp:{label}"
@@ -216,12 +593,24 @@ namespace OpenPixel.UI
                 app.UnreadCount = CountUnreadNotifications(app.Label, app.ProcessName);
             }
 
-            // Keep pinned apps first (with live running status merged in), then unpinned running apps.
+            // Keep pinned apps first in their EXACT user-ordered sequence, then unpinned running apps.
+            var pinOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < pinnedList.Count; ++i)
+            {
+                if (!string.IsNullOrEmpty(pinnedList[i].LaunchPath))
+                    pinOrder[pinnedList[i].LaunchPath] = i;
+            }
             Cached.Sort((a, b) =>
             {
                 bool aPinned = !string.IsNullOrEmpty(a.LaunchPath);
                 bool bPinned = !string.IsNullOrEmpty(b.LaunchPath);
                 if (aPinned != bPinned) return bPinned.CompareTo(aPinned);
+                if (aPinned && bPinned)
+                {
+                    int ia = pinOrder.TryGetValue(a.LaunchPath, out int oa) ? oa : int.MaxValue;
+                    int ib = pinOrder.TryGetValue(b.LaunchPath, out int ob) ? ob : int.MaxValue;
+                    return ia.CompareTo(ib);
+                }
                 if (a.Running != b.Running) return b.Running.CompareTo(a.Running);
                 return string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase);
             });
@@ -274,7 +663,18 @@ namespace OpenPixel.UI
                 }
                 if (!string.IsNullOrEmpty(app.LaunchPath))
                 {
-                    Process.Start(new ProcessStartInfo(app.LaunchPath) { UseShellExecute = true });
+                    string target = app.LaunchPath;
+                    _ = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        try
+                        {
+                            if (target.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase))
+                                Process.Start(new ProcessStartInfo($"shell:AppsFolder\\{target.Substring(6)}") { UseShellExecute = true });
+                            else
+                                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                        }
+                        catch { }
+                    });
                 }
             }
             catch { }

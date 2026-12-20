@@ -70,6 +70,21 @@ namespace OpenPixel.Services
             ConnectInternal(state, userInitiated: true);
         }
 
+        public static void Reconnect(GlobalAppState state)
+        {
+            if (state == null) return;
+            if (_running) Disconnect(state, disableAutoConnect: false);
+            if (string.IsNullOrWhiteSpace(state.Settings.DiscordClientId))
+            {
+                lock (state.SyncRoot) state.Discord.Error = "Set your Discord application Client ID first.";
+                WindowsSystemHooks.RequestUiWake();
+                return;
+            }
+            state.Settings.DiscordAutoConnect = true;
+            ConfigManager.SaveAtomic(state);
+            ConnectInternal(state, userInitiated: true);
+        }
+
         private static void ConnectInternal(GlobalAppState state, bool userInitiated)
         {
             _state = state;
@@ -139,14 +154,17 @@ namespace OpenPixel.Services
         {
             if (state == null) return;
             bool mute = !state.Discord.SelfMute;
-            _ = SetVoiceSettingsAsync(state, mute, state.Discord.SelfDeaf);
+            bool deaf = mute ? state.Discord.SelfDeaf : false; // unmuting also undeafens in Discord
+            _ = SetVoiceSettingsAsync(state, mute, deaf);
         }
 
         public static void ToggleDeafen(GlobalAppState state)
         {
             if (state == null) return;
             bool deaf = !state.Discord.SelfDeaf;
-            _ = SetVoiceSettingsAsync(state, state.Discord.SelfMute, deaf);
+            // Discord RPC requires mute=true when deaf=true; if we leave mute=false Discord may reject or ignore the call.
+            bool mute = deaf ? true : false;
+            _ = SetVoiceSettingsAsync(state, mute, deaf);
         }
 
         public static void TogglePushToTalk(GlobalAppState state)
@@ -214,18 +232,60 @@ namespace OpenPixel.Services
             });
         }
 
-        public static void JoinVoiceChannel(GlobalAppState state, string channelId)
+        public static void JoinVoiceChannel(GlobalAppState state, string channelId, string guildId = null)
         {
             if (state == null || string.IsNullOrWhiteSpace(channelId)) return;
             _ = Task.Run(async () =>
             {
+                bool joinedViaRpc = false;
                 try
                 {
-                    await RequestAsync("SELECT_VOICE_CHANNEL", new { channel_id = channelId, force = true }, 8000).ConfigureAwait(false);
-                    lock (state.SyncRoot) state.Discord.ShowChannelSwitcher = false;
-                    await RefreshVoiceAsync(state).ConfigureAwait(false);
+                    JsonElement root = await RequestAsync("SELECT_VOICE_CHANNEL", new { channel_id = channelId, force = true }, 8000).ConfigureAwait(false);
+                    bool isError = root.TryGetProperty("evt", out JsonElement evtEl) &&
+                                   string.Equals(evtEl.GetString(), "ERROR", StringComparison.OrdinalIgnoreCase);
+                    if (!isError)
+                    {
+                        joinedViaRpc = true;
+                        lock (state.SyncRoot) state.Discord.ShowChannelSwitcher = false;
+                        await RefreshVoiceAsync(state).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        string msg = "";
+                        if (root.TryGetProperty("data", out JsonElement d) && d.TryGetProperty("message", out JsonElement m))
+                            msg = m.GetString() ?? "";
+                        SetError(state, string.IsNullOrWhiteSpace(msg) ? "Discord rejected channel switch — opening in Discord." : msg);
+                    }
                 }
-                catch (Exception ex) { SetError(state, ex.Message); }
+                catch (Exception ex)
+                {
+                    SetError(state, ex.Message);
+                }
+
+                // Fallback: open the voice channel directly via Discord's official deep link protocol
+                if (!joinedViaRpc)
+                {
+                    try
+                    {
+                        string gid = guildId;
+                        if (string.IsNullOrWhiteSpace(gid))
+                        {
+                            lock (state.SyncRoot)
+                            {
+                                var found = state.Discord.VoiceChannels.Find(c => string.Equals(c.Id, channelId, StringComparison.Ordinal));
+                                gid = found?.GuildId;
+                            }
+                        }
+                        if (!string.IsNullOrWhiteSpace(gid))
+                        {
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo($"discord://-/channels/{gid}/{channelId}") { UseShellExecute = true });
+                            await Task.Delay(1200).ConfigureAwait(false);
+                            lock (state.SyncRoot) state.Discord.ShowChannelSwitcher = false;
+                            await RefreshVoiceAsync(state).ConfigureAwait(false);
+                        }
+                    }
+                    catch { }
+                }
             });
         }
 
@@ -257,20 +317,20 @@ namespace OpenPixel.Services
                 nextMute = !m.LocalMute;
                 curVol = m.LocalVolume;
             }
-            _ = Task.Run(async () =>
-            {
-                try
+                lock (state.SyncRoot)
                 {
-                    await RequestAsync("SET_USER_VOICE_SETTINGS", new { user_id = userId, mute = nextMute, volume = curVol }, 6000).ConfigureAwait(false);
-                    lock (state.SyncRoot)
-                    {
-                        var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
-                        if (m != null) m.LocalMute = nextMute;
-                    }
-                    WindowsSystemHooks.RequestUiWake();
+                    var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
+                    if (m != null) m.LocalMute = nextMute;
                 }
-                catch (Exception ex) { SetError(state, ex.Message); }
-            });
+                WindowsSystemHooks.RequestUiWake();
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RequestAsync("SET_USER_VOICE_SETTINGS", new { user_id = userId, mute = nextMute, volume = (int)MathF.Round(curVol) }, 6000).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) { SetError(state, ex.Message); }
+                });
         }
 
         public static void AdjustMemberVolume(GlobalAppState state, string userId, float delta)
@@ -285,31 +345,51 @@ namespace OpenPixel.Services
                 nextVol = Math.Clamp(m.LocalVolume + delta, 0.0f, 200.0f);
                 curMute = m.LocalMute;
             }
-            _ = Task.Run(async () =>
-            {
-                try
+                // Update optimistically on UI thread immediately so the button & % respond instantly,
+                // then send Discord RPC SET_USER_VOICE_SETTINGS as an integer 0..200.
+                lock (state.SyncRoot)
                 {
-                    await RequestAsync("SET_USER_VOICE_SETTINGS", new { user_id = userId, mute = curMute, volume = nextVol }, 6000).ConfigureAwait(false);
-                    lock (state.SyncRoot)
-                    {
-                        var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
-                        if (m != null) m.LocalVolume = nextVol;
-                    }
-                    WindowsSystemHooks.RequestUiWake();
+                    var m = state.Discord.Members.Find(x => string.Equals(x.Id, userId, StringComparison.Ordinal));
+                    if (m != null) m.LocalVolume = nextVol;
                 }
-                catch (Exception ex) { SetError(state, ex.Message); }
-            });
+                WindowsSystemHooks.RequestUiWake();
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RequestAsync("SET_USER_VOICE_SETTINGS", new { user_id = userId, mute = curMute, volume = (int)MathF.Round(nextVol) }, 6000).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) { SetError(state, ex.Message); }
+                });
         }
 
         private static async Task SetVoiceSettingsAsync(GlobalAppState state, bool mute, bool deaf)
         {
             try
             {
-                await RequestAsync("SET_VOICE_SETTINGS", new { mute, deaf }).ConfigureAwait(false);
+                JsonElement resp = await RequestAsync("SET_VOICE_SETTINGS", new { mute, deaf }, 6000).ConfigureAwait(false);
+                if (resp.TryGetProperty("evt", out JsonElement evt) &&
+                    string.Equals(evt.GetString(), "ERROR", StringComparison.OrdinalIgnoreCase))
+                {
+                    string msg = "Discord rejected voice setting change.";
+                    if (resp.TryGetProperty("data", out JsonElement ed) && ed.TryGetProperty("message", out JsonElement em))
+                        msg = em.GetString() ?? msg;
+                    SetError(state, msg);
+                    return;
+                }
+                bool finalMute = mute;
+                bool finalDeaf = deaf;
+                if (resp.TryGetProperty("data", out JsonElement data))
+                {
+                    if (data.TryGetProperty("mute", out JsonElement rm) && (rm.ValueKind == JsonValueKind.True || rm.ValueKind == JsonValueKind.False))
+                        finalMute = rm.GetBoolean();
+                    if (data.TryGetProperty("deaf", out JsonElement rd) && (rd.ValueKind == JsonValueKind.True || rd.ValueKind == JsonValueKind.False))
+                        finalDeaf = rd.GetBoolean();
+                }
                 lock (state.SyncRoot)
                 {
-                    state.Discord.SelfMute = mute;
-                    state.Discord.SelfDeaf = deaf;
+                    state.Discord.SelfMute = finalMute;
+                    state.Discord.SelfDeaf = finalDeaf;
                 }
                 WindowsSystemHooks.RequestUiWake();
             }
@@ -472,7 +552,7 @@ namespace OpenPixel.Services
         // Bumped when the requested Discord scopes change, so an old token that
         // cannot read friends asks once for permission again instead of staying
         // silently empty.
-        public const int ScopeVersion = 2;
+        public const int ScopeVersion = 3;
 
         private static async Task AuthenticateAsync(GlobalAppState state, bool allowInteractiveAuth)
         {
@@ -527,10 +607,9 @@ namespace OpenPixel.Services
             JsonElement auth = await RequestAsync("AUTHORIZE", new
             {
                 client_id = state.Settings.DiscordClientId,
-                // relationships.read is what lets the friends widget read your
-                // online friends. Without it Discord answers with an error and the
-                // widget stayed empty.
-                scopes = new[] { "rpc", "rpc.voice.read", "rpc.voice.write", "guilds", "relationships.read" }
+                // Use only standard RPC scopes supported on every user-created Discord app.
+                // (relationships.read is restricted by Discord and causes OAuth2 "invalid_scope".)
+                scopes = new[] { "rpc", "rpc.voice.read", "rpc.voice.write", "guilds" }
             }, 180000).ConfigureAwait(false);
             _authorizing = false;
 
@@ -663,35 +742,58 @@ namespace OpenPixel.Services
                     : (data.TryGetProperty("guilds", out JsonElement gArr) && gArr.ValueKind == JsonValueKind.Array ? gArr : default);
                 if (guildsEl.ValueKind != JsonValueKind.Array) return;
                 GuildNames.Clear();
-                string firstGuildId = "";
+                var guildIds = new List<string>();
                 foreach (JsonElement guild in guildsEl.EnumerateArray())
                 {
                     if (guild.TryGetProperty("id", out JsonElement id) && guild.TryGetProperty("name", out JsonElement name))
                     {
                         string gid = id.GetString() ?? "";
-                        GuildNames[gid] = name.GetString() ?? "";
-                        if (string.IsNullOrEmpty(firstGuildId)) firstGuildId = gid;
+                        if (!string.IsNullOrEmpty(gid))
+                        {
+                            GuildNames[gid] = name.GetString() ?? "";
+                            guildIds.Add(gid);
+                        }
                     }
                 }
-                if (!string.IsNullOrEmpty(firstGuildId))
-                    await TryLoadVoiceChannelsForGuildAsync(state, firstGuildId).ConfigureAwait(false);
+
+                // Prioritize the user's current voice guild if in one, then load VCs across multiple guilds
+                string currentGuildId = state.Discord.GuildId;
+                if (!string.IsNullOrEmpty(currentGuildId) && guildIds.Remove(currentGuildId))
+                    guildIds.Insert(0, currentGuildId);
+
+                var allVoiceChannels = new List<DiscordVoiceChannelInfo>();
+                int guildsToScan = Math.Min(guildIds.Count, 8);
+                for (int i = 0; i < guildsToScan && allVoiceChannels.Count < 12; ++i)
+                {
+                    var found = await FetchVoiceChannelsForGuildAsync(guildIds[i], maxPerGuild: 3).ConfigureAwait(false);
+                    allVoiceChannels.AddRange(found);
+                }
+                if (allVoiceChannels.Count > 0)
+                {
+                    lock (state.SyncRoot)
+                    {
+                        state.Discord.VoiceChannels.Clear();
+                        state.Discord.VoiceChannels.AddRange(allVoiceChannels);
+                    }
+                    WindowsSystemHooks.RequestUiWake();
+                }
             }
             catch { }
         }
 
-        private static async Task TryLoadVoiceChannelsForGuildAsync(GlobalAppState state, string guildId)
+        private static async Task<List<DiscordVoiceChannelInfo>> FetchVoiceChannelsForGuildAsync(string guildId, int maxPerGuild = 3)
         {
-            if (string.IsNullOrWhiteSpace(guildId)) return;
+            var list = new List<DiscordVoiceChannelInfo>();
+            if (string.IsNullOrWhiteSpace(guildId)) return list;
             try
             {
-                JsonElement root = await RequestAsync("GET_CHANNELS", new { guild_id = guildId }, 5000).ConfigureAwait(false);
-                if (!root.TryGetProperty("data", out JsonElement data)) return;
+                JsonElement root = await RequestAsync("GET_CHANNELS", new { guild_id = guildId }, 4500).ConfigureAwait(false);
+                if (!root.TryGetProperty("data", out JsonElement data)) return list;
                 JsonElement chArr = data.ValueKind == JsonValueKind.Array
                     ? data
                     : (data.TryGetProperty("channels", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.Array ? cEl : default);
-                if (chArr.ValueKind != JsonValueKind.Array) return;
+                if (chArr.ValueKind != JsonValueKind.Array) return list;
                 string gName = GuildNames.TryGetValue(guildId, out string gn) ? gn : "";
-                var list = new List<DiscordVoiceChannelInfo>();
                 foreach (JsonElement ch in chArr.EnumerateArray())
                 {
                     int type = ch.TryGetProperty("type", out JsonElement t) && t.TryGetInt32(out int tv) ? tv : -1;
@@ -700,15 +802,11 @@ namespace OpenPixel.Services
                     string name = ch.TryGetProperty("name", out JsonElement cname) ? cname.GetString() ?? "" : "";
                     if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name))
                         list.Add(new DiscordVoiceChannelInfo { Id = id, Name = name, GuildId = guildId, GuildName = gName });
-                    if (list.Count >= 6) break;
-                }
-                lock (state.SyncRoot)
-                {
-                    state.Discord.VoiceChannels.Clear();
-                    state.Discord.VoiceChannels.AddRange(list);
+                    if (list.Count >= maxPerGuild) break;
                 }
             }
             catch { }
+            return list;
         }
 
         private static async Task RefreshVoiceAsync(GlobalAppState state)
@@ -780,6 +878,22 @@ namespace OpenPixel.Services
                     state.Discord.GuildName = guildName;
                     if (!wasInVoice || state.Discord.CallStartedMs <= 0)
                         state.Discord.CallStartedMs = ConfigManager.GetTickMs();
+                    // Preserve previous per-member local volume & mute settings across refreshes so
+                    // adjusting someone's volume never snaps back to 100%!
+                    var prevVol = new Dictionary<string, (float Vol, bool Mute)>(StringComparer.Ordinal);
+                    foreach (var oldM in state.Discord.Members)
+                    {
+                        if (!string.IsNullOrEmpty(oldM.Id))
+                            prevVol[oldM.Id] = (oldM.LocalVolume, oldM.LocalMute);
+                    }
+                    foreach (var nm in members)
+                    {
+                        if (!string.IsNullOrEmpty(nm.Id) && prevVol.TryGetValue(nm.Id, out var prev))
+                        {
+                            nm.LocalVolume = prev.Vol;
+                            nm.LocalMute = prev.Mute;
+                        }
+                    }
                     state.Discord.Members.Clear();
                     state.Discord.Members.AddRange(members);
                     state.Discord.UpdatedMs = ConfigManager.GetTickMs();
@@ -796,7 +910,7 @@ namespace OpenPixel.Services
                     catch { }
                 }
                 if (switchedGuild)
-                    _ = TryLoadVoiceChannelsForGuildAsync(state, guildId);
+                    _ = TryLoadGuildsAsync(state);
 
                 WindowsSystemHooks.RequestUiWake();
             }
@@ -1072,19 +1186,25 @@ namespace OpenPixel.Services
         {
             string e = (raw ?? "").Trim();
             if (e.Length == 0) return "";
+            if (e.Contains("invalid scope", StringComparison.OrdinalIgnoreCase) || e.Contains("invalid_scope", StringComparison.OrdinalIgnoreCase))
+                return "Invalid OAuth2 scope. Update OpenPixel to the latest build and click Save and connect again (no extra scopes needed).";
+            if (e.Contains("invalid_client", StringComparison.OrdinalIgnoreCase) || e.Contains("Client Secret", StringComparison.OrdinalIgnoreCase) || e.Contains("unauthorized_client", StringComparison.OrdinalIgnoreCase))
+                return "Wrong Client ID or Client Secret. In Discord Developer Portal → OAuth2, copy Client ID and click Reset Secret to get the Client Secret (NOT a bot or user token).";
+            if (e.Contains("redirect_uri", StringComparison.OrdinalIgnoreCase) || e.Contains("redirect", StringComparison.OrdinalIgnoreCase))
+                return "Missing Redirect URL. In Discord Developer Portal → OAuth2 → Redirects, add http://localhost and click Save Changes.";
             if (e.Contains("not running", StringComparison.OrdinalIgnoreCase))
-                return "Discord is not open on this PC. Open the Discord app, then press Connect again.";
+                return "Discord is not open on this PC. Open the Discord desktop app, then press Save and connect again.";
             if (e.Contains("expired", StringComparison.OrdinalIgnoreCase))
-                return "Discord needs your permission again. Press Connect, then press Authorize in the Discord window.";
+                return "Discord needs your permission again. Click Save and connect, then press Authorize in the Discord window.";
             if (e.Contains("did not answer", StringComparison.OrdinalIgnoreCase))
-                return "Discord did not answer. Sign in to the Discord app on this PC, then press Connect again.";
+                return "Discord did not answer. Sign in to the Discord desktop app on this PC, then press Save and connect again.";
             if (e.Contains("closed the connection", StringComparison.OrdinalIgnoreCase))
-                return "Discord closed the link. Open Discord, then press Connect again.";
+                return "Discord closed the link. Make sure Discord desktop is open, then press Save and connect again.";
             if (e.Contains("cancelled", StringComparison.OrdinalIgnoreCase) || e.Contains("did not return", StringComparison.OrdinalIgnoreCase))
-                return "OpenPixel was not approved. Press Connect again, then press Authorize in the Discord window.";
+                return "OpenPixel was not approved. Click Save and connect again, then press Authorize in the Discord window.";
             if (e.Contains("Client ID", StringComparison.OrdinalIgnoreCase) || e.Contains("client_id", StringComparison.OrdinalIgnoreCase))
-                return "The Client ID is not right. Copy it again from the Discord page and paste it here.";
-            return "Discord said: " + e + " Press Connect again.";
+                return "The Client ID is not right. Copy the numeric Application / Client ID from Discord Portal → OAuth2 and paste it in the first box.";
+            return "Discord said: " + e + " — Check your Client ID, Client Secret, and http://localhost redirect in Discord Portal → OAuth2.";
         }
 
         private static void SetError(GlobalAppState state, string error)

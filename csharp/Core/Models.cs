@@ -131,7 +131,8 @@ namespace OpenPixel.Core
         Tools = 12,
         Keys = 13,
         About = 14,
-        Configs = 15
+        Configs = 15,
+        LockScreen = 16
     }
 
     public enum GameOverlayMode

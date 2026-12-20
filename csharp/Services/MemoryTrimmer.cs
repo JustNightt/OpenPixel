@@ -52,11 +52,11 @@ namespace OpenPixel.Services
                         }
                         else
                         {
-                            // At most one background sweep a minute, and only when the
-                            // managed heap has something to give back.
+                            // At most one gentle background sweep every 90s when heap is actually large
+                            // (aggressive 28MB/30s trimming forced page-faults and made the dock stutter!).
                             long last = Interlocked.Read(ref _lastCollectMs);
-                            if (Environment.TickCount64 - last >= 60000 &&
-                                GC.GetTotalMemory(false) >= 64L * 1024 * 1024)
+                            if (Environment.TickCount64 - last >= 90000 &&
+                                GC.GetTotalMemory(false) >= 120L * 1024 * 1024)
                             {
                                 Interlocked.Exchange(ref _lastCollectMs, Environment.TickCount64);
                                 GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: false);

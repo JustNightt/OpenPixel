@@ -125,6 +125,33 @@ namespace OpenPixel.Services
                 catch { }
             }
 
+            if (!hasCoords)
+            {
+                try
+                {
+                    string ipJson = await Http.GetStringAsync("https://ipinfo.io/json").ConfigureAwait(false);
+                    using JsonDocument doc = JsonDocument.Parse(ipJson);
+                    JsonElement root = doc.RootElement;
+                    if (root.TryGetProperty("loc", out JsonElement locEl) && locEl.ValueKind == JsonValueKind.String)
+                    {
+                        string[] parts = (locEl.GetString() ?? "").Split(',');
+                        if (parts.Length == 2 &&
+                            double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double la) &&
+                            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double lo))
+                        {
+                            lat = la; lon = lo;
+                            if (root.TryGetProperty("city", out JsonElement cEl) && cEl.ValueKind == JsonValueKind.String)
+                            {
+                                string c = cEl.GetString() ?? "";
+                                if (!string.IsNullOrWhiteSpace(c)) resolvedCity = c;
+                            }
+                            hasCoords = true;
+                        }
+                    }
+                }
+                catch { }
+            }
+
             if (!hasCoords) return;
 
             string weatherUrl = string.Format(
@@ -168,6 +195,7 @@ namespace OpenPixel.Services
             }
             _lastQueriedCity = state.Settings.WeatherCity;
             WindowsSystemHooks.RequestUiWake();
+            try { OpenPixel.UI.AuxiliaryWindows.ForceRepaintAllWidgets(); } catch { }
         }
 
         private static string DescribeWmoCode(int code)

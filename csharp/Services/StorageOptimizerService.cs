@@ -273,6 +273,8 @@ namespace OpenPixel.Services
                     _isScanning = false;
                     _hasScanned = true;
                     _lastScanTickMs = Environment.TickCount64;
+                    _lastFreedBytes = 0;
+                    _lastDeletedFiles = 0;
                     _reclaimableBytes = totalBytes;
                     _reclaimableFiles = totalFiles;
                     _statusText = totalFiles > 0

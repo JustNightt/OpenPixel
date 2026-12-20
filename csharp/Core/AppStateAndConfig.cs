@@ -166,9 +166,12 @@ namespace OpenPixel.Core
         public bool DayClockShowWeather { get; set; } = true;
         public bool DayClockShowRecycleBin { get; set; } = true;
         public int DayClockLetterSpacing { get; set; } = 16;
+        public string DayClockStyle { get; set; } = "mond"; // mond | sonoma | flip | pixel | vertical | cyber
+        public bool SystemStatsPieChart { get; set; } = false; // Toggle Pie Chart vs Rings/Sparklines for CPU/GPU/RAM stats
 
         // 6. Calls & Voice
         public bool ShowGlobalMuteNotice { get; set; } = true;
+        public bool ShowMicIndicatorDot { get; set; } = true;
         public bool ShowVoiceWaveBar { get; set; } = false;
         public string UpcomingMeetingTitle { get; set; } = "No upcoming events";
         public string UpcomingMeetingTime { get; set; } = "Calendar synced locally";
@@ -181,6 +184,12 @@ namespace OpenPixel.Core
         public string HotkeyHideIsland { get; set; } = "Ctrl+Alt+H";
         public string HotkeyScreenshot { get; set; } = "Ctrl+Alt+S";
         public string HotkeyColorPicker { get; set; } = "Ctrl+Alt+C";
+        public string HotkeyQuickLaunch1 { get; set; } = "Ctrl+Alt+1";
+        public string HotkeyQuickLaunch2 { get; set; } = "Ctrl+Alt+2";
+        public string HotkeyQuickLaunch3 { get; set; } = "Ctrl+Alt+3";
+        public string HotkeyQuickLaunch4 { get; set; } = "Ctrl+Alt+4";
+        public string HotkeyQuickLaunch5 { get; set; } = "Ctrl+Alt+5";
+        public string HotkeyQuickLaunch6 { get; set; } = "Ctrl+Alt+6";
         public bool SyncThemeToAudioColor { get; set; } = false;
 
         // 7. Streaming
@@ -210,15 +219,31 @@ namespace OpenPixel.Core
         public bool PcDeckEnabled { get; set; } = false; // OFF BY DEFAULT
         public int PcDeckPort { get; set; } = 47824;
         public int PcDeckTlsPort { get; set; } = 47825;
-        // Phone as a wireless extra display (frame streaming + touch). Off by default.
-        public bool SecondScreenEnabled { get; set; } = true;
         public float DeckPointerSpeed { get; set; } = 1.0f;
         public float DeckScrollSpeed { get; set; } = 1.0f;
         public bool BottomTaskbarEnabled { get; set; } = false;
         public float TaskbarSizePercent { get; set; } = 100.0f; // 70..130% independent of Notch Size
+        public List<string> CustomTaskbarPins { get; set; } = new(); // User-dragged/reordered taskbar pins
+        public bool BootGreetingEnabled { get; set; } = false;       // OFF by default: "Good Morning / Afternoon" notch welcome message on boot & unlock
+        public bool SyncWallpaperToLockScreen { get; set; } = false; // Sync chosen wallpaper + selected widgets to the real Windows Lock Screen
+        public bool LockScreenWidgetClock { get; set; } = false;     // Disabled: Lock Screen uses widgets only; Home Screen uses clean Mond clock
+        public bool LockScreenWidgetWeather { get; set; } = true;
+        public bool LockScreenWidgetDate { get; set; } = false;
+        public bool LockScreenWidgetStats { get; set; } = false;
+        public string LockScreenWidgetPosition { get; set; } = "bottomLeft"; // topLeft | topRight | bottomLeft | bottomRight
+        public string LockScreenCustomNote { get; set; } = "";
+        public Dictionary<string, float[]> LockScreenWidgetCoords { get; set; } = new(); // per-widget [normX, normY] in 0..1
+        public int LockScreenWidgetScalePercent { get; set; } = 100; // 70..150
+        public int LockScreenClockScalePercent { get; set; } = 100;  // 50..200 independent lock screen clock size
+        public int LockScreenClockColorArgb { get; set; } = Color.White.ToArgb(); // independent lock screen clock color
+        public int LockScreenGlassOpacity { get; set; } = 60;        // 10..95
+        public int LockScreenTextColorArgb { get; set; } = Color.White.ToArgb();
         public bool TaskbarMultiMonitor { get; set; } = false;
         public bool TaskbarPerScreenApps { get; set; } = true;
         public bool TaskbarAutoHideMaximized { get; set; } = false; // OFF by default: always show
+        public bool TaskbarMacDockStyle { get; set; } = false;     // false = OpenPixel taskbar, true = floating macOS Dock
+        public bool TaskbarShowTrash { get; set; } = true;         // Show Recycle Bin/Trash on macOS Dock
+        public int TaskbarSeparatorIndex { get; set; } = -1;       // -1 = divider right before Trash; >=0 = icons after this index sit right of divider
         public bool TaskbarDockMagnification { get; set; } = true;
         public bool TaskbarLiveHoverPreviews { get; set; } = true;
         public bool TaskbarWinNumberHotkeys { get; set; } = true;
@@ -286,6 +311,15 @@ namespace OpenPixel.Core
     // or recreates render surfaces mid-frame; it queues atomic updates that
     // are committed safely at the start of the next render tick!
     // ========================================================================
+    public sealed class TerminalTabSession
+    {
+        public string Shell { get; set; } = "PowerShell"; // "PowerShell" | "CMD"
+        public string Cwd { get; set; } = "";
+        public List<TerminalLine> Lines { get; } = new();
+        public int Scroll { get; set; } = 0;
+        public bool Busy { get; set; } = false;
+    }
+
     public sealed class GlobalAppState
     {
         public static GlobalAppState Instance { get; } = new();
@@ -548,12 +582,13 @@ namespace OpenPixel.Core
             InlineInputText = "";
             InlineInputKind = NotchInputKind.None;
             PreviousPanel = ActivePanel;
+            bool alreadyOnWidgets = ActivePanel == PanelId.Widgets && ShownPanel == PanelId.Widgets;
             ActivePanel = PanelId.Widgets;
             ActivePinnedWidgetId = widgetId;
             ShowCalendarInIsland = false;
             ShowRemindersInWidgets = false;
             TabSwitchRequestedMs = ConfigManager.GetTickMs();
-            if (Settings.ReduceMotion || !IslandOpen)
+            if (alreadyOnWidgets || Settings.ReduceMotion || !IslandOpen)
             {
                 ShownPanel = PanelId.Widgets;
                 PanelSpring.Snap(100.0f);
@@ -562,12 +597,27 @@ namespace OpenPixel.Core
             {
                 PanelSpring.SetTarget(0.0f, false);
             }
+            WindowsSystemHooks.RequestUiWake();
         }
+
+        // All widgets can be pinned to the top bar except built-in duplicates & floating wallpaper clocks.
+        public static readonly HashSet<string> PinnableNotchWidgetIds = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "quote", "netspeed", "countdown", "friends", "stocks",
+            "focus", "weather", "stats", "todo", "batteries",
+            "calendar", "clock", "worldclock", "photos", "flipclock", "nowplaying"
+        };
+
+        public static bool IsWidgetPinnableToNotch(string widgetId)
+            => !string.IsNullOrWhiteSpace(widgetId) && PinnableNotchWidgetIds.Contains(widgetId.Trim());
+
+        public int NotificationScrollOffset = 0;
 
         public bool TogglePinnedNotchWidget(string widgetId)
         {
             if (string.IsNullOrWhiteSpace(widgetId)) return false;
             Settings.PinnedNotchWidgets ??= new List<string>();
+            Settings.PinnedNotchWidgets.RemoveAll(w => !IsWidgetPinnableToNotch(w));
             int existing = Settings.PinnedNotchWidgets.FindIndex(w => string.Equals(w, widgetId, StringComparison.OrdinalIgnoreCase));
             if (existing >= 0)
             {
@@ -576,6 +626,7 @@ namespace OpenPixel.Core
                     ActivePinnedWidgetId = "";
                 return false;
             }
+            if (!IsWidgetPinnableToNotch(widgetId)) return false;
             if (Settings.PinnedNotchWidgets.Count >= 6)
                 Settings.PinnedNotchWidgets.RemoveAt(0);
             Settings.PinnedNotchWidgets.Add(widgetId);
@@ -672,6 +723,8 @@ namespace OpenPixel.Core
 
         // Built-in tools: runtime only, deliberately kept out of config.json.
         public readonly List<TerminalLine> TerminalLines = new();
+        public int ActiveTerminalTabIndex = 0;
+        public readonly List<TerminalTabSession> TerminalTabs = new();
         public readonly List<AiChatMessage> AiChatMessages = new();
         public readonly List<string> WallpaperFiles = new();
         public readonly GitHubSnapshot GitHub = new();

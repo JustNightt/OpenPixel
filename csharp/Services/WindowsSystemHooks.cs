@@ -65,9 +65,9 @@ namespace OpenPixel.Services
 
         private static int _hasBatteryProbe = -1;
 
-        // A PC has a battery only when Windows reports one. A desktop answers "no system
-        // battery" on every read, so the battery widget and every battery percentage must
-        // stay off that machine. Probed once, then cached.
+        // A PC has a battery only when Windows genuinely reports a system battery.
+        // Never treat BatteryLifePercent == 1.0f alone as a laptop battery because
+        // many desktops report 100% alongside BatteryChargeStatus.NoSystemBattery.
         public static bool HasBattery
         {
             get
@@ -77,25 +77,29 @@ namespace OpenPixel.Services
                 bool has = false;
                 try
                 {
-                    PowerStatus ps = System.Windows.Forms.SystemInformation.PowerStatus;
-                    has = ps.BatteryChargeStatus != BatteryChargeStatus.NoSystemBattery ||
-                          (ps.BatteryLifePercent > 0.0f && ps.BatteryLifePercent <= 1.0f);
+                    var raw = new SYSTEM_POWER_STATUS();
+                    if (GetSystemPowerStatus(ref raw) &&
+                        (raw.BatteryFlag & 128) == 0 && // 128 = No system battery
+                        raw.BatteryFlag != 0 &&
+                        raw.BatteryFlag != 255)         // 255 = Unknown status
+                    {
+                        PowerStatus ps = System.Windows.Forms.SystemInformation.PowerStatus;
+                        if ((ps.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) == 0 &&
+                            ps.BatteryChargeStatus != BatteryChargeStatus.Unknown)
+                        {
+                            has = true;
+                        }
+                    }
                 }
                 catch { }
-                if (!has)
-                {
-                    try
-                    {
-                        var raw = new SYSTEM_POWER_STATUS();
-                        // BatteryFlag 128 means the machine reports no system battery at all.
-                        if (GetSystemPowerStatus(ref raw) && (raw.BatteryFlag & 128) == 0 && raw.BatteryFlag != 0)
-                            has = true;
-                    }
-                    catch { }
-                }
                 System.Threading.Volatile.Write(ref _hasBatteryProbe, has ? 1 : 0);
                 return has;
             }
+        }
+
+        public static void MarkNoSystemBattery()
+        {
+            System.Threading.Volatile.Write(ref _hasBatteryProbe, 0);
         }
         private static ulong _prevIdleTime;
         // While a real fullscreen app is running, shell overlays (Start menu, search,
@@ -124,7 +128,10 @@ namespace OpenPixel.Services
         private static Windows.Foundation.TypedEventHandler<GlobalSystemMediaTransportControlsSession, MediaPropertiesChangedEventArgs> _propsChangedHandler;
         private static Windows.Foundation.TypedEventHandler<GlobalSystemMediaTransportControlsSession, TimelinePropertiesChangedEventArgs> _timelineChangedHandler;
         private static bool _smtcInitialized = false;
+        private static long _smtcRefreshSeq = 0;
+        private static long _lastTrackChangeMs = 0;
         private static string _cachedMediaArtKey = "";
+        private static ulong _cachedMediaArtHash = 0;
         private static string _cachedAppIconId = "";
         private static DateTimeOffset _unknownDurTrackStartUtc = DateTimeOffset.UtcNow;
         private static CancellationTokenSource _lyricsCts;
@@ -180,6 +187,7 @@ namespace OpenPixel.Services
         private static int _lastSyncedPower = 1;
         private static bool _lastSyncedRecording = false;
         private static bool _nightLightAppliedByApp = false;
+        private static long _nightLightToggledAtMs = 0;
 
         // Clipboard self-copy suppression
         private static long _suppressClipboardUntilMs = 0;
@@ -1270,6 +1278,7 @@ namespace OpenPixel.Services
         public static unsafe void SetNightLightEnabled(bool enabled)
         {
             _nightLightAppliedByApp = enabled;
+            _nightLightToggledAtMs = Environment.TickCount64;
             try
             {
                 IntPtr hdc = Win32Layered.GetDC(IntPtr.Zero);
@@ -1280,8 +1289,8 @@ namespace OpenPixel.Services
                     {
                         int val = i * 257;
                         ramp[i] = (ushort)val;
-                        ramp[256 + i] = (ushort)(enabled ? (val * 88 / 100) : val);
-                        ramp[512 + i] = (ushort)(enabled ? (val * 72 / 100) : val);
+                        ramp[256 + i] = (ushort)(enabled ? (val * 80 / 100) : val);
+                        ramp[512 + i] = (ushort)(enabled ? (val * 58 / 100) : val);
                     }
                     Win32Layered.SetDeviceGammaRamp(hdc, ramp);
                     Win32Layered.ReleaseDC(IntPtr.Zero, hdc);
@@ -1482,7 +1491,8 @@ namespace OpenPixel.Services
 
             lock (state.SyncRoot)
             {
-                state.NightLightEnabled = night;
+                if (!_nightLightAppliedByApp && Environment.TickCount64 - _nightLightToggledAtMs > 10000)
+                    state.NightLightEnabled = night;
                 state.PowerModeIndex = powerIdx;
                 _lastSyncedWifi = state.WifiEnabled;
                 _lastSyncedBt = state.BluetoothEnabled;
@@ -1567,8 +1577,9 @@ namespace OpenPixel.Services
             return false;
         }
 
-        private static async Task RefreshSmtcAsync(GlobalAppState state)
+        private static async Task RefreshSmtcAsync(GlobalAppState state, bool forceArtRecheck = false)
         {
+            long mySeq = Interlocked.Increment(ref _smtcRefreshSeq);
             GlobalSystemMediaTransportControlsSessionManager mgr;
             lock (MediaLock) mgr = _smtcManager;
             if (mgr == null)
@@ -1580,20 +1591,30 @@ namespace OpenPixel.Services
                 }
                 catch { return; }
             }
-            if (mgr == null) return;
+            if (mgr == null || Volatile.Read(ref _smtcRefreshSeq) != mySeq) return;
 
             try
             {
+                // Prefer an actively Playing session first so paused background tabs never
+                // flip-flop over the user's active music player.
                 GlobalSystemMediaTransportControlsSession chosen = null;
                 var current = mgr.GetCurrentSession();
-                if (current != null && !IsMusicAppExcluded(state, current.SourceAppUserModelId))
+                bool currentValid = current != null && !IsMusicAppExcluded(state, current.SourceAppUserModelId);
+                bool currentPlaying = false;
+                if (currentValid)
+                {
+                    try { currentPlaying = current.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing; }
+                    catch { }
+                }
+
+                if (currentValid && currentPlaying)
                 {
                     chosen = current;
                 }
                 else
                 {
                     var sessions = mgr.GetSessions();
-                    GlobalSystemMediaTransportControlsSession firstValid = null;
+                    GlobalSystemMediaTransportControlsSession firstValid = currentValid ? current : null;
                     foreach (var sess in sessions)
                     {
                         if (sess == null || IsMusicAppExcluded(state, sess.SourceAppUserModelId)) continue;
@@ -1630,7 +1651,7 @@ namespace OpenPixel.Services
                         if (chosen != null)
                         {
                             _playbackChangedHandler = (_, _) => _ = RefreshSmtcAsync(state);
-                            _propsChangedHandler = (_, _) => _ = RefreshSmtcAsync(state);
+                            _propsChangedHandler = (_, _) => _ = RefreshSmtcAsync(state, forceArtRecheck: true);
                             _timelineChangedHandler = (_, _) => _ = RefreshSmtcAsync(state);
                             try
                             {
@@ -1651,11 +1672,12 @@ namespace OpenPixel.Services
 
                 if (chosen == null)
                 {
-                    SetIdleMediaState(state);
+                    if (Volatile.Read(ref _smtcRefreshSeq) == mySeq) SetIdleMediaState(state);
                     return;
                 }
 
                 var props = await chosen.TryGetMediaPropertiesAsync();
+                if (Volatile.Read(ref _smtcRefreshSeq) != mySeq) return; // Stale call superseded by newer track/event!
                 var playback = chosen.GetPlaybackInfo();
                 var timeline = chosen.GetTimelineProperties();
 
@@ -1705,20 +1727,47 @@ namespace OpenPixel.Services
                 if (trackChanged)
                 {
                     _unknownDurTrackStartUtc = DateTimeOffset.UtcNow;
+                    _lastTrackChangeMs = Environment.TickCount64;
                     if (durSec <= 0.0) posSec = 0.0;
                 }
 
                 Bitmap newArt = null;
                 Color domCol = Color.Empty;
                 Color secCol = Color.Empty;
-                if (_cachedMediaArtKey != trackKey && props?.Thumbnail != null)
+                bool hasCurrentArt;
+                lock (state.SyncRoot) hasCurrentArt = state.Media.AlbumArt != null;
+                bool recentlyChangedTrack = Environment.TickCount64 - _lastTrackChangeMs < 4000;
+                bool shouldCheckThumb = props?.Thumbnail != null &&
+                    (_cachedMediaArtKey != trackKey || !hasCurrentArt || forceArtRecheck || recentlyChangedTrack);
+                bool scheduleDelayedArtRetry = false;
+                if (shouldCheckThumb)
                 {
-                    newArt = await DecodeThumbnailBitmapAsync(props.Thumbnail).ConfigureAwait(false);
-                    if (newArt != null)
+                    var (decodedBmp, thumbHash) = await DecodeThumbnailWithHashAsync(props.Thumbnail).ConfigureAwait(false);
+                    if (Volatile.Read(ref _smtcRefreshSeq) != mySeq)
                     {
-                        ExtractAlbumColors(newArt, out domCol, out secCol);
+                        decodedBmp?.Dispose();
+                        return; // Newer refresh already in flight — never overwrite with stale song art!
                     }
-                    _cachedMediaArtKey = trackKey;
+                    if (decodedBmp != null)
+                    {
+                        bool sameAsPreviousArt = thumbHash != 0 && thumbHash == _cachedMediaArtHash;
+                        if (!sameAsPreviousArt || !hasCurrentArt)
+                        {
+                            newArt = decodedBmp;
+                            ExtractAlbumColors(newArt, out domCol, out secCol);
+                            _cachedMediaArtHash = thumbHash;
+                            _cachedMediaArtKey = trackKey;
+                        }
+                        else
+                        {
+                            decodedBmp.Dispose();
+                            if (trackChanged) scheduleDelayedArtRetry = true;
+                        }
+                    }
+                    else if (trackChanged)
+                    {
+                        scheduleDelayedArtRetry = true;
+                    }
                 }
 
                 string friendlyAppName = null;
@@ -1726,7 +1775,20 @@ namespace OpenPixel.Services
                 if (_cachedAppIconId != aumid)
                 {
                     (friendlyAppName, appIconBmp) = await ResolveSourceAppDisplayAsync(aumid).ConfigureAwait(false);
+                    if (Volatile.Read(ref _smtcRefreshSeq) != mySeq)
+                    {
+                        newArt?.Dispose();
+                        appIconBmp?.Dispose();
+                        return;
+                    }
                     _cachedAppIconId = aumid;
+                }
+
+                if (Volatile.Read(ref _smtcRefreshSeq) != mySeq)
+                {
+                    newArt?.Dispose();
+                    appIconBmp?.Dispose();
+                    return;
                 }
 
                 lock (state.SyncRoot)
@@ -1805,6 +1867,19 @@ namespace OpenPixel.Services
                 if (trackChanged || playStateChanged || newArt != null)
                 {
                     NotifyUiWake();
+                }
+
+                // Spotify / Chrome / YouTube Music often update Title before fetching the new
+                // cover art. Re-poll shortly after a track switch so the real cover lands cleanly.
+                if (scheduleDelayedArtRetry)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(450).ConfigureAwait(false);
+                        await RefreshSmtcAsync(state, forceArtRecheck: true).ConfigureAwait(false);
+                        await Task.Delay(850).ConfigureAwait(false);
+                        await RefreshSmtcAsync(state, forceArtRecheck: true).ConfigureAwait(false);
+                    });
                 }
 
                 if (!string.IsNullOrEmpty(title))
@@ -1930,9 +2005,38 @@ namespace OpenPixel.Services
                 state.Media.SourceAppIcon = null;
                 oldIcon?.Dispose();
                 _cachedAppIconId = "";
+                _cachedMediaArtKey = "";
+                _cachedMediaArtHash = 0;
                 state.PlaySpring.SetTarget(0.0f, state.Settings.ReduceMotion);
             }
             if (wasActive) NotifyUiWake();
+        }
+
+        private static async Task<(Bitmap Bitmap, ulong Hash)> DecodeThumbnailWithHashAsync(IRandomAccessStreamReference thumbRef)
+        {
+            try
+            {
+                using IRandomAccessStreamWithContentType stream = await thumbRef.OpenReadAsync();
+                using Stream netStream = stream.AsStreamForRead();
+                using var ms = new MemoryStream();
+                await netStream.CopyToAsync(ms).ConfigureAwait(false);
+                byte[] bytes = ms.ToArray();
+                if (bytes.Length == 0) return (null, 0);
+                ulong hash = 14695981039346656037UL;
+                int step = Math.Max(1, bytes.Length / 2048);
+                for (int i = 0; i < bytes.Length; i += step)
+                {
+                    hash ^= bytes[i];
+                    hash *= 1099511628211UL;
+                }
+                hash ^= (ulong)bytes.Length;
+                ms.Position = 0;
+                using var src = new Bitmap(ms);
+                var bmp = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb)
+                    .Also(dst => { using var g = Graphics.FromImage(dst); g.DrawImage(src, 0, 0, dst.Width, dst.Height); });
+                return (bmp, hash);
+            }
+            catch { return (null, 0); }
         }
 
         private static async Task<Bitmap> DecodeThumbnailBitmapAsync(IRandomAccessStreamReference thumbRef)
@@ -3978,10 +4082,10 @@ namespace OpenPixel.Services
             }
             var pwr = _powerCache;
 
-            // 4. Real Network Throughput
+            // 4. Real Network Throughput (IPv4 + IPv6 across active physical/Wi-Fi adapters, paused only while gaming)
             float downKbps = state.Telemetry.NetDownKbps;
             float upKbps = state.Telemetry.NetUpKbps;
-            if (WantNetwork && nowMs - _prevNetTickMs >= 1000)
+            if (!state.IsFullscreenGameActive && nowMs - _prevNetTickMs >= 1000)
             {
                 try
                 {
@@ -3990,9 +4094,10 @@ namespace OpenPixel.Services
                     foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
                     {
                         if (ni.OperationalStatus == OperationalStatus.Up &&
-                            ni.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                            ni.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
+                            ni.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
                         {
-                            var stats = ni.GetIPv4Statistics();
+                            var stats = ni.GetIPStatistics();
                             inTotal += stats.BytesReceived;
                             outTotal += stats.BytesSent;
                         }
@@ -4347,7 +4452,17 @@ namespace OpenPixel.Services
                 // when live capture audio (micPeak) is actually present so the timer clears promptly once done!
                 string coreCaptureApp = CoreAudioInterop.TryGetActiveCaptureAppName(state);
                 string regMicApp = FormatFriendlyAppName(micApp);
-                string resolvedMicApp = !string.IsNullOrEmpty(coreCaptureApp) ? coreCaptureApp : regMicApp;
+                // If OBS is sitting idle in the background (not recording) while Discord is in voice or active,
+                // never mislabel the call as "OBS Studio"!
+                bool regIsIdleObs = !state.ObsRecordingActive &&
+                                    regMicApp.Equals("OBS Studio", StringComparison.OrdinalIgnoreCase);
+                if (state.Discord.InVoice)
+                {
+                    coreCaptureApp = "Discord";
+                }
+                string resolvedMicApp = !string.IsNullOrEmpty(coreCaptureApp)
+                    ? coreCaptureApp
+                    : (regIsIdleObs ? "" : regMicApp);
                 bool discordBypassed = IsDiscordMicApp(coreCaptureApp) || IsDiscordMicApp(micApp) || IsDiscordMicApp(resolvedMicApp);
                 bool hasLiveAudio = !state.GlobalMicMuted && !state.Discord.InVoice && micPeak > 0.022f;
                 bool liveMicNow = !discordBypassed &&
@@ -5115,12 +5230,14 @@ namespace OpenPixel.Services
 
             if (!string.IsNullOrWhiteSpace(target))
             {
-                try
+                // Launch asynchronously on a background worker so ShellExecuteExW never blocks the notch UI thread!
+                string launchTarget = target;
+                _ = System.Threading.Tasks.Task.Run(() =>
                 {
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-                    return;
-                }
-                catch { }
+                    try { Process.Start(new ProcessStartInfo(launchTarget) { UseShellExecute = true }); }
+                    catch { }
+                });
+                return;
             }
 
             // Unconfigured slot: let user pick an app/file cleanly
@@ -5130,35 +5247,43 @@ namespace OpenPixel.Services
         public static void ConfigureLauncherSlot(GlobalAppState state, int slotIndex)
         {
             if (state == null || slotIndex < 0 || slotIndex >= 6) return;
-            try
+            var sync = System.Threading.SynchronizationContext.Current;
+            void OpenPicker()
             {
-                using var dlg = new OpenFileDialog
+                try
                 {
-                    Title = $"Configure Launcher Slot {slotIndex + 1} (Ctrl+Alt+{slotIndex + 1})",
-                    Filter = "Apps & Files (*.exe;*.lnk;*.bat;*.cmd;*.*)|*.exe;*.lnk;*.bat;*.cmd;*.*"
-                };
-                if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
-                {
-                    Color[] palette =
+                    using var dlg = new OpenFileDialog
                     {
-                        Color.FromArgb(255, 64, 156, 255),
-                        Color.FromArgb(255, 48, 209, 88),
-                        Color.FromArgb(255, 255, 159, 10),
-                        Color.FromArgb(255, 191, 90, 242),
-                        Color.FromArgb(255, 255, 55, 95),
-                        Color.FromArgb(255, 100, 210, 255)
+                        Title = $"Configure Launcher Slot {slotIndex + 1} (Ctrl+Alt+{slotIndex + 1})",
+                        Filter = "Apps & Files (*.exe;*.lnk;*.bat;*.cmd;*.*)|*.exe;*.lnk;*.bat;*.cmd;*.*"
                     };
-                    lock (state.SyncRoot)
+                    if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
                     {
-                        state.LauncherSlots[slotIndex] ??= new LauncherSlot();
-                        state.LauncherSlots[slotIndex].TargetPath = dlg.FileName;
-                        state.LauncherSlots[slotIndex].Label = Path.GetFileNameWithoutExtension(dlg.FileName);
-                        state.LauncherSlots[slotIndex].BadgeColor = palette[slotIndex % palette.Length];
+                        Color[] palette =
+                        {
+                            Color.FromArgb(255, 64, 156, 255),
+                            Color.FromArgb(255, 48, 209, 88),
+                            Color.FromArgb(255, 255, 159, 10),
+                            Color.FromArgb(255, 191, 90, 242),
+                            Color.FromArgb(255, 255, 55, 95),
+                            Color.FromArgb(255, 100, 210, 255)
+                        };
+                        lock (state.SyncRoot)
+                        {
+                            state.LauncherSlots[slotIndex] ??= new LauncherSlot();
+                            state.LauncherSlots[slotIndex].TargetPath = dlg.FileName;
+                            state.LauncherSlots[slotIndex].Label = Path.GetFileNameWithoutExtension(dlg.FileName);
+                            state.LauncherSlots[slotIndex].BadgeColor = palette[slotIndex % palette.Length];
+                        }
+                        ConfigManager.SaveAtomic(state);
+                        RequestUiWake();
                     }
-                    ConfigManager.SaveAtomic(state);
                 }
+                catch { }
             }
-            catch { }
+            // Defer off the layered notch click stack so OpenFileDialog never deadlocks or freezes!
+            if (sync != null) sync.Post(_ => OpenPicker(), null);
+            else OpenPicker();
         }
 
         // ====================================================================
@@ -5804,7 +5929,35 @@ namespace OpenPixel.Services
                     {
                         useTopDown = false;
                         if (!TryInitWriter(outPath, width, height, fps, enableHw: false, setStride: false, out writer, out streamIndex))
+                        {
+                            // Media Foundation H.264 unavailable on this system: fall back to native Win+Alt+R (Game Bar) and notify user.
+                            lock (state.SyncRoot)
+                            {
+                                state.IsRecordingScreen = false;
+                                state.RecSpring.SetTarget(0.0f, state.Settings.ReduceMotion);
+                                _lastSyncedRecording = false;
+                                state.ToastPopupType = TopPopupType.Notice;
+                                state.ToastAppName = "Recorder";
+                                state.ToastTitle = "Started Windows Game Bar";
+                                state.ToastSubtitle = "Using built-in Win+Alt+R recorder";
+                                state.ToastAccent = Color.FromArgb(255, 255, 69, 58);
+                                state.ToastStartMs = ConfigManager.GetTickMs();
+                                state.ToastExpireMs = ConfigManager.GetTickMs() + 3000;
+                                state.ToastActive = true;
+                            }
+                            try
+                            {
+                                Win32Layered.keybd_event(0x5B, 0, 0, UIntPtr.Zero); // LWIN
+                                Win32Layered.keybd_event(0x12, 0, 0, UIntPtr.Zero); // ALT
+                                Win32Layered.keybd_event(0x52, 0, 0, UIntPtr.Zero); // R
+                                Win32Layered.keybd_event(0x52, 0, 2, UIntPtr.Zero);
+                                Win32Layered.keybd_event(0x12, 0, 2, UIntPtr.Zero);
+                                Win32Layered.keybd_event(0x5B, 0, 2, UIntPtr.Zero);
+                            }
+                            catch { }
+                            RequestUiWake();
                             return;
+                        }
                     }
                 }
 

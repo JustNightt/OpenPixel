@@ -61,9 +61,9 @@ namespace OpenPixel.UI
             Bitmap bitmap = ExtractFromShell(shortcutOrExePath);
             lock (Sync)
             {
-                if (Cache.Count > 128)
+                if (Cache.Count > 256)
                 {
-                    foreach (Bitmap b in Cache.Values) b.Dispose();
+                    // Never dispose bitmaps that may still be drawing on the UI thread; just drop old dictionary entries.
                     Cache.Clear();
                 }
                 Cache[shortcutOrExePath] = bitmap;
@@ -197,20 +197,31 @@ namespace OpenPixel.UI
                 string ext = Path.GetExtension(basePath);
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
 
-                // Pick best dark-background friendly / high-res scale variant
+                // Pick highest-resolution full-color PNG variant (skip high-contrast monochrome black/white variants).
                 string best = File.Exists(basePath) ? basePath : null;
+                int bestScore = best != null ? 10 : -1;
                 foreach (string f in Directory.EnumerateFiles(dir, stem + "*" + ext))
                 {
                     string name = Path.GetFileName(f);
                     if (name.Contains("contrast-black", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains("altform-unplated", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains("targetsize-48", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains("scale-200", StringComparison.OrdinalIgnoreCase))
+                        name.Contains("contrast-white", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    int score = 20;
+                    if (name.Contains("altform-unplated", StringComparison.OrdinalIgnoreCase)) score += 60;
+                    if (name.Contains("targetsize-256", StringComparison.OrdinalIgnoreCase)) score += 50;
+                    else if (name.Contains("targetsize-96", StringComparison.OrdinalIgnoreCase)) score += 45;
+                    else if (name.Contains("targetsize-64", StringComparison.OrdinalIgnoreCase)) score += 40;
+                    else if (name.Contains("targetsize-48", StringComparison.OrdinalIgnoreCase)) score += 35;
+                    else if (name.Contains("scale-400", StringComparison.OrdinalIgnoreCase)) score += 38;
+                    else if (name.Contains("scale-200", StringComparison.OrdinalIgnoreCase)) score += 30;
+                    else if (name.Contains("scale-150", StringComparison.OrdinalIgnoreCase)) score += 22;
+
+                    if (score > bestScore)
                     {
+                        bestScore = score;
                         best = f;
-                        break;
                     }
-                    if (best == null) best = f;
                 }
                 if (string.IsNullOrEmpty(best) || !File.Exists(best)) return null;
                 using var img = Image.FromFile(best);
@@ -220,17 +231,221 @@ namespace OpenPixel.UI
             catch { return null; }
         }
 
+        // Real HD Windows Recycle Bin stock icon (switches between empty and full automatically).
+        private const uint SIID_RECYCLER = 31;
+        private const uint SIID_RECYCLERFULL = 32;
+        private const uint SHGSI_ICON = 0x000000100;
+        private const uint SHGSI_LARGEICON = 0x000000000;
+        private const uint SHGSI_SYSICONINDEX = 0x000004000;
+        private const int SHIL_EXTRALARGE = 2; // 48x48
+        private const int SHIL_JUMBO = 4;      // 256x256
+        private static readonly Guid IID_IImageList = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SHSTOCKICONINFO
+        {
+            public uint cbSize;
+            public IntPtr hIcon;
+            public int iSysImageIndex;
+            public int iIcon;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szPath;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SHQUERYRBINFO
+        {
+            public int cbSize;
+            public long i64Size;
+            public long i64NumItems;
+        }
+
+        [ComImport, Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IImageList
+        {
+            int Add(IntPtr hbmImage, IntPtr hbmMask, ref int pi);
+            int ReplaceIcon(int i, IntPtr hicon, ref int pi);
+            int SetOverlayImage(int iImage, int iOverlay);
+            int Replace(int i, IntPtr hbmImage, IntPtr hbmMask);
+            int AddMasked(IntPtr hbmImage, int crMask, ref int pi);
+            int Draw(IntPtr pimldp);
+            int Remove(int i);
+            int GetIcon(int i, int flags, out IntPtr picon);
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHGetStockIconInfo(uint siid, uint uFlags, ref SHSTOCKICONINFO psii);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHQueryRecycleBinW(string pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
+
+        private const uint SHGFI_SYSICONINDEX = 0x000004000;
+
+        private static Bitmap _trashIconEmpty;
+        private static Bitmap _trashIconFull;
+        private static bool _trashEmptyChecked;
+        private static bool _trashFullChecked;
+        private static volatile bool _trashWasFull;
+        private static volatile bool _trashCheckInFlight;
+        private static long _lastTrashCheckMs;
+
+        public static Bitmap ForRecycleBin()
+        {
+            long now = Environment.TickCount64;
+            if (!_trashCheckInFlight && now - _lastTrashCheckMs > 8000)
+            {
+                _lastTrashCheckMs = now;
+                _trashCheckInFlight = true;
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        var rb = new SHQUERYRBINFO { cbSize = Marshal.SizeOf<SHQUERYRBINFO>() };
+                        if (SHQueryRecycleBinW(null, ref rb) == 0)
+                            _trashWasFull = rb.i64NumItems > 0;
+                    }
+                    catch { }
+                    finally { _trashCheckInFlight = false; }
+                });
+            }
+            if (_trashWasFull)
+            {
+                if (!_trashFullChecked) { _trashFullChecked = true; _trashIconFull = ExtractStockIcon(SIID_RECYCLERFULL); }
+                return _trashIconFull;
+            }
+            if (!_trashEmptyChecked) { _trashEmptyChecked = true; _trashIconEmpty = ExtractStockIcon(SIID_RECYCLER); }
+            return _trashIconEmpty;
+        }
+
+        private static Bitmap ExtractStockIcon(uint siid)
+        {
+            try
+            {
+                var info = new SHSTOCKICONINFO { cbSize = (uint)Marshal.SizeOf<SHSTOCKICONINFO>() };
+                if (SHGetStockIconInfo(siid, SHGSI_SYSICONINDEX | SHGSI_ICON, ref info) == 0)
+                {
+                    Bitmap jumbo = TryGetJumboFromSystemImageList(info.iSysImageIndex);
+                    if (jumbo != null)
+                    {
+                        if (info.hIcon != IntPtr.Zero) DestroyIcon(info.hIcon);
+                        return jumbo;
+                    }
+                    if (info.hIcon != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            using Icon ic = Icon.FromHandle(info.hIcon);
+                            using Bitmap raw = ic.ToBitmap();
+                            return Normalise(raw);
+                        }
+                        finally { DestroyIcon(info.hIcon); }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static Bitmap TryGetJumboFromSystemImageList(int sysIconIndex)
+        {
+            if (sysIconIndex < 0) return null;
+            foreach (int listKind in new[] { SHIL_JUMBO, SHIL_EXTRALARGE })
+            {
+                try
+                {
+                    Guid iid = IID_IImageList;
+                    if (SHGetImageList(listKind, ref iid, out IImageList il) == 0 && il != null)
+                    {
+                    try
+                    {
+                        if (il.GetIcon(sysIconIndex, 1 /* ILD_TRANSPARENT */, out IntPtr hIcon) == 0 && hIcon != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                using Icon ic = Icon.FromHandle(hIcon);
+                                using Bitmap raw = ic.ToBitmap();
+                                if (raw.Width >= 32 && raw.Height >= 32)
+                                    return Normalise(raw);
+                            }
+                            finally { DestroyIcon(hIcon); }
+                        }
+                    }
+                    finally { try { Marshal.ReleaseComObject(il); } catch { } }
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public static Bitmap ForAumid(string aumid)
+        {
+            if (string.IsNullOrWhiteSpace(aumid)) return null;
+            string key = "aumid:" + aumid;
+            lock (Sync)
+            {
+                // Always return cached result (including null misses!) so the UI thread NEVER re-scans the registry at 83 Hz.
+                if (Cache.TryGetValue(key, out Bitmap cached)) return cached;
+            }
+            Bitmap found = null;
+            try
+            {
+                int bang = aumid.IndexOf('!');
+                string pfn = bang > 0 ? aumid.Substring(0, bang) : aumid;
+                int us = pfn.IndexOf('_');
+                string pkgName = us > 0 ? pfn.Substring(0, us) : pfn;
+                string pubHash = us > 0 ? pfn.Substring(us + 1) : "";
+
+                using var baseKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+                if (baseKey != null)
+                {
+                    foreach (string sub in baseKey.GetSubKeyNames())
+                    {
+                        // Exact PackageName + PublisherId match prevents OpenAI.Codex matching OpenAI.CodexPrimaryRuntime!
+                        if (!sub.StartsWith(pkgName + "_", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!string.IsNullOrEmpty(pubHash) && !sub.EndsWith("__" + pubHash, StringComparison.OrdinalIgnoreCase)) continue;
+
+                        using var pk = baseKey.OpenSubKey(sub);
+                        string root = pk?.GetValue("PackageRootFolder") as string;
+                        if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+                        {
+                            found = TryExtractAppxLogo(root);
+                            if (found != null) break;
+                        }
+                    }
+                }
+            }
+            catch { }
+            lock (Sync) Cache[key] = found;
+            return found;
+        }
+
         // Resolves the executable behind a .lnk through the shell, then takes
-        // its icon. Running processes are preferred because a shortcut's icon
-        // can be stale after an update.
+        // its icon. Prefers HD shell / AppX icons over low-res 32px WM_GETICON icons.
         public static Bitmap ForPinnedShortcut(string shortcutPath, IntPtr runningWindow)
         {
+            if (!string.IsNullOrWhiteSpace(shortcutPath))
+            {
+                if (shortcutPath.StartsWith("aumid:", StringComparison.OrdinalIgnoreCase))
+                {
+                    Bitmap aIcon = ForAumid(shortcutPath.Substring(6));
+                    if (aIcon != null) return aIcon;
+                }
+                else
+                {
+                    Bitmap hd = ForShortcut(shortcutPath);
+                    if (hd != null) return hd;
+                }
+            }
             if (runningWindow != IntPtr.Zero)
             {
                 Bitmap live = ForWindow(runningWindow);
                 if (live != null) return live;
             }
-            return ForShortcut(shortcutPath);
+            return null;
         }
 
         // Friendly notification sender names (coding agents, shells) mapped to the
@@ -261,6 +476,10 @@ namespace OpenPixel.UI
             if (string.IsNullOrWhiteSpace(appName)) return null;
 
             string key = appName.Trim();
+            // Never let browser window titles containing "OpenPixel" (e.g. GitHub tab in Opera Air)
+            // hijack OpenPixel's own welcome / system notification icon.
+            if (key.Equals("OpenPixel", StringComparison.OrdinalIgnoreCase))
+                return null;
             long now = Environment.TickCount64;
             lock (Sync)
             {
@@ -405,8 +624,16 @@ namespace OpenPixel.UI
                     if (appx != null) return appx;
                 }
                 var info = new SHFILEINFO();
+                IntPtr result = SHGetFileInfoW(resolved, 0, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
+                if (result != IntPtr.Zero)
+                {
+                    Bitmap jumbo = TryGetJumboFromSystemImageList(info.iIcon);
+                    if (jumbo != null) return jumbo;
+                }
+
+                info = new SHFILEINFO();
                 uint flags = SHGFI_ICON | SHGFI_LARGEICON;
-                IntPtr result = SHGetFileInfoW(resolved, 0, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), flags);
+                result = SHGetFileInfoW(resolved, 0, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(), flags);
                 if (result == IntPtr.Zero || info.hIcon == IntPtr.Zero)
                 {
                     flags = SHGFI_ICON | SHGFI_SMALLICON;
@@ -431,10 +658,13 @@ namespace OpenPixel.UI
             }
         }
 
-        // 32x32 ARGB with a transparent background and clean edges, cached once.
+        // 80x80 HD ARGB with transparent background (crisp past max 68px dock magnification while using 61% less RAM than 128x128).
+        // Auto-crops excess transparent padding (fixes the classic Windows SHIL_JUMBO bug where
+        // 32px/48px icons without a 256px resource get pasted tiny into the top-left corner!).
         private static Bitmap Normalise(Bitmap source)
         {
-            const int size = 32;
+            const int size = 80;
+            Rectangle srcCrop = FindContentBounds(source);
             var target = new Bitmap(size, size, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(target))
             {
@@ -443,9 +673,66 @@ namespace OpenPixel.UI
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.SmoothingMode = SmoothingMode.HighQuality;
                 g.CompositingQuality = CompositingQuality.HighQuality;
-                g.DrawImage(source, new Rectangle(0, 0, size, size));
+
+                // Fit cropped content squarely inside 128x128 while preserving aspect ratio
+                float scale = Math.Min((float)size / Math.Max(1, srcCrop.Width), (float)size / Math.Max(1, srcCrop.Height));
+                float dw = srcCrop.Width * scale;
+                float dh = srcCrop.Height * scale;
+                float dx = (size - dw) * 0.5f;
+                float dy = (size - dh) * 0.5f;
+                g.DrawImage(source, new RectangleF(dx, dy, dw, dh), srcCrop, GraphicsUnit.Pixel);
             }
             return target;
+        }
+
+        private static Rectangle FindContentBounds(Bitmap bmp)
+        {
+            int w = bmp.Width, h = bmp.Height;
+            if (w <= 4 || h <= 4) return new Rectangle(0, 0, w, h);
+            try
+            {
+                BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int minX = w, minY = h, maxX = -1, maxY = -1;
+                    int stride = Math.Abs(bd.Stride);
+                    byte[] buf = new byte[stride * h];
+                    Marshal.Copy(bd.Scan0, buf, 0, buf.Length);
+                    for (int y = 0; y < h; ++y)
+                    {
+                        int row = y * stride;
+                        for (int x = 0; x < w; ++x)
+                        {
+                            byte a = buf[row + x * 4 + 3];
+                            if (a > 12)
+                            {
+                                if (x < minX) minX = x;
+                                if (x > maxX) maxX = x;
+                                if (y < minY) minY = y;
+                                if (y > maxY) maxY = y;
+                            }
+                        }
+                    }
+                    if (maxX >= minX && maxY >= minY)
+                    {
+                        int cw = maxX - minX + 1;
+                        int ch = maxY - minY + 1;
+                        // Only crop if there is meaningful wasted transparent margin (>10%)
+                        if (cw < w * 0.90f || ch < h * 0.90f)
+                        {
+                            int pad = Math.Max(1, (int)(Math.Max(cw, ch) * 0.03f));
+                            int rx = Math.Max(0, minX - pad);
+                            int ry = Math.Max(0, minY - pad);
+                            int rw = Math.Min(w - rx, cw + pad * 2);
+                            int rh = Math.Min(h - ry, ch + pad * 2);
+                            return new Rectangle(rx, ry, rw, rh);
+                        }
+                    }
+                }
+                finally { bmp.UnlockBits(bd); }
+            }
+            catch { }
+            return new Rectangle(0, 0, w, h);
         }
     }
 }

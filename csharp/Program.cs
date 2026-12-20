@@ -182,6 +182,25 @@ namespace OpenPixel
         private const int HK_RADIAL_SECRET = 1009;
         private const int HK_QUICK_START  = 1010; // Alt+Space (customizable)
         private const int HK_SLOT_BASE    = 1011; // Ctrl+Alt+1..6
+#if DEBUG
+        private const int HK_DEV_ZOOM_IN   = 1090; // Ctrl+Shift+= (uniform screenshot zoom)
+        private const int HK_DEV_ZOOM_OUT  = 1091; // Ctrl+Shift+-
+        private const int HK_DEV_ZOOM_RST  = 1092; // Ctrl+Shift+0
+        private const int HK_DEV_ZOOM_IN2  = 1093; // Ctrl+Shift+Numpad+
+        private const int HK_DEV_ZOOM_OUT2 = 1094; // Ctrl+Shift+Numpad-
+        private float _devZoom = 1.0f;
+#endif
+        private float DevZoomScale
+        {
+            get
+            {
+#if DEBUG
+                return Math.Max(0.5f, _devZoom);
+#else
+                return 1.0f;
+#endif
+            }
+        }
 
         public IslandMainForm(bool forceOnboarding = false)
         {
@@ -357,6 +376,11 @@ namespace OpenPixel
             {
                 _hoverCloseTimer.Stop();
                 if (_state.Settings.ScreenshotModeBypass) return;
+                if (IsCursorInIslandHoverZone())
+                {
+                    _state.PointerInsideIsland = true;
+                    return;
+                }
                 if (!_state.PointerInsideIsland && _state.IslandOpen && !_testPinOpen) { CollapseWhy = "hover"; CollapseIslandNow(); }
             };
 
@@ -435,15 +459,18 @@ namespace OpenPixel
                     RenderIslandNow();
                 }
 
-                // Bulletproof top-edge hover wake: even if a browser/OS chrome momentarily ate
-                // a MouseMove message over the slim strip — or when Idle length is 0% (hidden) —
-                // moving the cursor to the very top-center notch zone always reveals & opens the notch.
-                if (!hiddenForFs && !_state.IslandHidden && !_state.IslandOpen && Visible &&
+                // Bulletproof top-edge hover wake & reliable auto-close:
+                // 1) Even if a browser/OS chrome momentarily ate a MouseMove message over the slim strip
+                //    (or Idle length is 0%), moving the cursor into the top-center zone reveals & opens it.
+                // 2) While the notch is open, actively verify the cursor is still in the hover zone so a
+                //    missed WM_MOUSELEAVE (common on layered windows with transparent top gaps or after
+                //    closing Settings) can never leave the notch stuck open.
+                if (!hiddenForFs && !_state.IslandHidden && Visible &&
                     (!_state.IsFullscreenGameActive || _state.IsGameCursorShowing))
                 {
                     Point cur = Cursor.Position;
                     // Multi-monitor auto-follow: only query Screen.AllScreens if cursor left current monitor bounds (0 alloc on idle)
-                    if (_state.Settings.FollowActiveMonitor && (cur.X < Bounds.Left || cur.X >= Bounds.Right))
+                    if (!_state.IslandOpen && _state.Settings.FollowActiveMonitor && (cur.X < Bounds.Left || cur.X >= Bounds.Right))
                     {
                         Screen[] allScr = Screen.AllScreens;
                         if (allScr.Length > 1)
@@ -464,32 +491,41 @@ namespace OpenPixel
                             }
                         }
                     }
-                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
-                    bool inZone;
-                    if (iw > 1.0f)
-                    {
-                        int hitL = Bounds.Left + (int)(il - 8.0f);
-                        int hitR = Bounds.Left + (int)(il + iw + 8.0f);
-                        int hitT = Bounds.Top;
-                        int hitB = Bounds.Top + (int)Math.Max(it + ih + 10.0f, 16.0f);
-                        inZone = cur.X >= hitL && cur.X <= hitR && cur.Y >= hitT && cur.Y <= hitB;
-                    }
-                    else
-                    {
-                        // Idle line hidden (IdleNotchLengthPercent == 0): reveal when mouse touches very top-center of monitor
-                        int cx = Bounds.Left + Width / 2;
-                        inZone = cur.X >= cx - 88 && cur.X <= cx + 88 && cur.Y >= Bounds.Top && cur.Y <= Bounds.Top + 10;
-                    }
+                    bool inZone = IsCursorInIslandHoverZone();
                     if (inZone)
                     {
-                        Win32Layered.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                        if (!_state.IslandOpen)
+                            Win32Layered.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
                         if (!_state.PointerInsideIsland)
                         {
                             _state.PointerInsideIsland = true;
                             _hoverCloseTimer.Stop();
-                            int delayMs = (int)(Math.Clamp(_state.Settings.HoverOpenDelaySec, 0.0f, 1.5f) * 1000.0f);
-                            if (delayMs <= 15) OpenIslandNow();
-                            else if (!_hoverOpenTimer.Enabled) { _hoverOpenTimer.Interval = delayMs; _hoverOpenTimer.Start(); }
+                            if (!_state.IslandOpen)
+                            {
+                                int delayMs = (int)(Math.Clamp(_state.Settings.HoverOpenDelaySec, 0.0f, 1.5f) * 1000.0f);
+                                if (delayMs <= 15) OpenIslandNow();
+                                else if (!_hoverOpenTimer.Enabled) { _hoverOpenTimer.Interval = delayMs; _hoverOpenTimer.Start(); }
+                            }
+                        }
+                        else if (_state.IslandOpen && _hoverCloseTimer.Enabled)
+                        {
+                            _hoverCloseTimer.Stop();
+                        }
+                    }
+                    else
+                    {
+                        if (_state.PointerInsideIsland && !Capture && Control.MouseButtons == MouseButtons.None)
+                        {
+                            _state.PointerInsideIsland = false;
+                            _state.PointerDipX = -1000;
+                            _state.PointerDipY = -1000;
+                            _hoverOpenTimer.Stop();
+                        }
+                        if (_state.IslandOpen && !_state.PointerInsideIsland && !_testPinOpen &&
+                            !_state.Settings.ScreenshotModeBypass && !Capture &&
+                            Control.MouseButtons == MouseButtons.None && !_hoverCloseTimer.Enabled)
+                        {
+                            _hoverCloseTimer.Start();
                         }
                     }
                 }
@@ -704,9 +740,24 @@ namespace OpenPixel
 
         protected override bool ShowWithoutActivation => true;
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // Layered window uses UpdateLayeredWindow exclusively — never paint an opaque black GDI box!
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            Win32Layered.AddClipboardFormatListener(Handle);
+            DragAcceptFiles(Handle, true);
+            WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
+
+            _instance = this;
+            RegisterConfiguredHotkeys();
+            // Render the first transparent layered frame IMMEDIATELY so Windows never shows a black box!
+            RenderIslandNow();
+            if (AmbienceShouldAnimate()) StartAnimTimer();
+
             BeginInvoke(new Action(() =>
             {
                 // The glass reads the desktop with one screen copy now, so every
@@ -714,6 +765,11 @@ namespace OpenPixel
                 WindowsSystemHooks.ExcludeOwnWindowsFromCapture();
                 AuxiliaryWindows.HookDisplayReclamp(_state);
                 AuxiliaryWindows.RestorePinnedWidgets(_state);
+                if (_state.Settings.BottomTaskbarEnabled) AuxiliaryWindows.UpdateBottomTaskbar(_state);
+                if (_state.Settings.LiveVideoWallpaperEnabled) AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
+                RegisterUsbDeviceNotifications();
+                WindowsToastInterceptor.Start(_state);
+                WeatherService.EnsureFresh(_state);
                 if (_forceOnboarding || !_state.Settings.HasCompletedOnboarding)
                 {
                     _state.Settings.LastSeenVersion = AppVersion.Value;
@@ -728,23 +784,31 @@ namespace OpenPixel
                     WhatsNewWindow.ShowFor(_state, notes);
                 }
             }));
-            Win32Layered.AddClipboardFormatListener(Handle);
-            DragAcceptFiles(Handle, true);
-            WindowsSystemHooks.ApplyWindowCaptureAffinity(Handle, _state);
-
-            _instance = this;
-            RegisterConfiguredHotkeys();
-            for (int i = 0; i < 6; ++i)
+            if (_state.Settings.BootGreetingEnabled)
             {
-                Win32Layered.RegisterHotKey(Handle, HK_SLOT_BASE + i, 0x4003, (uint)(Keys.D1 + i));
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    await System.Threading.Tasks.Task.Delay(1500).ConfigureAwait(false);
+                    if (!IsDisposed) PushWelcomeGreetingMessage(_state);
+                });
             }
-
-            if (_state.Settings.BottomTaskbarEnabled) AuxiliaryWindows.UpdateBottomTaskbar(_state);
-            if (_state.Settings.LiveVideoWallpaperEnabled) AuxiliaryWindows.UpdateLiveVideoWallpaper(_state);
-            RegisterUsbDeviceNotifications();
-            WindowsToastInterceptor.Start(_state);
-            RenderIslandNow();
-            if (AmbienceShouldAnimate()) StartAnimTimer();
+            Microsoft.Win32.SystemEvents.SessionSwitch += (_, ev) =>
+            {
+                if (ev.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock &&
+                    _state.Settings.SyncWallpaperToLockScreen && _state.Settings.LockScreenWidgetClock)
+                {
+                    WallpaperService.SyncCurrentWallpaperToLockScreen(_state);
+                }
+                else if (ev.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock &&
+                    _state.Settings.BootGreetingEnabled && !IsDisposed && IsHandleCreated)
+                {
+                    _ = System.Threading.Tasks.Task.Run(async () =>
+                    {
+                        await System.Threading.Tasks.Task.Delay(600).ConfigureAwait(false);
+                        if (!IsDisposed) PushWelcomeGreetingMessage(_state);
+                    });
+                }
+            };
 
             // Trim startup working-set spike once initialization settles, then periodically while idle
             _ = System.Threading.Tasks.Task.Run(async () =>
@@ -758,11 +822,33 @@ namespace OpenPixel
                         if (!Dbg.Off("trimmer")) MemoryTrimmer.RequestTrim(collect: true, minIntervalMs: 45000);
                     if (!IsDisposed && _state.Settings.MemoryAutoCleanEnabled)
                         MemoryOptimizerService.CheckAutoClean(true, _state.Settings.MemoryAutoCleanThreshold, _state.IsFullscreenGameActive);
+                    if (!IsDisposed)
+                        WallpaperService.RefreshLockScreenClockIfDue(_state);
                 }
             });
         }
 
         private static IslandMainForm _instance;
+
+        private static void PushWelcomeGreetingMessage(GlobalAppState state)
+        {
+            if (state == null) return;
+            var now = DateTime.Now;
+            string salutation = now.Hour < 12 ? "Good Morning" : (now.Hour < 18 ? "Good Afternoon" : "Good Evening");
+            string user = Environment.UserName;
+            string title = string.IsNullOrWhiteSpace(user) ? salutation : $"{salutation}, {user}";
+            string datePart = now.ToString("dddd, MMM d");
+            string sub = state.Settings.WeatherTempC != 0 || !string.IsNullOrWhiteSpace(state.Settings.WeatherCondition)
+                ? $"{datePart} · {state.Settings.WeatherTempC}° {state.Settings.WeatherCondition}"
+                : datePart;
+            WindowsSystemHooks.PushNotification(
+                state,
+                "OpenPixel",
+                title,
+                sub,
+                Color.FromArgb(255, 110, 196, 255),
+                showNotchToast: true);
+        }
 
         private static bool TryParseHotkey(string spec, out uint mods, out uint vk)
         {
@@ -845,6 +931,8 @@ namespace OpenPixel
         {
             for (int id = HK_OPEN_ISLAND; id <= HK_QUICK_START; ++id)
                 Win32Layered.UnregisterHotKey(Handle, id);
+            for (int i = 0; i < 6; ++i)
+                Win32Layered.UnregisterHotKey(Handle, HK_SLOT_BASE + i);
             var s = _state.Settings;
             void Reg(int id, string spec, uint fallbackMods, uint fallbackVk)
             {
@@ -859,11 +947,25 @@ namespace OpenPixel
             Reg(HK_HIDE_ISLAND,  s.HotkeyHideIsland,  0x4003, (uint)Keys.H);
             Reg(HK_SCREENSHOT,   s.HotkeyScreenshot,  0x4003, (uint)Keys.S);
             Reg(HK_COLOR_PICKER, s.HotkeyColorPicker, 0x4003, (uint)Keys.C);
-            Win32Layered.RegisterHotKey(Handle, HK_PHOTO_MODE, 0x4003, (uint)Keys.P);
             Reg(HK_WALLPAPER_PK, s.HotkeyWallpaperPicker, 0x4003, (uint)Keys.W);
             Win32Layered.RegisterHotKey(Handle, HK_RADIAL_SECRET, 0x4003, (uint)Keys.Space);
             if (s.QuickStartEnabled)
                 Reg(HK_QUICK_START, s.HotkeyQuickStart, 0x4001, (uint)Keys.Space);
+
+            string[] qlSpecs = { s.HotkeyQuickLaunch1, s.HotkeyQuickLaunch2, s.HotkeyQuickLaunch3, s.HotkeyQuickLaunch4, s.HotkeyQuickLaunch5, s.HotkeyQuickLaunch6 };
+            for (int i = 0; i < 6; ++i)
+                Reg(HK_SLOT_BASE + i, qlSpecs[i], 0x4003, (uint)(Keys.D1 + i));
+
+#if DEBUG
+            // Dev-build-only uniform zoom for screenshots: Ctrl+Shift+(+/-) and Ctrl+Shift+0 reset
+            for (int id = HK_DEV_ZOOM_IN; id <= HK_DEV_ZOOM_OUT2; ++id)
+                Win32Layered.UnregisterHotKey(Handle, id);
+            Win32Layered.RegisterHotKey(Handle, HK_DEV_ZOOM_IN,   0x4006, (uint)Keys.Oemplus);
+            Win32Layered.RegisterHotKey(Handle, HK_DEV_ZOOM_OUT,  0x4006, (uint)Keys.OemMinus);
+            Win32Layered.RegisterHotKey(Handle, HK_DEV_ZOOM_RST,  0x4006, (uint)Keys.D0);
+            Win32Layered.RegisterHotKey(Handle, HK_DEV_ZOOM_IN2,  0x4006, (uint)Keys.Add);
+            Win32Layered.RegisterHotKey(Handle, HK_DEV_ZOOM_OUT2, 0x4006, (uint)Keys.Subtract);
+#endif
         }
 
         private IntPtr _usbNotifyHandle = IntPtr.Zero;
@@ -937,6 +1039,13 @@ namespace OpenPixel
                 Math.Max(DipMetrics.HAiChat, Math.Max(DipMetrics.HTerminal, DipMetrics.HGitHub)));
             int w = Math.Min(mon.Width, Math.Max(520, (int)MathF.Ceiling(maxCardW * scale) + 80));
             int h = Math.Min(mon.Height, Math.Max(300, (int)MathF.Ceiling(maxCardH * scale) + 64));
+#if DEBUG
+            if (MathF.Abs(_devZoom - 1.0f) > 0.001f)
+            {
+                w = Math.Min(mon.Width, Math.Max(320, (int)MathF.Ceiling(w * _devZoom)));
+                h = Math.Min(mon.Height, Math.Max(180, (int)MathF.Ceiling(h * _devZoom)));
+            }
+#endif
             int x = mon.Left + (mon.Width - w) / 2;
             int y = mon.Top;
             if (_state.Settings.Edge == EdgePlacement.LeftEdge) x = mon.Left;
@@ -1324,18 +1433,16 @@ namespace OpenPixel
                 bool mv13 = _state.ToastSpring.Step(dt, in SpringPresets.Fade, speed, red); springMoving |= mv13;
                 if (_state.IsThemeBlending) { Tally("blend"); moving = true; }
 
-                float hoverLerp = red ? 1.0f : 1.0f - MathF.Exp(-dt * 12.0f * speed);
+                float hoverLerp = red ? 1.0f : 1.0f - MathF.Exp(-dt * 14.5f * speed);
                 foreach (var kv in _state.HoverTargets)
                 {
                     _state.HoverAlphas.TryGetValue(kv.Key, out float cur);
                     float next = red ? kv.Value : cur + (kv.Value - cur) * hoverLerp;
-                    // Land on the target once the change is smaller than two percent of
-                    // an opacity. A hover target that flips between two values every frame
-                    // (the loop button does this) kept arrriving for ever and held the
-                    // open island at 60 Hz with a still pointer.
-                    if (MathF.Abs(next - kv.Value) < 0.02f)
+                    // Land cleanly once within 0.6% so sliders, notifications, and widgets glide smoothly
+                    // without ever keeping a still island awake at 60 Hz.
+                    if (MathF.Abs(next - kv.Value) < 0.006f)
                     {
-                        bool wasOff = MathF.Abs(cur - kv.Value) > 0.02f;
+                        bool wasOff = MathF.Abs(cur - kv.Value) > 0.006f;
                         next = kv.Value;
                         if (wasOff) { Tally("hoverArrive:" + kv.Key); moving = true; }
                     }
@@ -1711,11 +1818,16 @@ int wantedInterval = needsHighHz
             try
             {
                 PositionOnTargetMonitor();
-                if (!_renderer.BeginLayeredFrame(Width, Height, 1.0f)) return;
+#if DEBUG
+                float frameScale = _devZoom;
+#else
+                float frameScale = 1.0f;
+#endif
+                if (!_renderer.BeginLayeredFrame(Width, Height, frameScale)) return;
 
                 float timeSec = (float)Stopwatch.GetElapsedTime(AnimClockStart).TotalSeconds;
                 IslandTabsRenderer.RenderIslandFrame(
-                    _renderer, _state, Bounds, Width, Height, timeSec,
+                    _renderer, _state, Bounds, Width / frameScale, Height / frameScale, timeSec,
                     onOpenSettings: () => EnsureSettingsWindow().ToggleVisibility(),
                     onToggleDesktopWidget: wt => AuxiliaryWindows.ToggleDesktopWidget(_state, wt));
 
@@ -1833,9 +1945,12 @@ int wantedInterval = needsHighHz
             {
                 int lp = m.LParam.ToInt32();
                 Point pt = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
-                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float left, out float top, out float w, out float h, out _);
+                float zs = DevZoomScale;
+                float px = pt.X / zs;
+                float py = pt.Y / zs;
+                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / zs, out float left, out float top, out float w, out float h, out _);
                 float hitPadY = h <= 10.0f ? 10.0f : 4.0f;
-                if (w > 1 && h > 1 && pt.X >= left - 4 && pt.X <= left + w + 4 && pt.Y >= top && pt.Y <= top + h + hitPadY)
+                if (w > 1 && h > 1 && px >= left - 4 && px <= left + w + 4 && py >= top && py <= top + h + hitPadY)
                 {
                     m.Result = new IntPtr(HTCLIENT);
                 }
@@ -1930,6 +2045,26 @@ int wantedInterval = needsHighHz
                     WindowsSystemHooks.ExecuteLauncherSlot(_state, id - HK_SLOT_BASE);
                     RenderIslandNow();
                 }
+#if DEBUG
+                else if (id == HK_DEV_ZOOM_IN || id == HK_DEV_ZOOM_IN2 || id == HK_DEV_ZOOM_OUT || id == HK_DEV_ZOOM_OUT2 || id == HK_DEV_ZOOM_RST)
+                {
+                    if (id == HK_DEV_ZOOM_RST) _devZoom = 1.0f;
+                    else if (id == HK_DEV_ZOOM_IN || id == HK_DEV_ZOOM_IN2) _devZoom = Math.Clamp(MathF.Round((_devZoom + 0.10f) * 100f) / 100f, 0.60f, 2.60f);
+                    else _devZoom = Math.Clamp(MathF.Round((_devZoom - 0.10f) * 100f) / 100f, 0.60f, 2.60f);
+                    lock (_state.SyncRoot)
+                    {
+                        _state.ToastPopupType = TopPopupType.Notice;
+                        _state.ToastTitle = $"Dev Zoom {(int)MathF.Round(_devZoom * 100f)}%";
+                        _state.ToastSubtitle = "Ctrl+Shift +/- to scale · Ctrl+Shift+0 reset";
+                        _state.ToastAccent = Color.FromArgb(255, 43, 228, 234);
+                        _state.ToastIsReminder = false;
+                        _state.ToastActive = true;
+                        _state.ToastExpireMs = Environment.TickCount64 + 1800;
+                    }
+                    PositionOnTargetMonitor();
+                    RenderIslandNow();
+                }
+#endif
                 return;
             }
 
@@ -2003,8 +2138,11 @@ int wantedInterval = needsHighHz
         private void HandlePointerMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            _state.PointerDipX = e.X;
-            _state.PointerDipY = e.Y;
+            float zs = DevZoomScale;
+            float mx = e.X / zs;
+            float my = e.Y / zs;
+            _state.PointerDipX = mx;
+            _state.PointerDipY = my;
 
             // /support Section 7: Moving mouse while aiming in a game NEVER opens the island or Web Drawer
             // unless the user brings up the game cursor (Esc/menu) or presses Ctrl+Alt+N!
@@ -2035,13 +2173,15 @@ int wantedInterval = needsHighHz
                 if (_state.IslandOpen && _state.ActivePanel == PanelId.Widgets && !_state.ShowRemindersInWidgets &&
                     (Math.Abs(e.X - _mouseDownPt.X) > 8 || Math.Abs(e.Y - _mouseDownPt.Y) > 8))
                 {
-                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                    IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / zs, out float il, out float it, out float iw, out float ih, out _);
                     RectangleF[] wSlots = IslandTabsRenderer.GetIslandWidgetSlotRects(il + 18.0f, it + 32.0f, iw - 36.0f, ih);
                     if (_state.DraggingWidgetSlot < 0)
                     {
+                        float dmx = _mouseDownPt.X / zs;
+                        float dmy = _mouseDownPt.Y / zs;
                         for (int si = 0; si < wSlots.Length; ++si)
                         {
-                            if (wSlots[si].Contains(_mouseDownPt.X, _mouseDownPt.Y))
+                            if (wSlots[si].Contains(dmx, dmy))
                             {
                                 _state.DraggingWidgetSlot = si;
                                 break;
@@ -2053,14 +2193,14 @@ int wantedInterval = needsHighHz
                         int hoverSlot = -1;
                         for (int si = 0; si < wSlots.Length; ++si)
                         {
-                            if (wSlots[si].Contains(e.X, e.Y)) { hoverSlot = si; break; }
+                            if (wSlots[si].Contains(mx, my)) { hoverSlot = si; break; }
                         }
                         _state.HoverDropWidgetSlot = hoverSlot;
                         RenderIslandNow();
                         return;
                     }
                 }
-                if (_renderer.DispatchDrag(e.X, e.Y) && _state.ActivePanel == PanelId.Music &&
+                if (_renderer.DispatchDrag(mx, my) && _state.ActivePanel == PanelId.Music &&
                     string.Equals(_renderer.ActiveDragId, "music-scrub", StringComparison.Ordinal))
                 {
                     _pendingMusicSeek = true;
@@ -2079,12 +2219,37 @@ int wantedInterval = needsHighHz
             }
         }
 
+        private bool IsCursorInIslandHoverZone()
+        {
+            Point cur = Cursor.Position;
+            float zs = DevZoomScale;
+            IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / zs, out float il, out float it, out float iw, out float ih, out _);
+            if (iw > 1.0f)
+            {
+                int hitL = Bounds.Left + (int)MathF.Floor(il * zs) - 8;
+                int hitR = Bounds.Left + (int)MathF.Ceiling((il + iw) * zs) + 8;
+                int hitT = Bounds.Top;
+                int hitB = Bounds.Top + Math.Max((int)MathF.Ceiling((it + ih) * zs) + 12, 16);
+                return cur.X >= hitL && cur.X <= hitR && cur.Y >= hitT && cur.Y <= hitB;
+            }
+            int cx = Bounds.Left + Width / 2;
+            return cur.X >= cx - (int)(88 * zs) && cur.X <= cx + (int)(88 * zs) && cur.Y >= Bounds.Top && cur.Y <= Bounds.Top + 12;
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             if (_testPinOpen)
             {
                 _hoverOpenTimer.Stop();
+                return;
+            }
+            // Top-edge transparent gap above Island mode triggers OnMouseLeave even while
+            // the cursor is still resting at y=0 directly over the notch — keep it open!
+            if (IsCursorInIslandHoverZone())
+            {
+                _state.PointerInsideIsland = true;
+                _hoverCloseTimer.Stop();
                 return;
             }
             _state.PointerInsideIsland = false;
@@ -2328,8 +2493,11 @@ int wantedInterval = needsHighHz
         {
             base.OnMouseDown(e);
             ++PerfClickDowns;
-            _state.PointerDipX = e.X;
-            _state.PointerDipY = e.Y;
+            float zs = DevZoomScale;
+            float mx = e.X / zs;
+            float my = e.Y / zs;
+            _state.PointerDipX = mx;
+            _state.PointerDipY = my;
             _mouseDownPt = e.Location;
             _shelfCandidateDrag = false;
 
@@ -2340,7 +2508,7 @@ int wantedInterval = needsHighHz
                 if (_state.IslandOpen)
                 {
                     // 1. Right-click a pinned widget icon in the top bar -> unpin it
-                    string hId = _renderer.HoverId(e.X, e.Y);
+                    string hId = _renderer.HoverId(mx, my);
                     if (!string.IsNullOrEmpty(hId) && hId.StartsWith("pinw-", StringComparison.Ordinal))
                     {
                         string wid = hId.Substring(5);
@@ -2373,11 +2541,11 @@ int wantedInterval = needsHighHz
                             }
                             else
                             {
-                                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width, out float il, out float it, out float iw, out float ih, out _);
+                                IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / zs, out float il, out float it, out float iw, out float ih, out _);
                                 RectangleF[] wSlots = IslandTabsRenderer.GetIslandWidgetSlotRects(il + 18.0f, it + 32.0f, iw - 36.0f, ih);
                                 for (int si = 0; si < wSlots.Length && si < chosen.Count; ++si)
                                 {
-                                    if (wSlots[si].Contains(e.X, e.Y))
+                                    if (wSlots[si].Contains(mx, my))
                                     {
                                         targetWid = chosen[si];
                                         break;
@@ -2414,8 +2582,8 @@ int wantedInterval = needsHighHz
                 try
                 {
                     bool hitScrub = _state.ActivePanel == PanelId.Music &&
-                                    string.Equals(_renderer.HoverId(e.X, e.Y), "music-scrub", StringComparison.Ordinal);
-                    bool clicked = _renderer.DispatchClick(e.X, e.Y);
+                                    string.Equals(_renderer.HoverId(mx, my), "music-scrub", StringComparison.Ordinal);
+                    bool clicked = _renderer.DispatchClick(mx, my);
                     if (clicked) ++PerfClickHits;
                     if (clicked && hitScrub)
                         _pendingMusicSeek = true;
@@ -2488,6 +2656,21 @@ int wantedInterval = needsHighHz
                         _state.ControlsMixerScroll = Math.Clamp(_state.ControlsMixerScroll + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
                         RenderIslandNow();
                         return;
+                    }
+                    if (_state.ActivePanel == PanelId.Notifications && _state.Notifications.Count > 6)
+                    {
+                        IslandTabsRenderer.ComputeCurrentIslandGeometry(_state, Width / Math.Max(1.0f, _renderer.DpiScale), out float cardL, out _, out float cardW, out _, out _);
+                        if (dipX >= cardL + cardW - 36.0f)
+                        {
+                            int maxScroll = Math.Max(0, _state.Notifications.Count - 6);
+                            int nextScroll = Math.Clamp(_state.NotificationScrollOffset + (e.Delta > 0 ? -1 : 1), 0, maxScroll);
+                            if (nextScroll != _state.NotificationScrollOffset)
+                            {
+                                _state.NotificationScrollOffset = nextScroll;
+                                RenderIslandNow();
+                                return;
+                            }
+                        }
                     }
                 }
 
@@ -2708,6 +2891,10 @@ int wantedInterval = needsHighHz
             Win32Layered.UnregisterHotKey(Handle, HK_RADIAL_SECRET);
             Win32Layered.UnregisterHotKey(Handle, HK_QUICK_START);
             for (int i = 0; i < 6; ++i) Win32Layered.UnregisterHotKey(Handle, HK_SLOT_BASE + i);
+#if DEBUG
+            for (int id = HK_DEV_ZOOM_IN; id <= HK_DEV_ZOOM_OUT2; ++id)
+                Win32Layered.UnregisterHotKey(Handle, id);
+#endif
             WindowsToastInterceptor.Stop();
             if (_usbNotifyHandle != IntPtr.Zero)
             {
@@ -4149,6 +4336,7 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
 
                             if (string.IsNullOrWhiteSpace(monVideo) || !File.Exists(monVideo)) continue;
                             var f = new LiveVideoWallpaperForm(wpState, mi);
+                            f.Text = "OP Player (Live Wallpaper)";
                             f.UpdateSource(monVideo);
                             f.Show();
                             f.StepAndRenderFrame();
@@ -4448,9 +4636,12 @@ IslandTabsRenderer.ComputeCurrentIslandGeometry(state, 520, out float dl, out fl
             // The updater's apply script leaves this marker only after a clean copy.
             AutoUpdater.ShowInstalledUpdateNotice(state);
 
-            // The widgets page pays a one-time font and path setup. Pay it now, before
-            // the island appears, so the first switch to it is never slow.
-            try { IslandTabsRenderer.WarmPageCache(state, PanelId.Widgets); } catch { }
+            // Defer non-critical widget cache warm-up so the notch appears instantly (< 200ms) on startup
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1800).ConfigureAwait(false);
+                try { IslandTabsRenderer.WarmPageCache(state, PanelId.Widgets); } catch { }
+            });
 
             var mainForm = new IslandMainForm(forceOnboarding);
             if (!string.IsNullOrWhiteSpace(startupConvertPath))

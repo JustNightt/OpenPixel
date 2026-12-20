@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using OpenPixel.Core;
 using OpenPixel.Services;
@@ -54,18 +55,32 @@ namespace OpenPixel.UI
             Save(state);
         }
 
+        private static void DeferOnUi(Action action)
+        {
+            if (action == null) return;
+            var sync = System.Threading.SynchronizationContext.Current;
+            if (sync != null) sync.Post(_ => { try { action(); } catch { } }, null);
+            else { try { action(); } catch { } }
+        }
+
         public static void PickTerminalFolder(GlobalAppState state)
         {
-            using var dialog = new FolderBrowserDialog
+            DeferOnUi(() =>
             {
-                Description = "Folder the terminal starts in",
-                SelectedPath = TerminalService.ResolveCwd(state),
-                UseDescriptionForTitle = true
-            };
-            if (dialog.ShowDialog() != DialogResult.OK) return;
-            state.TerminalCwd = dialog.SelectedPath;
-            state.Settings.TerminalWorkingDirectory = dialog.SelectedPath;
-            Save(state);
+                using var dialog = new FolderBrowserDialog
+                {
+                    Description = "Folder the terminal starts in",
+                    SelectedPath = TerminalService.ResolveCwd(state),
+                    UseDescriptionForTitle = true
+                };
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                state.TerminalCwd = dialog.SelectedPath;
+                if (state.TerminalTabs.Count > 0)
+                    state.TerminalTabs[Math.Clamp(state.ActiveTerminalTabIndex, 0, state.TerminalTabs.Count - 1)].Cwd = dialog.SelectedPath;
+                state.Settings.TerminalWorkingDirectory = dialog.SelectedPath;
+                Save(state);
+                WindowsSystemHooks.RequestUiWake();
+            });
         }
 
         public static void ClearTerminal(GlobalAppState state)
@@ -318,68 +333,128 @@ namespace OpenPixel.UI
         // typed: the Client ID and the Secret. The address is copied for the user,
         // the Discord page opens from here, and the screen says what Discord adds
         // before and after it connects.
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        private static Form _activeDiscordWizard;
+
+        private static void ApplyDarkThemeChrome(Form f)
+        {
+            try
+            {
+                int dark = 1;
+                DwmSetWindowAttribute(f.Handle, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                DwmSetWindowAttribute(f.Handle, 19, ref dark, sizeof(int)); // Win10 fallback
+                int round = 2;
+                DwmSetWindowAttribute(f.Handle, 33, ref round, sizeof(int)); // DWMWCP_ROUND
+            }
+            catch { }
+        }
+
         public static void SetupDiscordWizard(GlobalAppState state)
         {
             if (state == null) return;
-            using var dlg = new Form
+            var sync = System.Threading.SynchronizationContext.Current;
+            if (sync != null) sync.Post(_ => GlassModalDialogs.ShowDiscordSetup(state), null);
+            else GlassModalDialogs.ShowDiscordSetup(state);
+        }
+
+        public static void PromptAddSite(GlobalAppState state)
+        {
+            if (state == null) return;
+            var sync = System.Threading.SynchronizationContext.Current;
+            if (sync != null) sync.Post(_ => GlassModalDialogs.ShowAddSite(state), null);
+            else GlassModalDialogs.ShowAddSite(state);
+        }
+
+        private static void ShowDiscordWizardModeless(GlobalAppState state)
+        {
+            if (_activeDiscordWizard != null && !_activeDiscordWizard.IsDisposed)
+            {
+                try
+                {
+                    if (_activeDiscordWizard.WindowState == FormWindowState.Minimized)
+                        _activeDiscordWizard.WindowState = FormWindowState.Normal;
+                    _activeDiscordWizard.BringToFront();
+                    _activeDiscordWizard.Activate();
+                }
+                catch { }
+                return;
+            }
+
+            var dlg = new Form
             {
                 Text = Localization.T("Turn on Discord in OpenPixel"),
-                Width = 540,
-                Height = 660,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
+                Width = 520,
+                Height = 610,
+                FormBorderStyle = FormBorderStyle.FixedSingle,
                 StartPosition = FormStartPosition.CenterScreen,
                 MaximizeBox = false,
                 MinimizeBox = false,
                 TopMost = true,
-                BackColor = Color.FromArgb(18, 18, 22),
-                ForeColor = Color.FromArgb(240, 240, 245),
-                Font = new Font("Segoe UI", 10f)
+                BackColor = Color.FromArgb(14, 15, 20),
+                ForeColor = Color.FromArgb(242, 243, 248),
+                Font = new Font("Segoe UI", 9.8f)
             };
+            dlg.HandleCreated += (_, _) => ApplyDarkThemeChrome(dlg);
+            _activeDiscordWizard = dlg;
 
             var title = new Label
             {
                 Text = Localization.T("Turn on Discord in OpenPixel"),
-                Font = new Font("Segoe UI", 14f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 14.5f, FontStyle.Bold),
                 ForeColor = Color.White,
-                Left = 22, Top = 16, Width = 480, Height = 30
+                Left = 24, Top = 18, Width = 460, Height = 30
             };
             var sub = new Label
             {
                 Text = Localization.T("One time only. About one minute. No token hunting."),
-                ForeColor = Color.FromArgb(168, 172, 184),
-                Left = 22, Top = 48, Width = 480, Height = 22
+                ForeColor = Color.FromArgb(152, 158, 174),
+                Left = 24, Top = 50, Width = 460, Height = 20
             };
 
+            Panel MakeStepCard(int top, int height) => new()
+            {
+                Left = 22, Top = top, Width = 460, Height = height,
+                BackColor = Color.FromArgb(23, 25, 34),
+                Padding = new Padding(12)
+            };
+
+            var card1 = MakeStepCard(80, 82);
             var step1 = new Label
             {
                 Text = "1.  " + Localization.T("Open the Discord page, click New Application, and name it OpenPixel."),
-                ForeColor = Color.FromArgb(214, 217, 226),
-                Left = 22, Top = 80, Width = 480, Height = 36
+                ForeColor = Color.FromArgb(224, 227, 236),
+                Left = 14, Top = 10, Width = 432, Height = 32
             };
             var openBtn = new Button
             {
                 Text = Localization.T("Open the Discord page"),
-                Left = 40, Top = 116, Width = 200, Height = 32,
+                Left = 14, Top = 42, Width = 195, Height = 30,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(88, 101, 242),
-                ForeColor = Color.White
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
             };
             openBtn.FlatAppearance.BorderSize = 0;
-            openBtn.Click += (_, _) => OpenDiscordDeveloper();
+            openBtn.Click += (_, _) => System.Threading.Tasks.Task.Run(OpenDiscordDeveloper);
+            card1.Controls.AddRange(new Control[] { step1, openBtn });
 
+            var card2 = MakeStepCard(170, 82);
             var step2 = new Label
             {
                 Text = "2.  " + Localization.T("On that page click OAuth2, add the address to Redirects, and click Save Changes."),
-                ForeColor = Color.FromArgb(214, 217, 226),
-                Left = 22, Top = 158, Width = 480, Height = 36
+                ForeColor = Color.FromArgb(224, 227, 236),
+                Left = 14, Top = 10, Width = 432, Height = 32
             };
             var copyBtn = new Button
             {
                 Text = Localization.T("Copy the address"),
-                Left = 40, Top = 194, Width = 200, Height = 32,
+                Left = 14, Top = 42, Width = 195, Height = 30,
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(44, 46, 56),
-                ForeColor = Color.White
+                BackColor = Color.FromArgb(42, 46, 62),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
             };
             copyBtn.FlatAppearance.BorderSize = 0;
             copyBtn.Click += (_, _) =>
@@ -387,60 +462,65 @@ namespace OpenPixel.UI
                 CopyDiscordRedirectUrl();
                 copyBtn.Text = Localization.T("Address copied");
             };
+            card2.Controls.AddRange(new Control[] { step2, copyBtn });
 
+            var card3 = MakeStepCard(260, 148);
             var step3 = new Label
             {
                 Text = "3.  " + Localization.T("Copy the Client ID. Click Reset Secret and copy the Secret. Paste both here."),
-                ForeColor = Color.FromArgb(214, 217, 226),
-                Left = 22, Top = 236, Width = 480, Height = 36
+                ForeColor = Color.FromArgb(224, 227, 236),
+                Left = 14, Top = 10, Width = 432, Height = 32
             };
-
+            var cidHint = new Label { Text = Localization.T("Client ID (numbers only — from OAuth2 page)"), ForeColor = Color.FromArgb(148, 154, 170), Left = 14, Top = 44, Width = 420, Height = 16 };
             var cidBox = new TextBox
             {
-                Left = 40, Top = 276, Width = 440,
+                Left = 14, Top = 62, Width = 430,
                 Text = state.Settings.DiscordClientId ?? "",
-                BackColor = Color.FromArgb(32, 33, 38),
+                BackColor = Color.FromArgb(15, 16, 22),
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle
             };
-            string existingSecret = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret);
+            var secHint = new Label { Text = Localization.T("Client Secret (click Reset Secret — NOT your Discord user token)"), ForeColor = Color.FromArgb(148, 154, 170), Left = 14, Top = 92, Width = 430, Height = 16 };
+            string existingSecret = "";
+            try { existingSecret = CredentialStore.Read(FeatureCredentialTargets.DiscordClientSecret); } catch { }
             var secBox = new TextBox
             {
-                Left = 40, Top = 310, Width = 440,
+                Left = 14, Top = 110, Width = 430,
                 Text = existingSecret ?? "",
                 UseSystemPasswordChar = true,
-                BackColor = Color.FromArgb(32, 33, 38),
+                BackColor = Color.FromArgb(15, 16, 22),
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle
             };
-            var cidHint = new Label { Text = Localization.T("Client ID"), ForeColor = Color.FromArgb(150, 154, 166), Left = 40, Top = 258, Width = 200, Height = 18 };
-            var secHint = new Label { Text = Localization.T("Secret"), ForeColor = Color.FromArgb(150, 154, 166), Left = 40, Top = 292, Width = 200, Height = 18 };
+            card3.Controls.AddRange(new Control[] { step3, cidHint, cidBox, secHint, secBox });
 
             var benefits = new Label
             {
                 Text = Localization.T("What you get: mute and deafen from the notch, volume for each person, the noise filter, one-click voice join, a call timer, and your online Discord friends in the Friends widget."),
-                ForeColor = Color.FromArgb(140, 226, 170),
-                Left = 22, Top = 352, Width = 480, Height = 56
+                ForeColor = Color.FromArgb(132, 224, 168),
+                Left = 24, Top = 418, Width = 456, Height = 46
             };
 
             var saveBtn = new Button
             {
                 Text = Localization.T("Save and connect"),
-                Left = 40, Top = 418, Width = 210, Height = 38,
+                Left = 24, Top = 472, Width = 210, Height = 38,
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(48, 209, 88),
                 ForeColor = Color.FromArgb(12, 14, 16),
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold)
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand
             };
             saveBtn.FlatAppearance.BorderSize = 0;
 
             var closeBtn = new Button
             {
                 Text = Localization.T("Close"),
-                Left = 260, Top = 418, Width = 120, Height = 38,
+                Left = 246, Top = 472, Width = 110, Height = 38,
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(40, 40, 46),
-                ForeColor = Color.White
+                BackColor = Color.FromArgb(36, 38, 48),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
             };
             closeBtn.FlatAppearance.BorderSize = 0;
             closeBtn.Click += (_, _) => dlg.Close();
@@ -448,8 +528,8 @@ namespace OpenPixel.UI
             var status = new Label
             {
                 Text = "",
-                ForeColor = Color.FromArgb(205, 208, 218),
-                Left = 22, Top = 468, Width = 480, Height = 96,
+                ForeColor = Color.FromArgb(196, 200, 214),
+                Left = 24, Top = 518, Width = 456, Height = 44,
                 TextAlign = ContentAlignment.TopLeft
             };
 
@@ -459,40 +539,189 @@ namespace OpenPixel.UI
                 string sec = (secBox.Text ?? "").Trim();
                 if (cid.Length == 0)
                 {
-                    status.ForeColor = Color.FromArgb(255, 170, 160);
+                    status.ForeColor = Color.FromArgb(255, 148, 138);
                     status.Text = Localization.T("The Client ID is empty. Copy it from the Discord page and paste it in the first box.");
                     return;
                 }
                 state.Settings.DiscordClientId = cid;
-                if (!string.IsNullOrEmpty(sec))
-                    CredentialStore.Save(FeatureCredentialTargets.DiscordClientSecret, sec);
-                Save(state);
-                status.ForeColor = Color.FromArgb(205, 208, 218);
+                status.ForeColor = Color.FromArgb(196, 200, 214);
                 status.Text = Localization.T("Connecting to Discord. If Discord asks, press Authorize.");
-                DiscordService.Connect(state);
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(sec))
+                            CredentialStore.Save(FeatureCredentialTargets.DiscordClientSecret, sec);
+                        Save(state);
+                        DiscordService.Reconnect(state);
+                    }
+                    catch { }
+                });
             };
 
-            using var poll = new System.Windows.Forms.Timer { Interval = 700 };
+            var poll = new System.Windows.Forms.Timer { Interval = 700 };
             poll.Tick += (_, _) =>
             {
+                if (dlg.IsDisposed) { poll.Stop(); return; }
                 if (state.Discord.Connected)
                 {
-                    status.ForeColor = Color.FromArgb(140, 226, 170);
+                    status.ForeColor = Color.FromArgb(132, 224, 168);
                     status.Text = Localization.T("Connected. Voice, the noise filter and your Discord friends are on now.");
                 }
                 else if (!string.IsNullOrWhiteSpace(state.Discord.Error))
                 {
-                    status.ForeColor = Color.FromArgb(255, 170, 160);
+                    status.ForeColor = Color.FromArgb(255, 148, 138);
                     status.Text = DiscordService.PlainError(state.Discord.Error);
                 }
             };
+            dlg.FormClosed += (_, _) =>
+            {
+                poll.Stop();
+                poll.Dispose();
+                if (ReferenceEquals(_activeDiscordWizard, dlg)) _activeDiscordWizard = null;
+            };
             poll.Start();
 
-            dlg.Controls.AddRange(new Control[] { title, sub, step1, openBtn, step2, copyBtn, step3, cidHint, cidBox, secHint, secBox, benefits, saveBtn, closeBtn, status });
+            dlg.Controls.AddRange(new Control[] { title, sub, card1, card2, card3, benefits, saveBtn, closeBtn, status });
             dlg.AcceptButton = saveBtn;
             dlg.CancelButton = closeBtn;
-            dlg.ShowDialog();
-            poll.Stop();
+            dlg.Show();
+            dlg.BringToFront();
+            dlg.Activate();
+        }
+
+        private static Form _activeAddSiteDlg;
+
+        private static void PromptAddSiteLegacy(GlobalAppState state)
+        {
+            if (_activeAddSiteDlg != null && !_activeAddSiteDlg.IsDisposed)
+            {
+                try { _activeAddSiteDlg.BringToFront(); _activeAddSiteDlg.Activate(); } catch { }
+                return;
+            }
+
+            var dlg = new Form
+            {
+                Text = Localization.T("Add a site"),
+                Width = 420,
+                Height = 278,
+                FormBorderStyle = FormBorderStyle.FixedSingle,
+                StartPosition = FormStartPosition.CenterScreen,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                TopMost = true,
+                BackColor = Color.FromArgb(14, 15, 20),
+                ForeColor = Color.FromArgb(242, 243, 248),
+                Font = new Font("Segoe UI", 9.8f)
+            };
+            dlg.HandleCreated += (_, _) => ApplyDarkThemeChrome(dlg);
+            _activeAddSiteDlg = dlg;
+
+            var title = new Label
+            {
+                Text = Localization.T("Add a site to Web Drawer"),
+                Font = new Font("Segoe UI", 13.0f, FontStyle.Bold),
+                ForeColor = Color.White,
+                Left = 22, Top = 16, Width = 368, Height = 26
+            };
+            var sub = new Label
+            {
+                Text = Localization.T("Enter any website URL. Its real favicon will be fetched automatically."),
+                ForeColor = Color.FromArgb(148, 154, 170),
+                Left = 22, Top = 44, Width = 368, Height = 20
+            };
+
+            var urlLbl = new Label { Text = Localization.T("Website URL"), ForeColor = Color.FromArgb(175, 180, 194), Left = 22, Top = 74, Width = 200, Height = 18 };
+            var urlBox = new TextBox
+            {
+                Left = 22, Top = 94, Width = 360,
+                PlaceholderText = "https://github.com",
+                BackColor = Color.FromArgb(24, 26, 34),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            var nameLbl = new Label { Text = Localization.T("Display name (optional)"), ForeColor = Color.FromArgb(175, 180, 194), Left = 22, Top = 128, Width = 240, Height = 18 };
+            var nameBox = new TextBox
+            {
+                Left = 22, Top = 148, Width = 360,
+                PlaceholderText = "GitHub",
+                BackColor = Color.FromArgb(24, 26, 34),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            var addBtn = new Button
+            {
+                Text = Localization.T("Add site"),
+                Left = 22, Top = 188, Width = 140, Height = 34,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(48, 209, 88),
+                ForeColor = Color.FromArgb(12, 14, 16),
+                Font = new Font("Segoe UI", 9.8f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            addBtn.FlatAppearance.BorderSize = 0;
+
+            var cancelBtn = new Button
+            {
+                Text = Localization.T("Cancel"),
+                Left = 172, Top = 188, Width = 96, Height = 34,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(36, 38, 48),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
+            };
+            cancelBtn.FlatAppearance.BorderSize = 0;
+            cancelBtn.Click += (_, _) => dlg.Close();
+
+            addBtn.Click += (_, _) =>
+            {
+                string raw = (urlBox.Text ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                if (!raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                    !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    raw = "https://" + raw;
+                }
+                if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host)) return;
+                string label = (nameBox.Text ?? "").Trim();
+                if (string.IsNullOrWhiteSpace(label))
+                {
+                    string h = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host.Substring(4) : uri.Host;
+                    int dot = h.IndexOf('.');
+                    label = dot > 0 ? h.Substring(0, dot) : h;
+                    if (label.Length > 0) label = char.ToUpperInvariant(label[0]) + label.Substring(1);
+                }
+
+                lock (state.SyncRoot)
+                {
+                    state.PinnedSites.Add(new PinnedWebSite
+                    {
+                        Title = label,
+                        Url = uri.ToString(),
+                        BadgeColor = Color.FromArgb(255, 88, 166, 255)
+                    });
+                }
+                _ = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { FaviconCache.TryGetOrFetch(uri.ToString()); } catch { }
+                    WindowsSystemHooks.RequestUiWake();
+                });
+                ConfigManager.FlushPersistentCollectionsIfChanged(state);
+                ConfigManager.SaveAtomic(state);
+                WindowsSystemHooks.RequestUiWake();
+                dlg.Close();
+            };
+
+            dlg.FormClosed += (_, _) => { if (ReferenceEquals(_activeAddSiteDlg, dlg)) _activeAddSiteDlg = null; };
+            dlg.Controls.AddRange(new Control[] { title, sub, urlLbl, urlBox, nameLbl, nameBox, addBtn, cancelBtn });
+            dlg.AcceptButton = addBtn;
+            dlg.CancelButton = cancelBtn;
+            dlg.Show();
+            dlg.BringToFront();
+            dlg.Activate();
+            urlBox.Focus();
         }
 
         public static StockTarget FindStockTarget(GlobalAppState state, string symbol)
@@ -691,15 +920,19 @@ namespace OpenPixel.UI
 
         public static void PickConversionOutput(GlobalAppState state)
         {
-            using var dialog = new FolderBrowserDialog
+            DeferOnUi(() =>
             {
-                Description = "Where converted files are saved",
-                SelectedPath = FileConversionService.DefaultOutputFolder(state),
-                UseDescriptionForTitle = true
-            };
-            if (dialog.ShowDialog() != DialogResult.OK) return;
-            state.Settings.FileConversionOutputFolder = dialog.SelectedPath;
-            Save(state);
+                using var dialog = new FolderBrowserDialog
+                {
+                    Description = "Where converted files are saved",
+                    SelectedPath = FileConversionService.DefaultOutputFolder(state),
+                    UseDescriptionForTitle = true
+                };
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                state.Settings.FileConversionOutputFolder = dialog.SelectedPath;
+                Save(state);
+                WindowsSystemHooks.RequestUiWake();
+            });
         }
 
         public static void ConvertFile(GlobalAppState state) => FileConversionService.Start(state);
@@ -725,20 +958,24 @@ namespace OpenPixel.UI
 
         public static void PickWallpaperFolder(GlobalAppState state)
         {
-            using var dialog = new FolderBrowserDialog
+            DeferOnUi(() =>
             {
-                Description = "Folder of wallpapers",
-                SelectedPath = WallpaperService.CurrentFolder(state),
-                UseDescriptionForTitle = true
-            };
-            if (dialog.ShowDialog() != DialogResult.OK) return;
-            state.Settings.WallpaperFolder = dialog.SelectedPath;
-            state.Settings.WallpaperIndex = 0;
-            state.WallpaperPage = 0;
-            state.WallpaperScanMs = 0;
-            state.WallpaperError = "";
-            WallpaperService.EnsureFiles(state, force: true);
-            Save(state);
+                using var dialog = new FolderBrowserDialog
+                {
+                    Description = "Folder of wallpapers",
+                    SelectedPath = WallpaperService.CurrentFolder(state),
+                    UseDescriptionForTitle = true
+                };
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                state.Settings.WallpaperFolder = dialog.SelectedPath;
+                state.Settings.WallpaperIndex = 0;
+                state.WallpaperPage = 0;
+                state.WallpaperScanMs = 0;
+                state.WallpaperError = "";
+                WallpaperService.EnsureFiles(state, force: true);
+                Save(state);
+                WindowsSystemHooks.RequestUiWake();
+            });
         }
 
         public static void SetWallpaperFit(GlobalAppState state, string fit) => WallpaperService.SetFit(state, fit);

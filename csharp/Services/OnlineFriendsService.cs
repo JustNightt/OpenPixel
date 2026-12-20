@@ -102,7 +102,9 @@ namespace OpenPixel.Services
                 return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
             });
 
-            string discordNote = BuildSourceNote("Discord", discordConnected, true, discordCount, discordError);
+            string discordNote = discordConnected && discordCount == 0
+                ? "Discord: Join a voice channel to see peers (API restricts global friends list)."
+                : BuildSourceNote("Discord", discordConnected, true, discordCount, discordError);
             string steamNote = BuildSourceNote("Steam", true, steamConfigured, steamCount, steamError);
             string xboxNote = BuildSourceNote("Xbox", true, xboxConfigured, xboxCount, xboxError);
 
